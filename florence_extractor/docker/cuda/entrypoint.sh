@@ -1,11 +1,23 @@
 #!/bin/bash
 set -e
+export HF_HUB_OFFLINE=0
 
 SCRIPT_ARGS=("$@")
 
 # Update yt-dlp to the latest version before every run
 echo "Updating yt-dlp to the latest version..."
-pip install --no-cache-dir -U yt-dlp
+pip install --no-cache-dir --break-system-packages -U yt-dlp
+
+# Enforce that installed version strictly matches latest upstream release
+LATEST_YTDLP=$(curl -s "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest" | grep -Po '"tag_name": "\K[^"]*' || true)
+INSTALLED_YTDLP=$(yt-dlp --version 2>/dev/null || true)
+
+if [ -n "$LATEST_YTDLP" ] && [ "$INSTALLED_YTDLP" != "$LATEST_YTDLP" ]; then
+    echo "❌ CRITICAL BUILD/RUNTIME FAILURE:"
+    echo "Installed yt-dlp ($INSTALLED_YTDLP) is outdated compared to latest upstream release ($LATEST_YTDLP)!"
+    echo "Python $(python3 --version 2>&1) is incompatible with the latest release, causing pip to silently install an outdated version."
+    exit 1
+fi
 
 # Pre-download yt-dlp remote components for JS challenge solving (Deno)
 echo "Downloading yt-dlp remote components..."

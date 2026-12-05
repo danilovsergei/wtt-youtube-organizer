@@ -31,3 +31,4 @@ frontend/android/app/src/main/jniLibs/
 .env
 *.env
 
+docker_temp_context/

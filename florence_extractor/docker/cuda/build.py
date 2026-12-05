@@ -91,10 +91,7 @@ def main():
     os.makedirs(os.path.join(build_context_dir, "wheels"), exist_ok=True)
 
     print(f"🚚 [STAGE] Copying local wheels to context...")
-    for f in os.listdir(local_wheels_dir):
-        if f.endswith(".whl"):
-            shutil.copy2(os.path.join(local_wheels_dir, f),
-                         os.path.join(build_context_dir, "wheels", f))
+    subprocess.run(f"cp -a --reflink=auto {local_wheels_dir}/*.whl {build_context_dir}/wheels/ 2>/dev/null || true", shell=True)
 
     # Stage MinerU weights if available on host to bake them directly into the Docker image
     models_stage = os.path.join(build_context_dir, "models")
@@ -107,7 +104,8 @@ def main():
                 src_snap = os.path.join(cache_hub, snaps[0])
                 dest_model = os.path.join(models_stage, "MinerU2.5-Pro")
                 print(f"📦 [STAGE] Baking MinerU base weights (2.2GB) into Docker context from {src_snap}...")
-                shutil.copytree(src_snap, dest_model, symlinks=False, dirs_exist_ok=True)
+                os.makedirs(dest_model, exist_ok=True)
+                subprocess.run(f"rsync -aL {src_snap}/ {dest_model}/", shell=True, check=True)
 
     app_src = os.path.join(root_dir, "florence_extractor")
     # Only copy the required checkpoint to save massive amounts of Docker build time and image size
@@ -123,7 +121,9 @@ def main():
             "checkpoint-500", "checkpoint-1000", "optimizer.pt",
             "testdata", "testdata_hard*", "testdata_enhanced"
         )
-    shutil.copytree(app_src, os.path.join(build_context_dir, "florence_extractor"), ignore=ignore_patterns, dirs_exist_ok=True)
+    target_ext = os.path.join(build_context_dir, "florence_extractor")
+    os.makedirs(target_ext, exist_ok=True)
+    subprocess.run(f"rsync -a --exclude='qwen2.5-vl-3b-wtt-lora' --exclude='optimizer.pt' --exclude='testdata*' {app_src}/ {target_ext}/", shell=True, check=True)
 
 
 
@@ -165,9 +165,8 @@ def main():
         print("❌ [ERROR] Docker image build failed.")
         sys.exit(1)
     finally:
-        if os.path.exists(build_context_dir):
-            shutil.rmtree(build_context_dir)
-            print("🧹 [CLEAN] Temporary build context removed.")
+        if os.path.exists(os.path.join(build_context_dir, ".dockerignore")):
+            os.remove(os.path.join(build_context_dir, ".dockerignore"))
 
 
 if __name__ == "__main__":

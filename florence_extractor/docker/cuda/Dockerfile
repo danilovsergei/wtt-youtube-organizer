@@ -1,5 +1,5 @@
 # Use NVIDIA CUDA 12.8 base for Blackwell (RTX 5070 Ti) support
-FROM nvidia/cuda:13.0.0-runtime-ubuntu22.04
+FROM nvidia/cuda:13.0.0-runtime-ubuntu24.04
 
 # Arguments for Flash Attention and GPU SM
 ARG FLASH_REQUIRED=false
@@ -28,7 +28,7 @@ ENV PATH="$DENO_INSTALL/bin:$PATH"
 WORKDIR /app
 
 # Upgrade base python tools
-RUN pip3 install --no-cache-dir --upgrade pip setuptools wheel packaging
+RUN pip3 install --no-cache-dir --break-system-packages packaging
 
 # 1. Stage the wheels
 RUN mkdir -p /tmp/wheels
@@ -47,7 +47,7 @@ RUN if [ "$FLASH_REQUIRED" = "true" ]; then \
 
 # 4. Install other dependencies with STRICT pinning
 RUN echo "📦 Installing dependencies..." && \
-    pip3 install --no-cache-dir \
+    pip3 install --no-cache-dir --break-system-packages \
     av \
     opencv-python-headless \
     einops \
@@ -63,9 +63,9 @@ RUN echo "📦 Installing dependencies..." && \
     peft \
     timm && \
     echo "🤖 Installing PyTorch cu130 LAST to override any CPU versions..." && \
-    pip3 install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cu130 --force-reinstall
+    pip3 install --no-cache-dir --break-system-packages torch torchvision --index-url https://download.pytorch.org/whl/cu130 --force-reinstall
 ENV HF_HOME="/root/.cache/huggingface"
-ENV HF_HUB_OFFLINE=1
+ENV HF_HUB_OFFLINE=0
 
 ARG MODEL=mineru
 ENV WTT_MODEL=$MODEL

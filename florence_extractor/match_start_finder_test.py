@@ -401,6 +401,15 @@ class TestMatchStartFinderHermetic(unittest.TestCase):
         # Should be detected as duplicate within session because one player matches
         self.assertTrue(finder._is_duplicate(m2))
 
+    def test_entrypoint_contains_ytdlp_strict_version_gate(self):
+        entrypoint_path = os.path.join(os.path.dirname(__file__), "docker", "cuda", "entrypoint.sh")
+        self.assertTrue(os.path.exists(entrypoint_path))
+        with open(entrypoint_path) as f:
+            content = f.read()
+        self.assertIn("LATEST_YTDLP=", content)
+        self.assertIn("INSTALLED_YTDLP=", content)
+        self.assertIn("CRITICAL BUILD/RUNTIME FAILURE", content)
+
 if __name__ == '__main__':
 
     unittest.main()
