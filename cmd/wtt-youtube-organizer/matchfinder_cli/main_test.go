@@ -1,6 +1,9 @@
 package matchfinder_cli
 
 import (
+	"encoding/json"
+	"os/exec"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -135,5 +138,136 @@ func TestProcessQueueVideos_PassesVideoTitleToContainerArgs(t *testing.T) {
 
 	if !hasTitleArg {
 		t.Errorf("expected containerArgs to contain %q, but got %v", expectedTitle, capturedArgs)
+	}
+}
+
+func TestE2E_PythonModelInitFailurePropagatesToGoQueueProcessor(t *testing.T) {
+	tmpDir := t.TempDir()
+	queuePath := filepath.Join(tmpDir, "e2e_queue.json")
+
+	queueEntries := []QueueEntry{
+		{
+			VideoID:    "E2E_FAIL_VIDEO",
+			VideoTitle: "E2E Failure Video",
+			UploadDate: "1796224864",
+		},
+	}
+	if err := SaveQueue(queuePath, queueEntries); err != nil {
+		t.Fatalf("failed to save queue: %v", err)
+	}
+
+	projectRoot, err := filepath.Abs("../../..")
+	if err != nil {
+		t.Fatalf("failed to resolve project root: %v", err)
+	}
+	matchFinderPy := filepath.Join(projectRoot, "florence_extractor", "match_start_finder.py")
+	if _, err := os.Stat(matchFinderPy); err != nil {
+		t.Fatalf("match_start_finder.py not found at %s: %v", matchFinderPy, err)
+	}
+
+	// Create a dummy video file for testing
+	dummyVideo := filepath.Join(tmpDir, "dummy.mp4")
+	if err := os.WriteFile(dummyVideo, []byte("fake video content"), 0644); err != nil {
+		t.Fatalf("failed to create dummy video: %v", err)
+	}
+
+	// Python test harness script that runs match_start_finder with a simulated failing processor
+	harnessPy := filepath.Join(tmpDir, "run_harness.py")
+	harnessCode := fmt.Sprintf(`
+import sys, os
+sys.path.insert(0, %q)
+import match_start_finder
+
+class FailingProcessor(match_start_finder.TestWttVideoProcessor):
+    def __init__(self):
+        super().__init__("fake.json")
+    def initialize_scoreboard_model(self):
+        return False
+
+# Monkeypatch processor creation
+orig_finder_init = match_start_finder.MatchStartFinder.__init__
+def patched_init(self, *args, **kwargs):
+    kwargs['processor'] = FailingProcessor()
+    orig_finder_init(self, *args, **kwargs)
+
+match_start_finder.MatchStartFinder.__init__ = patched_init
+match_start_finder.main()
+`, filepath.Join(projectRoot, "florence_extractor"))
+
+	if err := os.WriteFile(harnessPy, []byte(harnessCode), 0644); err != nil {
+		t.Fatalf("failed to create harness script: %v", err)
+	}
+
+	var capturedOutput string
+	deps := queueProcessorDeps{
+		runDocker: func(outputFile string, containerArgs []string) error {
+			capturedOutput = outputFile
+			// Execute Python harness
+			pyBin := filepath.Join(projectRoot, "qwen_venv", "bin", "python3")
+			if _, err := os.Stat(pyBin); err != nil {
+				pyBin = "python3"
+			}
+			cmd := exec.Command(pyBin, harnessPy,
+				"--local_video", dummyVideo,
+				"--video_id", "E2E_FAIL_VIDEO",
+				"--video_title", "E2E Failure Video",
+				"--output_json_file", outputFile,
+			)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				return fmt.Errorf("python execution failed: %w (output: %s)", err, string(out))
+			}
+			return nil
+		},
+		importJSON: func(jsonFilePath string) error {
+			return nil
+		},
+	}
+
+	err = processQueueVideosWithDeps(queuePath, deps, nil, "")
+	if err != nil {
+		t.Fatalf("processQueueVideosWithDeps failed: %v", err)
+	}
+
+	// Verify Python created the structured error JSON file
+	data, err := os.ReadFile(capturedOutput)
+	if err != nil {
+		t.Fatalf("failed to read captured output file: %v", err)
+	}
+
+	var errReport struct {
+		VideoID       string `json:"video_id"`
+		Status        string `json:"status"`
+		ErrorCode     string `json:"error_code"`
+		ErrorCategory string `json:"error_category"`
+		Error         string `json:"error"`
+	}
+	if err := json.Unmarshal(data, &errReport); err != nil {
+		t.Fatalf("failed to unmarshal Python structured error JSON: %v (raw: %s)", err, string(data))
+	}
+
+	if errReport.Status != "error" {
+		t.Errorf("expected status 'error', got %q", errReport.Status)
+	}
+	if errReport.ErrorCode != "MODEL_INIT_FAILED" {
+		t.Errorf("expected error_code 'MODEL_INIT_FAILED', got %q", errReport.ErrorCode)
+	}
+	if errReport.ErrorCategory != "retryable" {
+		t.Errorf("expected error_category 'retryable', got %q", errReport.ErrorCategory)
+	}
+	if !strings.Contains(errReport.Error, "Failed to initialize score extractor") {
+		t.Errorf("expected error message to contain 'Failed to initialize score extractor', got %q", errReport.Error)
+	}
+
+	// Verify Go queue processor saw the failure and kept the video in the queue
+	remaining, err := LoadQueue(queuePath)
+	if err != nil {
+		t.Fatalf("LoadQueue failed: %v", err)
+	}
+	if len(remaining) != 1 {
+		t.Fatalf("expected E2E_FAIL_VIDEO to be retained in queue, got %d entries", len(remaining))
+	}
+	if remaining[0].VideoID != "E2E_FAIL_VIDEO" {
+		t.Errorf("expected retained video ID 'E2E_FAIL_VIDEO', got %s", remaining[0].VideoID)
 	}
 }

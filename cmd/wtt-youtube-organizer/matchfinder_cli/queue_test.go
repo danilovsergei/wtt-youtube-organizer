@@ -1,6 +1,7 @@
 package matchfinder_cli
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -1361,5 +1362,73 @@ func TestProcessQueue_SkipsAndRemovesSpanishVideos(t *testing.T) {
 	remaining, _ := LoadQueue(queuePath)
 	if len(remaining) != 0 {
 		t.Fatalf("Expected 0 videos left in queue after processing, got %d: %v", len(remaining), remaining)
+	}
+}
+
+func TestProcessQueue_RetainsModelInitFailedVideo_Structured(t *testing.T) {
+	tmpDir := t.TempDir()
+	queuePath := filepath.Join(tmpDir, "test_queue.json")
+
+	queue := []QueueEntry{
+		entry("MODEL_FAIL_1", "Model Fail Video", "1771200000"),
+	}
+	if err := SaveQueue(queuePath, queue); err != nil {
+		t.Fatalf("SaveQueue failed: %v", err)
+	}
+
+	var capturedOutput string
+	deps := queueProcessorDeps{
+		runDocker: func(outputFile string, containerArgs []string) error {
+			capturedOutput = outputFile
+			// Simulate Python writing the structured MODEL_INIT_FAILED error before exiting with code 1
+			errJSON := `{
+				"video_id": "MODEL_FAIL_1",
+				"video_title": "Model Fail Video",
+				"status": "error",
+				"error_code": "MODEL_INIT_FAILED",
+				"error_category": "retryable",
+				"error": "Processing failed: Failed to initialize score extractor (model weights missing or corrupt)",
+				"matches": []
+			}`
+			_ = os.WriteFile(outputFile, []byte(errJSON), 0644)
+			return fmt.Errorf("docker run failed: exit status 1")
+		},
+		importJSON: func(jsonFilePath string) error {
+			return nil
+		},
+	}
+
+	err := processQueueVideosWithDeps(queuePath, deps, nil, "")
+	if err != nil {
+		t.Fatalf("expected nil error, got: %v", err)
+	}
+
+	// Verify structured error file was written and has expected schema
+	data, err := os.ReadFile(capturedOutput)
+	if err != nil {
+		t.Fatalf("failed to read captured output file: %v", err)
+	}
+
+	var parsed struct {
+		Status    string `json:"status"`
+		ErrorCode string `json:"error_code"`
+	}
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		t.Fatalf("failed to parse structured error JSON: %v", err)
+	}
+	if parsed.Status != "error" || parsed.ErrorCode != "MODEL_INIT_FAILED" {
+		t.Errorf("expected status 'error' and error_code 'MODEL_INIT_FAILED', got status=%q code=%q", parsed.Status, parsed.ErrorCode)
+	}
+
+	// Verify the video was NOT removed from the queue
+	remaining, err := LoadQueue(queuePath)
+	if err != nil {
+		t.Fatalf("LoadQueue failed: %v", err)
+	}
+	if len(remaining) != 1 {
+		t.Fatalf("expected MODEL_FAIL_1 to be RETAINED in queue, got %d entries", len(remaining))
+	}
+	if remaining[0].VideoID != "MODEL_FAIL_1" {
+		t.Errorf("expected video ID MODEL_FAIL_1, got %s", remaining[0].VideoID)
 	}
 }

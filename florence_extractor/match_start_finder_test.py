@@ -410,6 +410,18 @@ class TestMatchStartFinderHermetic(unittest.TestCase):
         self.assertIn("INSTALLED_YTDLP=", content)
         self.assertIn("CRITICAL BUILD/RUNTIME FAILURE", content)
 
+    def test_find_match_starts_raises_on_model_init_failure(self):
+        from match_start_finder import MatchStartFinder
+
+        class FailingProcessor:
+            def initialize_scoreboard_model(self):
+                return False
+
+        finder = MatchStartFinder(video_path="dummy.mp4", output_dir=self.test_dir, processor=FailingProcessor())
+        with self.assertRaises(RuntimeError) as cm:
+            finder.find_match_starts()
+        self.assertIn("Failed to initialize score extractor", str(cm.exception))
+
 if __name__ == '__main__':
 
     unittest.main()

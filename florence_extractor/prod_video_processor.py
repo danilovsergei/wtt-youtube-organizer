@@ -147,6 +147,7 @@ class ScoreExtractor:
         base_dir = os.path.dirname(os.path.abspath(__file__))
 
         if self.model_name == "mineru":
+            os.environ['HF_HUB_OFFLINE'] = '0'
             print(f'Loading MinerU 2.5-Pro (1.2B) model (PyTorch on {self.device})...')
             try:
                 # 1. Prefer self-contained baked model path inside Docker image
@@ -170,7 +171,7 @@ class ScoreExtractor:
                         lora_dir = checkpoints[-1]
 
                 # local_files_only=True bypasses online HuggingFace HEAD version checks
-                use_local_only = os.path.isdir(model_id) or os.getenv('HF_HUB_OFFLINE', '0') == '1'
+                use_local_only = os.getenv('HF_HUB_OFFLINE', '0') == '1'
                 base_model = Qwen2VLForConditionalGeneration.from_pretrained(
                     model_id,
                     torch_dtype=torch.bfloat16,

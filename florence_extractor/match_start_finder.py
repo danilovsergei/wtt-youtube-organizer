@@ -352,8 +352,7 @@ class MatchStartFinder:
         total_start_time = time.time()
 
         if not self.processor.initialize_scoreboard_model():
-            print("Failed to initialize score extractor")
-            return []
+            raise RuntimeError("Failed to initialize score extractor (model weights missing or corrupt)")
 
         duration = self.processor.get_video_duration(self.video_path)
         self.video_duration = duration
@@ -1182,11 +1181,15 @@ def main():
         print(f"\nERROR: {error_msg}")
         traceback.print_exc()
         if args.output_json_file:
+            err_code = "MODEL_INIT_FAILED" if "initialize score extractor" in str(e) else "PROCESSING_ERROR"
             json_data = {
                 "video_id": video_id,
                 "video_title": video_title,
                 "upload_date": upload_date,
                 "matches": [],
+                "status": "error",
+                "error_code": err_code,
+                "error_category": "retryable",
                 "error": error_msg,
             }
             with open(args.output_json_file, 'w') as f:
