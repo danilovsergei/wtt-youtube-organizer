@@ -322,7 +322,7 @@ If only one player row or no scoreboard is visible, output an empty JSON object:
 
         generated_ids = output_ids[0][inputs.input_ids.shape[1] :]
         response_text = self.processor.decode(generated_ids, skip_special_tokens=True)
-        print(f"RAW QWEN OUTPUT: {response_text}")
+        print(f"RAW {self.model_name.upper()} OUTPUT: {response_text}")
 
         json_match = re.search(r"(\{.*\})", response_text, re.DOTALL)
         if json_match:
