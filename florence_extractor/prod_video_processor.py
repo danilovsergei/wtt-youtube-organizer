@@ -123,6 +123,9 @@ def get_device(args):
 
 
 
+import warnings
+warnings.filterwarnings("ignore", category=FutureWarning)
+warnings.filterwarnings("ignore", message=".*rope_scaling.*")
 from transformers import Qwen2_5_VLForConditionalGeneration, Qwen2VLForConditionalGeneration, AutoProcessor
 from peft import PeftModel
 from qwen_vl_utils import process_vision_info
@@ -188,8 +191,7 @@ class ScoreExtractor:
                 self.model.eval()
                 self.processor = AutoProcessor.from_pretrained(
                     model_id,
-                    min_pixels=112 * 28 * 28,
-                    max_pixels=768 * 28 * 28,
+                    size={"shortest_edge": 112 * 28 * 28, "longest_edge": 768 * 28 * 28},
                     local_files_only=use_local_only
                 )
                 self._initialized = True
@@ -212,7 +214,7 @@ class ScoreExtractor:
                 self.model = PeftModel.from_pretrained(base_model, lora_dir)
                 self.model.eval()
                 
-                self.processor = AutoProcessor.from_pretrained(model_id, min_pixels=112 * 28 * 28, max_pixels=768 * 28 * 28)
+                self.processor = AutoProcessor.from_pretrained(model_id, size={"shortest_edge": 112 * 28 * 28, "longest_edge": 768 * 28 * 28})
                 self._initialized = True
                 print('Qwen LoRA model loaded successfully.')
                 return True
