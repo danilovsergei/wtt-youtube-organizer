@@ -1,4 +1,3 @@
-import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -90,10 +89,15 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
             ),
           ),
           const SizedBox(width: 8),
-          IconButton(
-            onPressed: () => UserDatabaseSyncService.instance.disconnect(),
-            icon: const Icon(Icons.link_off, color: Color(0xFFEF4444)),
-            tooltip: 'Disconnect',
+          OutlinedButton.icon(
+            onPressed: () => _confirmRevokeSupabaseSync(),
+            icon: const Icon(Icons.link_off_rounded, size: 15, color: Color(0xFFEF4444)),
+            label: const Text('Revoke Sync', style: TextStyle(color: Color(0xFFEF4444), fontSize: 13, fontWeight: FontWeight.bold)),
+            style: OutlinedButton.styleFrom(
+              side: const BorderSide(color: Color(0xFFEF4444), width: 1.2),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+            ),
           ),
         ];
         break;
@@ -117,10 +121,15 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
             ),
           ),
           const SizedBox(width: 8),
-          IconButton(
-            onPressed: () => UserDatabaseSyncService.instance.disconnect(),
-            icon: const Icon(Icons.link_off, color: Color(0xFFEF4444)),
-            tooltip: 'Disconnect',
+          OutlinedButton.icon(
+            onPressed: () => _confirmRevokeSupabaseSync(),
+            icon: const Icon(Icons.link_off_rounded, size: 15, color: Color(0xFFEF4444)),
+            label: const Text('Revoke Sync', style: TextStyle(color: Color(0xFFEF4444), fontSize: 13, fontWeight: FontWeight.bold)),
+            style: OutlinedButton.styleFrom(
+              side: const BorderSide(color: Color(0xFFEF4444), width: 1.2),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+            ),
           ),
         ];
         break;
@@ -190,10 +199,15 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
             ),
           ),
           const SizedBox(width: 8),
-          IconButton(
-            onPressed: () => UserDatabaseSyncService.instance.disconnect(),
-            icon: const Icon(Icons.link_off, color: Color(0xFFEF4444)),
-            tooltip: 'Disconnect',
+          OutlinedButton.icon(
+            onPressed: () => _confirmRevokeSupabaseSync(),
+            icon: const Icon(Icons.link_off_rounded, size: 15, color: Color(0xFFEF4444)),
+            label: const Text('Revoke Sync', style: TextStyle(color: Color(0xFFEF4444), fontSize: 13, fontWeight: FontWeight.bold)),
+            style: OutlinedButton.styleFrom(
+              side: const BorderSide(color: Color(0xFFEF4444), width: 1.2),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+            ),
           ),
         ];
         break;
@@ -381,6 +395,70 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
     _urlController.dispose();
     _keyController.dispose();
     super.dispose();
+  }
+
+  Future<void> _confirmRevokeSupabaseSync() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        backgroundColor: const Color(0xFF1E293B),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: const BorderSide(color: Color(0xFF334155), width: 1.5),
+        ),
+        title: const Row(
+          children: [
+            Icon(Icons.warning_amber_rounded, color: Color(0xFFEF4444), size: 24),
+            SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                'Revoke Supabase Sync?',
+                style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold),
+              ),
+            ),
+          ],
+        ),
+        content: const Text(
+          'This will permanently delete your stored Supabase credentials, tokens, and configuration from this app, disconnecting Cloud Sync and returning to Local Only mode.\n\n'
+          'Your local match progress will remain intact.',
+          style: TextStyle(color: Color(0xFFCBD5E1), fontSize: 13, height: 1.4),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogCtx).pop(false),
+            child: const Text('Cancel', style: TextStyle(color: Color(0xFF94A3B8))),
+          ),
+          ElevatedButton.icon(
+            onPressed: () => Navigator.of(dialogCtx).pop(true),
+            icon: const Icon(Icons.delete_forever_rounded, size: 18),
+            label: const Text('Revoke & Delete Token', style: TextStyle(fontWeight: FontWeight.bold)),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFEF4444),
+              foregroundColor: Colors.white,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed == true) {
+      await UserDatabaseSyncService.instance.disconnect();
+      if (mounted) {
+        setState(() {
+          _urlController.clear();
+          _keyController.clear();
+          _tokenController.clear();
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('🔒 Supabase sync revoked and token deleted from this app.'),
+            backgroundColor: Color(0xFF10B981),
+            duration: Duration(seconds: 4),
+          ),
+        );
+      }
+    }
   }
 
   Future<void> _handleOAuthLogin({bool autoLaunch = true}) async {

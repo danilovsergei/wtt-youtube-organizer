@@ -189,5 +189,22 @@ void main() {
       );
       expect(UserDatabaseSyncService.instance.effectiveProjectRef, 'myref123');
     });
+
+    test('disconnect completely revokes sync, clears credentials, and removes stored config', () async {
+      UserDatabaseSyncService.instance.setClientForTesting(
+        client,
+        projectUrl: 'https://revoke-test.supabase.co',
+        projectRef: 'revoke-test-ref',
+      );
+      expect(UserDatabaseSyncService.instance.isConnected, isTrue);
+      expect(UserDatabaseSyncService.instance.projectUrl, 'https://revoke-test.supabase.co');
+
+      await UserDatabaseSyncService.instance.disconnect();
+
+      expect(UserDatabaseSyncService.instance.isConnected, isFalse);
+      expect(UserDatabaseSyncService.instance.projectUrl, isNull);
+      expect(UserDatabaseSyncService.instance.effectiveProjectRef, isNull);
+      expect(UserDatabaseSyncService.instance.status, SyncStatus.disconnected);
+    });
   });
 }
