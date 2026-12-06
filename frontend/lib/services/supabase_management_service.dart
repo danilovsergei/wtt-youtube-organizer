@@ -6,8 +6,13 @@ import 'package:http/http.dart' as http;
 import 'package:url_launcher/url_launcher.dart';
 import 'log_service.dart';
 
+import 'package:meta/meta.dart';
+
 class SupabaseManagementService {
-  static const String apiBase = 'https://api.supabase.com/v1';
+  @visibleForTesting
+  static String? customApiBase;
+
+  static String get apiBase => customApiBase ?? 'https://api.supabase.com/v1';
 
   static const String oauthClientId = String.fromEnvironment(
     'SUPABASE_OAUTH_CLIENT_ID',
@@ -142,6 +147,14 @@ class SupabaseManagementService {
     }
 
     onProgress?.call('Exchanging authorization code for access token...');
+    return exchangeCodeForAccessToken(code);
+  }
+
+  /// Exchanges an authorization code for an access token.
+  static Future<String> exchangeCodeForAccessToken(String code) async {
+    const port = 45821;
+    const redirectUri = 'http://localhost:$port/callback';
+
     LogService.instance.log('[OAUTH] Exchanging code for access token...');
 
     if (oauthClientSecret.isEmpty) {
@@ -195,10 +208,26 @@ class SupabaseManagementService {
       throw Exception('Failed to fetch organizations (${orgResp.statusCode}): ${orgResp.body}');
     }
     final orgs = (jsonDecode(orgResp.body) as List<dynamic>).cast<Map<String, dynamic>>();
+    // Search specifically for a dedicated "WTT Organizer" organization
+    Map<String, dynamic>? wttOrg;
+    for (final o in orgs) {
+      final name = (o['name'] as String? ?? '').trim().toLowerCase();
+      if (name == 'wtt organizer' || name == 'wtt-organizer') {
+        wttOrg = o;
+        break;
+      }
+    }
+
     String orgId;
-    if (orgs.isEmpty) {
-      onProgress?.call('Creating organization "WTT Organizer" via API...');
-      LogService.instance.log('[PROVISION] Creating organization via API...');
+    if (wttOrg != null) {
+      orgId = wttOrg['id'] as String;
+      LogService.instance.log('[PROVISION] Using "WTT Organizer" organization ($orgId)');
+    } else if (orgs.isNotEmpty) {
+      orgId = orgs.first['id'] as String;
+      LogService.instance.log('[PROVISION] Using pre-selected/authorized organization: ${orgs.first['name']} ($orgId)');
+    } else {
+      onProgress?.call('Creating organization "WTT Organizer"...');
+      LogService.instance.log('[PROVISION] No organizations found. Creating "WTT Organizer" via API...');
       final createOrgResp = await http.post(
         Uri.parse('$apiBase/organizations'),
         headers: {
@@ -208,14 +237,11 @@ class SupabaseManagementService {
         body: jsonEncode({'name': 'WTT Organizer'}),
       );
       if (createOrgResp.statusCode != 201 && createOrgResp.statusCode != 200) {
-        throw Exception('Failed to create organization via API (${createOrgResp.statusCode}): ${createOrgResp.body}');
+        throw Exception('Failed to create organization "WTT Organizer" (${createOrgResp.statusCode}): ${createOrgResp.body}');
       }
       final createdOrg = jsonDecode(createOrgResp.body) as Map<String, dynamic>;
       orgId = createdOrg['id'] as String;
-      LogService.instance.log('[PROVISION] Created organization $orgId via API');
-    } else {
-      orgId = orgs.first['id'] as String;
-      LogService.instance.log('[PROVISION] Using organization $orgId');
+      LogService.instance.log('[PROVISION] Created organization "WTT Organizer" ($orgId) via API');
     }
 
     // 2. Check if project already exists
@@ -239,10 +265,12 @@ class SupabaseManagementService {
     }
 
     String projectRef;
+    bool isBrandNewProject = false;
     if (existingProject != null) {
       projectRef = existingProject['id'] as String;
-      LogService.instance.log('[PROVISION] Found existing project: $projectRef');
+      LogService.instance.log('[PROVISION] Found existing project: $projectRef (skipping database creation wait)');
     } else {
+      isBrandNewProject = true;
       // 3. Create project
       onProgress?.call('Creating new project "wtt-organizer"...');
       LogService.instance.log('[PROVISION] Creating new project "wtt-organizer"...');
@@ -269,24 +297,26 @@ class SupabaseManagementService {
       LogService.instance.log('[PROVISION] Project creation initiated with ref: $projectRef');
     }
 
-    // 4. Wait for project to be ACTIVE_HEALTHY
-    onProgress?.call('Waiting for database to be ready...');
-    int attempts = 0;
-    while (attempts < 60) {
-      final statusResp = await http.get(
-        Uri.parse('$apiBase/projects/$projectRef/status'),
-        headers: {'Authorization': 'Bearer $accessToken'},
-      );
-      if (statusResp.statusCode == 200) {
-        final statusData = jsonDecode(statusResp.body) as Map<String, dynamic>;
-        final status = statusData['status']?.toString();
-        LogService.instance.log('[PROVISION] Project status: $status');
-        if (status == 'ACTIVE_HEALTHY') {
-          break;
+    // 4. Wait for project to be ACTIVE_HEALTHY ONLY if newly created!
+    if (isBrandNewProject) {
+      onProgress?.call('Waiting for new database to be ready...');
+      int attempts = 0;
+      while (attempts < 60) {
+        final statusResp = await http.get(
+          Uri.parse('$apiBase/projects/$projectRef/status'),
+          headers: {'Authorization': 'Bearer $accessToken'},
+        );
+        if (statusResp.statusCode == 200) {
+          final statusData = jsonDecode(statusResp.body) as Map<String, dynamic>;
+          final status = statusData['status']?.toString();
+          LogService.instance.log('[PROVISION] Project status: $status');
+          if (status == 'ACTIVE_HEALTHY') {
+            break;
+          }
         }
+        attempts++;
+        await Future.delayed(const Duration(seconds: 4));
       }
-      attempts++;
-      await Future.delayed(const Duration(seconds: 4));
     }
 
     // 5. Run SQL Migration
