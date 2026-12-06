@@ -182,13 +182,13 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
   Future<void> _applyNativeSurfaceWid(int wid) async {
     try {
       final nativePlayer = _player.platform as dynamic;
-      await nativePlayer.setProperty('android-surface-size', '${_surfaceWidth}x${_surfaceHeight}');
+      await nativePlayer.setProperty('android-surface-size', '${_surfaceWidth}x$_surfaceHeight');
       await nativePlayer.setProperty('wid', wid.toString());
       await nativePlayer.setProperty('vo', 'gpu');
       await nativePlayer.setProperty('hwdec', 'auto');
       await nativePlayer.setProperty('hwdec-codecs', 'all');
       await nativePlayer.setProperty('vid', 'auto');
-      _logPlayer('[NATIVE_SURFACE] Applied wid=$wid with size=${_surfaceWidth}x${_surfaceHeight}');
+      _logPlayer('[NATIVE_SURFACE] Applied wid=$wid with size=${_surfaceWidth}x$_surfaceHeight');
     } catch (e) {
       _logPlayer('[NATIVE_SURFACE] Error applying wid: $e');
     }
@@ -369,14 +369,19 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
     _player.stream.tracks.listen((tracks) {
       _logPlayer('[TRACKS] video=${tracks.video.map((t) => "${t.id}:${t.title}").toList()}, audio=${tracks.audio.map((t) => "${t.id}:${t.title}").toList()}');
     });
-    _player.stream.position.listen((pos) {});
+    _player.stream.position.listen((pos) {
+      if (_errorMessage != null && _player.state.playing && mounted) {
+        setState(() => _errorMessage = null);
+      }
+    });
     _player.stream.audioParams.listen((ap) {
       _logPlayer('[AUDIO_PARAMS] format=${ap.format}, rate=${ap.sampleRate}, channels=${ap.channels}');
     });
     _player.stream.buffering.listen((b) => _logPlayer('[BUFFER_EVENT] isBuffering=$b'));
     _player.stream.error.listen((e) {
-      _logPlayer('[ERROR_EVENT] error=$e');
-      if (mounted) {
+      _logPlayer('[ERROR_EVENT] error=$e (isPlaying=${_player.state.playing}, pos=${_player.state.position.inSeconds}s)');
+      // Do not obscure the screen with error overlay if playback is already active or in progress
+      if (mounted && !_player.state.playing && _isLoadingVideo) {
         setState(() {
           _isLoadingVideo = false;
           _errorMessage = e.toString();
@@ -407,7 +412,7 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
       if (mounted) {
         setState(() {
           if (isPlaying) {
-            
+            _errorMessage = null;
           } else {
             _showTvControls = true;
           }
@@ -743,6 +748,7 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
         setState(() {
           _isLoadingVideo = false;
           _showTvControls = false;
+          _errorMessage = null;
         });
         _videoPlayerFocusNode.requestFocus();
         WidgetsBinding.instance.addPostFrameCallback((_) {

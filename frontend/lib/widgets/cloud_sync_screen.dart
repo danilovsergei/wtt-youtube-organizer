@@ -1,4 +1,7 @@
+import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:webview_flutter/webview_flutter.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../services/user_database_sync_service.dart';
@@ -462,6 +465,11 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
   }
 
   Future<void> _handleOAuthLogin({bool autoLaunch = true}) async {
+    if (!kIsWeb && (Platform.isAndroid || Platform.isIOS) && autoLaunch) {
+      await _handleMobileWebViewOAuth();
+      return;
+    }
+
     setState(() {
       _isProvisioning = true;
       _errorMessage = null;
@@ -923,6 +931,127 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
           );
         },
       ),
+    );
+  }
+
+  Future<void> _handleMobileWebViewOAuth() async {
+    final authUrl = SupabaseManagementService.getOAuthAuthorizationUrl();
+    final code = await Navigator.of(context).push<String>(
+      MaterialPageRoute(
+        builder: (ctx) => Scaffold(
+          appBar: AppBar(
+            title: const Text('Sign in with Supabase', style: TextStyle(fontSize: 16)),
+            backgroundColor: const Color(0xFF1E293B),
+            elevation: 0,
+            leading: IconButton(
+              icon: const Icon(Icons.close),
+              onPressed: () => Navigator.of(ctx).pop(),
+            ),
+          ),
+          body: SupabaseOAuthWebView(
+            authUrl: authUrl,
+            onCodeReceived: (code) => Navigator.of(ctx).pop(code),
+          ),
+        ),
+      ),
+    );
+
+    if (code == null || code.isEmpty) {
+      return;
+    }
+
+    setState(() {
+      _isProvisioning = true;
+      _errorMessage = null;
+      _provisioningStep = 'Exchanging authorization code...';
+    });
+
+    try {
+      final token = await SupabaseManagementService.exchangeCodeForAccessToken(code);
+      final config = await SupabaseManagementService.provisionAndSetupProject(
+        accessToken: token,
+        onProgress: (step) {
+          if (mounted) setState(() => _provisioningStep = step);
+        },
+      );
+
+      await UserDatabaseSyncService.instance.connectWithCredentials(
+        projectUrl: config['url']!,
+        anonKey: config['anon_key']!,
+        projectRef: config['project_ref'],
+      );
+
+      if (mounted) {
+        setState(() => _isProvisioning = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('🎉 Connected to personal Supabase database successfully!')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _isProvisioning = false;
+          _errorMessage = e.toString();
+        });
+      }
+    }
+  }
+}
+
+class SupabaseOAuthWebView extends StatefulWidget {
+  final String authUrl;
+  final ValueChanged<String> onCodeReceived;
+
+  const SupabaseOAuthWebView({
+    super.key,
+    required this.authUrl,
+    required this.onCodeReceived,
+  });
+
+  @override
+  State<SupabaseOAuthWebView> createState() => _SupabaseOAuthWebViewState();
+}
+
+class _SupabaseOAuthWebViewState extends State<SupabaseOAuthWebView> {
+  late final WebViewController _controller;
+  bool _isLoading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = WebViewController()
+      ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..setNavigationDelegate(
+        NavigationDelegate(
+          onPageStarted: (_) => setState(() => _isLoading = true),
+          onPageFinished: (_) => setState(() => _isLoading = false),
+          onNavigationRequest: (NavigationRequest request) {
+            final url = request.url;
+            if (url.startsWith('http://localhost') && url.contains('code=')) {
+              final uri = Uri.parse(url);
+              final code = uri.queryParameters['code'];
+              if (code != null && code.isNotEmpty) {
+                widget.onCodeReceived(code);
+                return NavigationDecision.prevent;
+              }
+            }
+            return NavigationDecision.navigate;
+          },
+        ),
+      )
+      ..loadRequest(Uri.parse(widget.authUrl));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      children: [
+        WebViewWidget(controller: _controller),
+        if (_isLoading)
+          const Center(
+            child: CircularProgressIndicator(color: Color(0xFF10B981)),
+          ),
+      ],
     );
   }
 }
