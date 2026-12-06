@@ -28,11 +28,13 @@ class PairingInfo {
   final bool isValid;
   final String? deviceName;
   final String? error;
+  final Map<String, dynamic>? creatorPayload;
 
   PairingInfo({
     required this.isValid,
     this.deviceName,
     this.error,
+    this.creatorPayload,
   });
 }
 
@@ -83,18 +85,26 @@ class DevicePairingService {
   }
 
   /// Creates a new pairing session for this device (e.g. Android TV).
-  Future<PairingSession?> createPairingSession({String? deviceName}) async {
+  Future<PairingSession?> createPairingSession({
+    String? deviceName,
+    Map<String, dynamic>? creatorPayload,
+  }) async {
     final name = deviceName ?? defaultDeviceName;
     final secretToken = _generateSecretToken();
 
     try {
+      final bodyMap = <String, dynamic>{
+        'p_device_name': name,
+        'p_secret_token': secretToken,
+      };
+      if (creatorPayload != null) {
+        bodyMap['p_creator_payload'] = creatorPayload;
+      }
+
       final res = await http.post(
         Uri.parse('$_rpcBaseUrl/create_device_pairing'),
         headers: _headers,
-        body: jsonEncode({
-          'p_device_name': name,
-          'p_secret_token': secretToken,
-        }),
+        body: jsonEncode(bodyMap),
       );
 
       if (res.statusCode == 200) {
@@ -174,6 +184,9 @@ class DevicePairingService {
           return PairingInfo(
             isValid: true,
             deviceName: data['device_name'],
+            creatorPayload: data['creator_payload'] is Map
+                ? (data['creator_payload'] as Map).cast<String, dynamic>()
+                : null,
           );
         } else {
           return PairingInfo(isValid: false, error: data['error'] ?? 'Invalid code');

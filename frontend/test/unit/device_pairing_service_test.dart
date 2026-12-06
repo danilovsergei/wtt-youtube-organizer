@@ -147,5 +147,56 @@ void main() {
       expect(payload['anon_key'], 'key_abc');
       expect(payload['project_ref'], 'ref_xyz');
     });
+
+    test('createPairingSession with creatorPayload passes payload and getPairingInfo parses it', () async {
+      server.listen((HttpRequest request) async {
+        request.response.headers.contentType = ContentType.json;
+        if (request.uri.path.endsWith('/create_device_pairing')) {
+          final body = await utf8.decodeStream(request);
+          final map = jsonDecode(body);
+          expect(map['p_creator_payload'], isNotNull);
+          expect(map['p_creator_payload']['project_url'], 'https://laptop.supabase.co');
+
+          request.response.write(jsonEncode({
+            'session_id': 'uuid-5678',
+            'code': '123456',
+            'device_name': 'Laptop Device',
+            'expires_at': DateTime.now().add(const Duration(minutes: 5)).toIso8601String(),
+          }));
+        } else if (request.uri.path.endsWith('/get_device_pairing_info')) {
+          request.response.write(jsonEncode({
+            'valid': true,
+            'device_name': 'Laptop Device',
+            'creator_payload': {
+              'action': 'cloud_sync',
+              'project_url': 'https://laptop.supabase.co',
+              'anon_key': 'key_laptop',
+              'project_ref': 'laptop_ref',
+            },
+          }));
+        } else {
+          request.response.statusCode = 404;
+        }
+        await request.response.close();
+      });
+
+      final session = await DevicePairingService.instance.createPairingSession(
+        deviceName: 'Laptop Device',
+        creatorPayload: {
+          'action': 'cloud_sync',
+          'project_url': 'https://laptop.supabase.co',
+          'anon_key': 'key_laptop',
+        },
+      );
+
+      expect(session, isNotNull);
+
+      final info = await DevicePairingService.instance.getPairingInfo('123456');
+      expect(info.isValid, isTrue);
+      expect(info.deviceName, 'Laptop Device');
+      expect(info.creatorPayload, isNotNull);
+      expect(info.creatorPayload!['project_url'], 'https://laptop.supabase.co');
+      expect(info.creatorPayload!['anon_key'], 'key_laptop');
+    });
   });
 }

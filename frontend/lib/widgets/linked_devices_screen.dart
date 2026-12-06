@@ -100,7 +100,20 @@ class _LinkedDevicesScreenState extends State<LinkedDevicesScreen> {
       _receiveErrorMessage = null;
     });
 
-    final session = await DevicePairingService.instance.createPairingSession();
+    final syncService = UserDatabaseSyncService.instance;
+    final Map<String, dynamic>? creatorPayload = syncService.isConnected
+        ? {
+            'action': 'cloud_sync',
+            'source_device': DevicePairingService.instance.defaultDeviceName,
+            'project_url': syncService.projectUrl,
+            'anon_key': syncService.anonKey,
+            'project_ref': syncService.effectiveProjectRef,
+          }
+        : null;
+
+    final session = await DevicePairingService.instance.createPairingSession(
+      creatorPayload: creatorPayload,
+    );
     if (!mounted) return;
 
     if (session == null) {
@@ -147,30 +160,34 @@ class _LinkedDevicesScreenState extends State<LinkedDevicesScreen> {
     );
     if (!mounted) return;
 
-    if (payload != null && payload['action'] == 'cloud_sync') {
+    if (payload != null) {
       _countdownTimer?.cancel();
       setState(() {
         _activeSession = null;
       });
 
-      // Adopt Cloud Sync credentials immediately
-      final projectUrl = payload['project_url'] as String?;
-      final anonKey = payload['anon_key'] as String?;
-      final projectRef = payload['project_ref'] as String?;
-      final sourceDevice = payload['source_device'] as String? ?? 'Facilitating Device';
+      final sourceDevice = payload['source_device'] as String? ?? 'Linked Device';
+      final syncService = UserDatabaseSyncService.instance;
 
-      if (projectUrl != null && anonKey != null) {
-        await UserDatabaseSyncService.instance.connectWithCredentials(
-          projectUrl: projectUrl,
-          anonKey: anonKey,
-          projectRef: projectRef,
-        );
+      // Rule: Adopt incoming credentials only if this device is NOT connected and peer provided credentials
+      if (!syncService.isConnected && payload['action'] == 'cloud_sync') {
+        final projectUrl = payload['project_url'] as String?;
+        final anonKey = payload['anon_key'] as String?;
+        final projectRef = payload['project_ref'] as String?;
+
+        if (projectUrl != null && anonKey != null) {
+          await syncService.connectWithCredentials(
+            projectUrl: projectUrl,
+            anonKey: anonKey,
+            projectRef: projectRef,
+          );
+        }
       }
 
       // Record linked device in settings
       await SettingsService.instance.saveLinkedDevice(
         name: sourceDevice,
-        role: 'facilitator',
+        role: 'peer',
         status: 'Active',
       );
       await _loadDevices();
@@ -178,7 +195,7 @@ class _LinkedDevicesScreenState extends State<LinkedDevicesScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('✅ Linked with "$sourceDevice"! Cloud Sync is now active.'),
+            content: Text('✅ Linked with "$sourceDevice"!'),
             backgroundColor: const Color(0xFF10B981),
             duration: const Duration(seconds: 4),
           ),
@@ -223,13 +240,39 @@ class _LinkedDevicesScreenState extends State<LinkedDevicesScreen> {
     });
 
     final syncService = UserDatabaseSyncService.instance;
-    final Map<String, dynamic> payload = {
-      'action': 'cloud_sync',
-      'source_device': DevicePairingService.instance.defaultDeviceName,
-      'project_url': syncService.projectUrl,
-      'anon_key': syncService.anonKey,
-      'project_ref': syncService.effectiveProjectRef,
-    };
+    final creatorPayload = _foundPairingInfo?.creatorPayload;
+    final bool creatorHasCreds = creatorPayload != null &&
+        creatorPayload['action'] == 'cloud_sync' &&
+        creatorPayload['project_url'] != null &&
+        creatorPayload['anon_key'] != null;
+    final bool localHasCreds = syncService.isConnected;
+
+    // Rule 1: Creator has credentials, Local does NOT -> Local adopts Creator's credentials!
+    if (creatorHasCreds && !localHasCreds) {
+      await syncService.connectWithCredentials(
+        projectUrl: creatorPayload['project_url'] as String,
+        anonKey: creatorPayload['anon_key'] as String,
+        projectRef: creatorPayload['project_ref'] as String?,
+      );
+    }
+
+    // Rule 2: Local has credentials, Creator does NOT -> Send credentials to Creator!
+    Map<String, dynamic> payload;
+    if (localHasCreds && !creatorHasCreds) {
+      payload = {
+        'action': 'cloud_sync',
+        'source_device': DevicePairingService.instance.defaultDeviceName,
+        'project_url': syncService.projectUrl,
+        'anon_key': syncService.anonKey,
+        'project_ref': syncService.effectiveProjectRef,
+      };
+    } else {
+      // Both have credentials, or neither has credentials: do nothing (just link devices)
+      payload = {
+        'action': 'link_only',
+        'source_device': DevicePairingService.instance.defaultDeviceName,
+      };
+    }
 
     final ok = await DevicePairingService.instance.fulfillPairing(code, payload);
     if (!mounted) return;
