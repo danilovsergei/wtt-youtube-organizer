@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -639,6 +640,45 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
                             const Text(
                               'Click below to open your browser and sign in with Google or GitHub. The app will automatically connect and provision your personal free database.',
                               style: TextStyle(color: Color(0xFFCBD5E1), fontSize: 13, height: 1.4),
+                            ),
+                            const SizedBox(height: 12),
+                            Container(
+                              padding: const EdgeInsets.all(14),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF0F172A),
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(color: const Color(0xFF334155)),
+                              ),
+                              child: const Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text('• ', style: TextStyle(color: Color(0xFF38BDF8), fontWeight: FontWeight.bold, fontSize: 14)),
+                                      Expanded(
+                                        child: Text(
+                                          'Type "WTT Organizer" as organization name if no organizations exist.',
+                                          style: TextStyle(color: Color(0xFF94A3B8), fontSize: 13, height: 1.4),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  SizedBox(height: 8),
+                                  Row(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text('• ', style: TextStyle(color: Color(0xFF38BDF8), fontWeight: FontWeight.bold, fontSize: 14)),
+                                      Expanded(
+                                        child: Text(
+                                          'Already existing organization is preselected automatically.',
+                                          style: TextStyle(color: Color(0xFF94A3B8), fontSize: 13, height: 1.4),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ),
                             ),
                             const SizedBox(height: 20),
                             Row(
