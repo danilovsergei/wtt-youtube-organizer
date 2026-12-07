@@ -88,5 +88,15 @@ void main() {
       await service.removeLinkedDevice('Android TV');
       expect(await service.loadLinkedDevices(), isEmpty);
     });
+
+    test('Defaults to 15s playback loading timeout, saves and loads custom timeout', () async {
+      expect(await service.loadPlaybackLoadingTimeoutSeconds(), 15);
+
+      await service.savePlaybackLoadingTimeoutSeconds(30);
+      expect(await service.loadPlaybackLoadingTimeoutSeconds(), 30);
+
+      await service.savePlaybackLoadingTimeoutSeconds(10);
+      expect(await service.loadPlaybackLoadingTimeoutSeconds(), 10);
+    });
   });
 }

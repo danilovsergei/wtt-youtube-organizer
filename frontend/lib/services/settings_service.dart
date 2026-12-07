@@ -105,6 +105,30 @@ class SettingsService {
     return _pendingSave!;
   }
 
+  Future<int> loadPlaybackLoadingTimeoutSeconds() async {
+    final data = await _readSettingsJson();
+    return (data['playback_loading_timeout_seconds'] as num?)?.toInt() ?? 15;
+  }
+
+  Future<void> savePlaybackLoadingTimeoutSeconds(int seconds) {
+    _pendingSave = (_pendingSave ?? Future.value()).then((_) => _doSaveLoadingTimeout(seconds));
+    return _pendingSave!;
+  }
+
+  Future<void> _doSaveLoadingTimeout(int seconds) async {
+    if (kIsWeb) return;
+    try {
+      final file = await _getSettingsFile();
+      if (file == null) return;
+      if (!await file.parent.exists()) {
+        await file.parent.create(recursive: true);
+      }
+      final data = await _readSettingsJson();
+      data['playback_loading_timeout_seconds'] = seconds;
+      await file.writeAsString(jsonEncode(data));
+    } catch (_) {}
+  }
+
   Future<String?> loadKeepaliveRegisteredUrl() async {
     final data = await _readSettingsJson();
     return data['keepalive_registered_url'] as String?;

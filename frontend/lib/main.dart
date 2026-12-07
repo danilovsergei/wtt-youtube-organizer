@@ -1458,6 +1458,45 @@ class _MainScreenState extends State<MainScreen> {
                 ),
                 const SizedBox(height: 8),
 
+                // Playback Loading Timeout
+                TvFocusable(
+                  key: const Key('quick_menu_timeout_button'),
+                  onTap: () {
+                    Navigator.of(sheetContext).pop();
+                    _showLoadingTimeoutDialog(context);
+                  },
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  borderRadius: BorderRadius.circular(8),
+                  child: const Row(
+                    children: [
+                      Icon(Icons.timer_outlined, color: Color(0xFF38BDF8), size: 20),
+                      SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Playback Loading Timeout',
+                              style: TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.bold,
+                                color: Colors.white,
+                              ),
+                            ),
+                            SizedBox(height: 2),
+                            Text(
+                              'Configure maximum wait time for streams (default 15s)',
+                              style: TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Icon(Icons.arrow_forward_ios, size: 14, color: Colors.grey),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 8),
+
                 // 4. Refresh Data
                 TvFocusable(
                   key: const Key('quick_menu_refresh_button'),
@@ -1502,6 +1541,119 @@ class _MainScreenState extends State<MainScreen> {
           ),
         );
       },
+    );
+  }
+
+  static void _showLoadingTimeoutDialog(BuildContext context) async {
+    final currentTimeout = await SettingsService.instance.loadPlaybackLoadingTimeoutSeconds();
+    if (!context.mounted) return;
+
+    final options = [
+      (10, '10 seconds (Fast connection)'),
+      (15, '15 seconds (Recommended / Default)'),
+      (20, '20 seconds (Mobile / Slow proxy)'),
+      (30, '30 seconds (High latency)'),
+      (45, '45 seconds (Maximum patience)'),
+    ];
+
+    showDialog(
+      context: context,
+      builder: (dialogCtx) => StatefulBuilder(
+        builder: (context, setDialogState) {
+          return AlertDialog(
+            backgroundColor: const Color(0xFF1E293B),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+              side: const BorderSide(color: Color(0xFF334155), width: 1.5),
+            ),
+            title: const Row(
+              children: [
+                Icon(Icons.timer_outlined, color: Color(0xFF38BDF8), size: 24),
+                SizedBox(width: 10),
+                Text(
+                  'Playback Loading Timeout',
+                  style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold),
+                ),
+              ],
+            ),
+            content: SizedBox(
+              width: 380,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Select how long the player should wait for stream manifests and video initialization before automatically dismissing the loading screen:',
+                    style: TextStyle(color: Color(0xFF94A3B8), fontSize: 13, height: 1.4),
+                  ),
+                  const SizedBox(height: 16),
+                  ...options.map((opt) {
+                    final seconds = opt.$1;
+                    final label = opt.$2;
+                    final isSelected = seconds == currentTimeout;
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(8),
+                        onTap: () async {
+                          await SettingsService.instance.savePlaybackLoadingTimeoutSeconds(seconds);
+                          if (dialogCtx.mounted) Navigator.of(dialogCtx).pop();
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text('⏱️ Playback loading timeout set to ${seconds}s.'),
+                                backgroundColor: const Color(0xFF10B981),
+                                duration: const Duration(seconds: 3),
+                              ),
+                            );
+                          }
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                          decoration: BoxDecoration(
+                            color: isSelected ? const Color(0xFF0F172A) : Colors.transparent,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                              color: isSelected ? const Color(0xFF38BDF8) : const Color(0xFF334155),
+                              width: isSelected ? 1.5 : 1,
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                isSelected ? Icons.radio_button_checked : Icons.radio_button_off,
+                                color: isSelected ? const Color(0xFF38BDF8) : const Color(0xFF64748B),
+                                size: 18,
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  label,
+                                  style: TextStyle(
+                                    color: isSelected ? Colors.white : const Color(0xFFCBD5E1),
+                                    fontSize: 13,
+                                    fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    );
+                  }),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogCtx).pop(),
+                child: const Text('Close', style: TextStyle(color: Color(0xFF94A3B8))),
+              ),
+            ],
+          );
+        },
+      ),
     );
   }
 

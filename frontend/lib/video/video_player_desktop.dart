@@ -12,17 +12,20 @@ import 'screen_inhibitor.dart';
 import 'video_player_service.dart';
 import 'ytdlp/ytdlp_service.dart';
 import '../services/playback_progress_service.dart';
+import '../services/settings_service.dart';
 
 class InstantPlayOrPauseButton extends StatefulWidget {
   final Player player;
   final double iconSize;
   final Color iconColor;
+  final bool enabled;
 
   const InstantPlayOrPauseButton({
     super.key,
     required this.player,
     this.iconSize = 28.0,
     this.iconColor = Colors.white,
+    this.enabled = true,
   });
 
   @override
@@ -53,8 +56,9 @@ class _InstantPlayOrPauseButtonState extends State<InstantPlayOrPauseButton> {
   }
 
   void _toggle() {
+    if (!widget.enabled) return;
     // Immediate optimistic state update (0ms latency, no animation lag)
-            setState(() {
+    setState(() {
       _isPlaying = !_isPlaying;
     });
     widget.player.playOrPause();
@@ -161,6 +165,7 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
   bool _showTvControls = false;
   Timer? _tvControlsTimer;
   Timer? _syncDebugTimer;
+  Timer? _failsafeTimer;
   int? _nativeSurfaceWid;
   int _surfaceWidth = 1920;
   int _surfaceHeight = 1080;
@@ -316,6 +321,10 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
   }
 
   void _toggleTvPlayback() {
+    if (_isLoadingVideo) {
+      _logPlayer('Ignoring play/pause toggle because video is still initializing/loading');
+      return;
+    }
     if (!_hasStarted && widget.youtubeId != null) {
       _hasStarted = true;
       setState(() {
@@ -509,6 +518,7 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
     _singleClickTimer?.cancel();
     _tvControlsTimer?.cancel();
     _syncDebugTimer?.cancel();
+    _failsafeTimer?.cancel();
     ScreenLockService.disable();
     try {
       _player.stop();
@@ -639,9 +649,11 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
       } catch (_) {}
 
       // Failsafe timer: Ensure loading overlay NEVER gets permanently stuck on screen
-      Timer(const Duration(seconds: 8), () {
+      final timeoutSeconds = await SettingsService.instance.loadPlaybackLoadingTimeoutSeconds();
+      _failsafeTimer?.cancel();
+      _failsafeTimer = Timer(Duration(seconds: timeoutSeconds), () {
         if (mounted && _isLoadingVideo) {
-          _logPlayer('[FAILSAFE] Loading shield auto-dismissed after 8s timeout');
+          _logPlayer('[FAILSAFE] Loading shield auto-dismissed after ${timeoutSeconds}s timeout');
           try { _player.setVolume(100); } catch (_) {}
           setState(() {
             _isLoadingVideo = false;
@@ -755,6 +767,7 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
           if (mounted) _videoPlayerFocusNode.requestFocus();
         });
       }
+      _failsafeTimer?.cancel();
       final revealMs = _loadSw.elapsedMilliseconds;
       _logPlayer('✨ [PLAY_TIMING +${revealMs}ms] Dismissed loading shield! Revealed video to user (Total load-to-motion: ${revealMs}ms)');
 
@@ -960,7 +973,7 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
                       ],
                       bottomButtonBar: [
                         const MaterialDesktopSkipPreviousButton(),
-                        InstantPlayOrPauseButton(player: _player),
+                        InstantPlayOrPauseButton(player: _player, enabled: !_isLoadingVideo),
                         const MaterialDesktopSkipNextButton(),
                         const MaterialDesktopVolumeButton(),
                         const MaterialDesktopPositionIndicator(),
@@ -977,7 +990,7 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
                       ],
                       bottomButtonBar: [
                         const MaterialDesktopSkipPreviousButton(),
-                        InstantPlayOrPauseButton(player: _player),
+                        InstantPlayOrPauseButton(player: _player, enabled: !_isLoadingVideo),
                         const MaterialDesktopSkipNextButton(),
                         const MaterialDesktopVolumeButton(),
                         const MaterialDesktopPositionIndicator(),
