@@ -652,12 +652,15 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
       final timeoutSeconds = await SettingsService.instance.loadPlaybackLoadingTimeoutSeconds();
       _failsafeTimer?.cancel();
       _failsafeTimer = Timer(Duration(seconds: timeoutSeconds), () {
-        if (mounted && _isLoadingVideo) {
-          _logPlayer('[FAILSAFE] Loading shield auto-dismissed after ${timeoutSeconds}s timeout');
+        if (mounted && _isLoadingVideo && !_player.state.playing) {
+          _logPlayer('[FAILSAFE] Playback loading timed out after ${timeoutSeconds}s');
           try { _player.setVolume(100); } catch (_) {}
           setState(() {
             _isLoadingVideo = false;
             _showTvControls = false;
+            _errorMessage = 'Playback initialization timed out after ${timeoutSeconds}s.\n\n'
+                'The video stream took too long to load from YouTube or the streaming proxy.\n'
+                'Tap "Retry Playback" below to reopen the video.';
           });
           _videoPlayerFocusNode.requestFocus();
         }
@@ -1122,19 +1125,22 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
                           Row(
                             mainAxisAlignment: MainAxisAlignment.end,
                             children: [
-                              TextButton.icon(
+                              ElevatedButton.icon(
                                 onPressed: () {
                                   setState(() {
                                     _errorMessage = null;
                                     _isLoadingVideo = true;
+                                    _showTvControls = false;
                                   });
                                   _loadVideo(widget.youtubeId!, widget.offsetSeconds);
                                 },
-                                icon: const Icon(Icons.refresh, size: 16, color: Colors.white),
-                                label: const Text('Retry', style: TextStyle(color: Colors.white)),
-                                style: TextButton.styleFrom(
+                                icon: const Icon(Icons.refresh_rounded, size: 18, color: Colors.white),
+                                label: const Text('Retry Playback', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                                style: ElevatedButton.styleFrom(
                                   backgroundColor: const Color(0xFFE53935),
-                                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                                  foregroundColor: Colors.white,
+                                  padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                                 ),
                               ),
                             ],
