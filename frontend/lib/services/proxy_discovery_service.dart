@@ -338,6 +338,35 @@ class ProxyDiscoveryService extends ChangeNotifier {
     );
   }
 
+  Future<VideoStreamMetadata> resolveViaStreamProxy(String youtubeId) async {
+    final url = Uri.parse('http://$_serverHost:$_serverHttpPort/api/resolve/$youtubeId');
+    LogService.instance.log('[PROXY] Resolving stream via proxy relay endpoint: $url');
+
+    final response = await http.get(url).timeout(const Duration(seconds: 10));
+    if (response.statusCode != 200) {
+      throw Exception('Proxy returned status ${response.statusCode}: ${response.body}');
+    }
+
+    final data = jsonDecode(response.body) as Map<String, dynamic>;
+    final streamsJson = (data['videoStreams'] as List<dynamic>?) ?? [];
+    final videoStreams = streamsJson.map((item) {
+      final m = item as Map<String, dynamic>;
+      return YtStreamInfo(m['height'] as int, m['url'] as String);
+    }).toList();
+
+    final audioUrl = data['audioUrl'] as String?;
+    final headersMap = (data['httpHeaders'] as Map<String, dynamic>?) ?? {};
+    final httpHeaders = headersMap.map((k, v) => MapEntry(k, v.toString()));
+
+    LogService.instance.log('[PROXY] Successfully resolved ${videoStreams.length} proxy-relayed streams for $youtubeId');
+
+    return VideoStreamMetadata(
+      videoStreams: videoStreams,
+      audioUrl: audioUrl,
+      httpHeaders: httpHeaders,
+    );
+  }
+
   void setAutoDiscoveryEnabled(bool enabled) {
     _isAutoDiscoveryEnabled = enabled;
     SettingsService.instance.saveStreamProxyEnabled(enabled);

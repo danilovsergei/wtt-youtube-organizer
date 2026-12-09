@@ -33,6 +33,14 @@ Assume all project files, dependencies, and development environments reside on t
   2. When **DASH video (format 299)** is selected: Pair with direct DASH audio (format 140 / 251).
   3. `parseManifest` in `linux_ytdlp.dart` must strictly enforce this protocol.
 
+### 🛡️ Client-Side HTTP 403 Forbidden Auto-Retry Protocol
+- **YouTube IP-Pinning & Dual-Stack IPv6 Handling**: When non-HLS (DASH) streams (such as formats 303, 299, 137, 140) are accessed directly by mobile devices, YouTube's CDN compares the client's IPv6 address against the IPv4 address stamped during manifest resolution (`&ip=...`). If a mismatch occurs, YouTube returns `HTTP 403 Forbidden`.
+- **Automatic Multi-Layer 403 Recovery Invariant**:
+  1. In `lib/video/video_player_desktop.dart`, `_player.stream.error` MUST detect HTTP 403 / Forbidden events.
+  2. **At Home (Proxy Active & Available)**: The player MUST automatically fallback to the local proxy stream relay endpoint (`http://$_serverHost:$_serverHttpPort/api/resolve/$youtubeId` -> `/stream/$id?itag=$itag`). Because the proxy fetches video bytes using its matching IPv4 connection, IP-pinning errors are completely avoided.
+  3. **Away from Home**: The player MUST invalidate cached stream URLs, force a fresh direct re-extraction with new tokens, and attempt a format/codec fallback (e.g. 720p / H.264).
+  4. Never display a premature error screen on the first 403 event without executing this recovery sequence.
+
 ### 🔄 Tournament & Match Refresh Invariants
 - **`FilterController.fetchData()` must reload matches**: When `fetchData()` is invoked (via F5, Ctrl+R, or UI Quick Menu), it MUST clear `_loadedTournamentIds` and re-fetch `DatabaseService.instance.fetchTournamentMatches(...)` for the currently selected tournament and previously loaded tournaments.
 - **Never optimize `fetchData()` to only fetch tournaments**: Omitting `fetchTournamentMatches` freezes `_allMatches` and prevents newly ingested matches from appearing on the screen after refresh.

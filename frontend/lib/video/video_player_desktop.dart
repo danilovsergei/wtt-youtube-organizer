@@ -13,6 +13,7 @@ import 'video_player_service.dart';
 import 'ytdlp/ytdlp_service.dart';
 import '../services/playback_progress_service.dart';
 import '../services/settings_service.dart';
+import '../services/proxy_discovery_service.dart';
 
 class InstantPlayOrPauseButton extends StatefulWidget {
   final Player player;
@@ -166,6 +167,7 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
   Timer? _tvControlsTimer;
   Timer? _syncDebugTimer;
   Timer? _failsafeTimer;
+  int _retry403Count = 0;
   int? _nativeSurfaceWid;
   int _surfaceWidth = 1920;
   int _surfaceHeight = 1080;
@@ -388,12 +390,24 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
     });
     _player.stream.buffering.listen((b) => _logPlayer('[BUFFER_EVENT] isBuffering=$b'));
     _player.stream.error.listen((e) {
-      _logPlayer('[ERROR_EVENT] error=$e (isPlaying=${_player.state.playing}, pos=${_player.state.position.inSeconds}s)');
+      final errStr = e.toString();
+      _logPlayer('[ERROR_EVENT] error=$errStr (isPlaying=${_player.state.playing}, pos=${_player.state.position.inSeconds}s)');
+      // If playback is actively moving forward, ignore transient demuxer/segment warnings
+      if (_player.state.playing && _player.state.position > Duration.zero) {
+        return;
+      }
+
+      // Check for HTTP 403 Forbidden on stream playback and trigger smart auto-retry
+      if (errStr.contains('403') || errStr.toLowerCase().contains('forbidden')) {
+        _handle403ForbiddenRetry();
+        return;
+      }
+
       // Do not obscure the screen with error overlay if playback is already active or in progress
       if (mounted && !_player.state.playing && _isLoadingVideo) {
         setState(() {
           _isLoadingVideo = false;
-          _errorMessage = e.toString();
+          _errorMessage = errStr;
         });
       }
     });
@@ -527,10 +541,75 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
     super.dispose();
   }
 
+  Future<void> _handle403ForbiddenRetry() async {
+    if (_retry403Count >= 2) {
+      _logPlayer('❌ [403_RETRY] Maximum retry count reached for 403 error.');
+      if (mounted) {
+        setState(() {
+          _isLoadingVideo = false;
+          _errorMessage = 'Playback failed (HTTP 403 Forbidden).\n\n'
+              'YouTube rejected the stream URL. Tap "Retry Playback" below to reopen the video.';
+        });
+      }
+      return;
+    }
+
+    _retry403Count++;
+    _logPlayer('🔄 [403_RETRY] HTTP 403 detected! Attempting automatic recovery (attempt $_retry403Count)...');
+
+    // Scenario A: If home proxy is active and available on current network,
+    // switch to proxy-relayed streaming (/stream/$id?itag=...) to match server's IPv4!
+    if (await ProxyDiscoveryService.instance.isProxyActiveAndAvailable()) {
+      try {
+        _logPlayer('🔄 [403_RETRY] Home proxy is available on LAN! Switching stream to local proxy relay...');
+        final proxyMetadata = await ProxyDiscoveryService.instance.resolveViaStreamProxy(widget.youtubeId!);
+        if (proxyMetadata.videoStreams.isNotEmpty) {
+          _logPlayer('✅ [403_RETRY] Successfully obtained proxy stream URLs! Restarting playback...');
+          if (mounted) {
+            _startPlaybackWithMetadata(proxyMetadata, widget.offsetSeconds);
+            return;
+          }
+        }
+      } catch (proxyErr) {
+        _logPlayer('⚠️ [403_RETRY] Failed to get proxy stream URLs: $proxyErr');
+      }
+    }
+
+    // Scenario B: Away from home, or proxy stream relay failed:
+    // Invalidate cached stream URLs and force re-extraction with format fallback (e.g. 720p/H.264)!
+    try {
+      _logPlayer('🔄 [403_RETRY] Away from home or proxy unavailable. Forcing fresh extraction with format fallback...');
+      final freshMetadata = await YtDlpService.instance.getVideoStreamMetadata(widget.youtubeId!);
+      if (freshMetadata.videoStreams.isNotEmpty && mounted) {
+        YtStreamInfo? fallbackStream;
+        if (freshMetadata.videoStreams.length > 1) {
+          fallbackStream = freshMetadata.videoStreams.firstWhere(
+            (s) => s.height <= 720,
+            orElse: () => freshMetadata.videoStreams.last,
+          );
+        }
+        _logPlayer('✅ [403_RETRY] Obtained fresh stream metadata! Selected: ${fallbackStream?.height ?? freshMetadata.videoStreams.first.height}p');
+        _startPlaybackWithMetadata(freshMetadata, widget.offsetSeconds, fallbackStream);
+        return;
+      }
+    } catch (e) {
+      _logPlayer('❌ [403_RETRY] Fresh extraction failed: $e');
+    }
+
+    if (mounted) {
+      setState(() {
+        _isLoadingVideo = false;
+        _errorMessage = 'Playback failed (HTTP 403 Forbidden).\n\n'
+            'YouTube rejected the stream URL. Tap "Retry Playback" below to reopen the video.';
+      });
+    }
+  }
+
   void _loadVideo(String youtubeId, int startSeconds, [YtStreamInfo? specificStream]) async {
     _loadSw.reset();
     _loadSw.start();
     _errorMessage = null;
+    _retry403Count = 0;
     _logPlayer('⏱️ [PLAY_TIMING +${_loadSw.elapsedMilliseconds}ms] _loadVideo START: yt=$youtubeId, offset=${startSeconds}s, specific=${specificStream?.height}p');
     
     final isHeadless = WidgetsBinding.instance.runtimeType.toString().contains('Automated');
@@ -549,11 +628,27 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
         return;
       }
 
+      _startPlaybackWithMetadata(metadata, startSeconds, specificStream);
+    } catch (e, stack) {
+      _logPlayer('EXCEPTION in _loadVideo: $e\n$stack');
+      if (mounted) {
+        setState(() {
+          _isLoadingVideo = false;
+          _errorMessage = e.toString();
+        });
+      }
+    }
+  }
+
+  void _startPlaybackWithMetadata(VideoStreamMetadata metadata, int startSeconds, [YtStreamInfo? specificStream]) async {
+    try {
       if (mounted) {
         setState(() {
           _availableStreams = metadata.videoStreams;
           _selectedStream = specificStream ?? _availableStreams.first;
           _audioUrl = metadata.audioUrl;
+          _errorMessage = null;
+          _isLoadingVideo = true;
         });
         _logPlayer('Selected resolution: ${_selectedStream!.height}p');
       }
