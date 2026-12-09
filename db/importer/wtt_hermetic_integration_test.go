@@ -621,7 +621,7 @@ func TestAlignRecentUnmatchedTournaments_Hermetic(t *testing.T) {
 			w.Write(compressBr(dropdownBytes))
 			return
 		}
-		if strings.Contains(r.URL.Path, "officialresult.json") {
+		if strings.Contains(r.URL.Path, "official") {
 			w.Write(compressBr(officialBytes))
 			return
 		}
@@ -663,17 +663,24 @@ func TestAlignRecentUnmatchedTournaments_Hermetic(t *testing.T) {
 	_, _ = conn.Exec(ctx, `INSERT INTO match_participants (match_id, player_id, side) VALUES ($1, $2, 'A')`, matchID, pA)
 	_, _ = conn.Exec(ctx, `INSERT INTO match_participants (match_id, player_id, side) VALUES ($1, $2, 'B')`, matchID, pB)
 
+	// Seed an older tournament (> 2 days ago) with 'Round Match' to verify it is ignored
+	var oldTourID, oldVidID, oldMatchID int
+	_ = conn.QueryRow(ctx, `INSERT INTO tournaments (name, year) VALUES ('WTT Feeder Stale Test', 2026) RETURNING id`).Scan(&oldTourID)
+	_ = conn.QueryRow(ctx, `INSERT INTO videos (youtube_id, title, upload_date, day) VALUES ('old_vid', 'LIVE! | Table 1 | Day 1 | WTT Feeder Stale Test 2026', NOW() - INTERVAL '5 days', 'Day 1') RETURNING id`).Scan(&oldVidID)
+	_ = conn.QueryRow(ctx, `INSERT INTO matches (tournament_id, video_id, video_offset_seconds, is_doubles, wtt_round, stage_order, created_at) VALUES ($1, $2, 300, false, 'Round Match', 1, NOW() - INTERVAL '4 days') RETURNING id`, oldTourID, oldVidID).Scan(&oldMatchID)
+
 	// 2. Call AlignRecentUnmatchedTournaments with mock server
 	count, err := AlignRecentUnmatchedTournaments(ctx, conn, wtt_api.WithBaseURL(server.URL))
 	if err != nil {
 		t.Fatalf("AlignRecentUnmatchedTournaments failed: %v", err)
 	}
 
+	// Must only align the tournament from the last 2 days
 	if count != 1 {
-		t.Errorf("Expected 1 recent tournament aligned, got %d", count)
+		t.Errorf("Expected exactly 1 recent tournament aligned, got %d", count)
 	}
 
-	// 3. Verify match stage promoted from 'Round Match' to 'Round of 16'
+	// 3. Verify recent match stage promoted from 'Round Match' to 'Round of 16'
 	var updatedRound string
 	var updatedOrder int
 	_ = conn.QueryRow(ctx, `SELECT wtt_round, stage_order FROM matches WHERE id = $1`, matchID).Scan(&updatedRound, &updatedOrder)
@@ -682,5 +689,21 @@ func TestAlignRecentUnmatchedTournaments_Hermetic(t *testing.T) {
 	}
 	if updatedOrder != 5 {
 		t.Errorf("Expected stage_order=5, got %d", updatedOrder)
+	}
+
+	// 4. Verify older match (> 2 days ago) was untouched
+	var oldRound string
+	_ = conn.QueryRow(ctx, `SELECT wtt_round FROM matches WHERE id = $1`, oldMatchID).Scan(&oldRound)
+	if oldRound != "Round Match" {
+		t.Errorf("Expected stale match to remain 'Round Match', got %q", oldRound)
+	}
+
+	// 5. Verify idempotency: second run finds 0 unmatched tournaments
+	secondCount, err := AlignRecentUnmatchedTournaments(ctx, conn, wtt_api.WithBaseURL(server.URL))
+	if err != nil {
+		t.Fatalf("Second AlignRecentUnmatchedTournaments run failed: %v", err)
+	}
+	if secondCount != 0 {
+		t.Errorf("Expected 0 tournaments on second run, got %d", secondCount)
 	}
 }
