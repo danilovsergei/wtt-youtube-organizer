@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"strings"
 	"testing"
 
 	"wtt-youtube-organizer/wtt_api"
@@ -568,5 +569,118 @@ func TestHermeticWTTBackendIntegration_DoublesMisclassificationRegression(t *tes
 		if linkedPlayers[i] != exp {
 			t.Errorf("Expected player %q at index %d, got %q", exp, i, linkedPlayers[i])
 		}
+	}
+}
+
+func TestAlignRecentUnmatchedTournaments_Hermetic(t *testing.T) {
+	conn, cleanup := setupTestDB(t)
+	defer cleanup()
+
+	ctx := context.Background()
+
+	mockDropdown := []wtt_api.WTTEventDropdownEntry{
+		{
+			EventID:      8001,
+			EventName:    "WTT Star Contender Recent Test 2026",
+			SubEventType: "Men Singles",
+		},
+	}
+	dropdownBytes, _ := json.Marshal(mockDropdown)
+
+	mockOfficial8001 := []wtt_api.WTTOfficialMatch{
+		{
+			ID:           800101,
+			DocumentCode: "TTEMSINGLES-----------R16-000100----------",
+			SubEventType: "Men Singles",
+			MatchCard: wtt_api.WTTMatchCard{
+				DocumentCode:        "TTEMSINGLES-----------R16-000100----------",
+				SubEventName:        "Men Singles",
+				SubEventDescription: "Men Singles - Round of 16 - Match 1",
+				OverallScores:       "3-1",
+				MatchDateTime: wtt_api.WTTMatchDateTime{
+					StartDateUTC: "2026-12-09T10:00:00Z",
+				},
+				Competitors: []wtt_api.WTTCompetitor{
+					{
+						CompetitorType: "A",
+						CompetitorName: "PLAYER Alpha",
+					},
+					{
+						CompetitorType: "A",
+						CompetitorName: "PLAYER Beta",
+					},
+				},
+			},
+		},
+	}
+	officialBytes, _ := json.Marshal(mockOfficial8001)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(r.URL.Path, "dropdown.json") {
+			w.Write(compressBr(dropdownBytes))
+			return
+		}
+		if strings.Contains(r.URL.Path, "officialresult.json") {
+			w.Write(compressBr(officialBytes))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+
+	// 1. Seed recent tournament with a 'Round Match' entry created within last 2 days
+	var tourID int
+	err := conn.QueryRow(ctx, `
+		INSERT INTO tournaments (name, year)
+		VALUES ('WTT Star Contender Recent Test', 2026)
+		RETURNING id`).Scan(&tourID)
+	if err != nil {
+		t.Fatalf("failed to insert test tournament: %v", err)
+	}
+
+	var vidID int
+	err = conn.QueryRow(ctx, `
+		INSERT INTO videos (youtube_id, title, upload_date, day)
+		VALUES ('recent_test_vid', 'LIVE! | Table 1 | Day 5 | WTT Star Contender Recent Test 2026', NOW(), 'Day 5')
+		RETURNING id`).Scan(&vidID)
+	if err != nil {
+		t.Fatalf("failed to insert test video: %v", err)
+	}
+
+	var matchID int
+	err = conn.QueryRow(ctx, `
+		INSERT INTO matches (tournament_id, video_id, video_offset_seconds, is_doubles, wtt_round, stage_order, created_at)
+		VALUES ($1, $2, 600, false, 'Round Match', 1, NOW())
+		RETURNING id`, tourID, vidID).Scan(&matchID)
+	if err != nil {
+		t.Fatalf("failed to insert test match: %v", err)
+	}
+
+	var pA, pB int
+	_ = conn.QueryRow(ctx, `INSERT INTO players (name) VALUES ('PLAYER Alpha') RETURNING id`).Scan(&pA)
+	_ = conn.QueryRow(ctx, `INSERT INTO players (name) VALUES ('PLAYER Beta') RETURNING id`).Scan(&pB)
+	_, _ = conn.Exec(ctx, `INSERT INTO match_participants (match_id, player_id, side) VALUES ($1, $2, 'A')`, matchID, pA)
+	_, _ = conn.Exec(ctx, `INSERT INTO match_participants (match_id, player_id, side) VALUES ($1, $2, 'B')`, matchID, pB)
+
+	// 2. Call AlignRecentUnmatchedTournaments with mock server
+	count, err := AlignRecentUnmatchedTournaments(ctx, conn, wtt_api.WithBaseURL(server.URL))
+	if err != nil {
+		t.Fatalf("AlignRecentUnmatchedTournaments failed: %v", err)
+	}
+
+	if count != 1 {
+		t.Errorf("Expected 1 recent tournament aligned, got %d", count)
+	}
+
+	// 3. Verify match stage promoted from 'Round Match' to 'Round of 16'
+	var updatedRound string
+	var updatedOrder int
+	_ = conn.QueryRow(ctx, `SELECT wtt_round, stage_order FROM matches WHERE id = $1`, matchID).Scan(&updatedRound, &updatedOrder)
+	if updatedRound != "Round of 16" {
+		t.Errorf("Expected stage 'Round of 16', got %q", updatedRound)
+	}
+	if updatedOrder != 5 {
+		t.Errorf("Expected stage_order=5, got %d", updatedOrder)
 	}
 }

@@ -214,3 +214,48 @@ func AlignTournamentWithWTT(ctx context.Context, conn *pgx.Conn, tournamentName 
 	fmt.Printf("Successfully aligned %d matches with WTT Event %s (%d)\n", count, eventName, eventID)
 	return nil
 }
+
+// AlignRecentUnmatchedTournaments queries PostgreSQL for any tournaments that have "Round Match"
+// or unaligned matches created in the last 2 days, and re-runs official WTT alignment.
+func AlignRecentUnmatchedTournaments(ctx context.Context, conn *pgx.Conn, opts ...func(*wtt_api.WTTClient)) (int, error) {
+	query := `
+		SELECT DISTINCT t.name, t.year
+		FROM matches m
+		JOIN tournaments t ON m.tournament_id = t.id
+		WHERE (m.wtt_round = 'Round Match' OR m.wtt_round IS NULL OR m.wtt_round = '')
+		  AND m.created_at >= NOW() - INTERVAL '2 days'
+		ORDER BY t.year DESC;
+	`
+	rows, err := conn.Query(ctx, query)
+	if err != nil {
+		return 0, fmt.Errorf("failed to query recent unmatched tournaments: %w", err)
+	}
+	defer rows.Close()
+
+	type tourKey struct {
+		name string
+		year int
+	}
+	var targets []tourKey
+	for rows.Next() {
+		var tk tourKey
+		if err := rows.Scan(&tk.name, &tk.year); err == nil {
+			targets = append(targets, tk)
+		}
+	}
+
+	if len(targets) == 0 {
+		return 0, nil
+	}
+
+	totalAligned := 0
+	for _, tk := range targets {
+		if err := AlignTournamentWithWTT(ctx, conn, tk.name, tk.year, opts...); err != nil {
+			fmt.Printf("[PERIODIC-ALIGN] Notice for %s (%d): %v\n", tk.name, tk.year, err)
+		} else {
+			totalAligned++
+		}
+	}
+
+	return totalAligned, nil
+}

@@ -29,6 +29,7 @@ func NewCommand() *cobra.Command {
 	cmd.AddCommand(newListMatchesCommand())
 	cmd.AddCommand(newGenerateReportCommand())
 	cmd.AddCommand(newAuditAllCommand())
+	cmd.AddCommand(newAlignRecentCommand())
 	return cmd
 }
 
@@ -696,4 +697,32 @@ func persistMatches(ctx context.Context, conn *pgx.Conn, matches []wtt_api.Match
 	}
 
 	return count, nil
+}
+
+func newAlignRecentCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "align-recent",
+		Short: "Find and align tournaments with Round Match entries from the last 2 days with official WTT records",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			dbURL := os.Getenv("DATABASE_URL")
+			if dbURL == "" {
+				return fmt.Errorf("DATABASE_URL environment variable is required")
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+			defer cancel()
+
+			conn, err := pgx.Connect(ctx, dbURL)
+			if err != nil {
+				return fmt.Errorf("failed to connect to database: %w", err)
+			}
+			defer conn.Close(ctx)
+
+			count, err := importer.AlignRecentUnmatchedTournaments(ctx, conn)
+			if err != nil {
+				return err
+			}
+			fmt.Printf("Completed periodic alignment: %d tournament(s) checked/aligned.\n", count)
+			return nil
+		},
+	}
 }

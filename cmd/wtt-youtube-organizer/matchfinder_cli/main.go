@@ -17,13 +17,16 @@ import (
 	"time"
 	"wtt-youtube-organizer/config"
 	"wtt-youtube-organizer/db/importer"
+	"context"
 	"wtt-youtube-organizer/utils"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 )
 
 var (
+	alignRecent bool
 	imageName = "wtt-stream-match-finder-openvino"
 	dockerDir = "docker/openvino"
 )
@@ -312,6 +315,7 @@ func initCmd(flags *pflag.FlagSet) {
 	flags.BoolVar(&getCookies, "get_cookies", false, "Run ytdlp-rookie to extract browser cookies and pass them to yt-dlp")
 	flags.StringVar(&modelName, "model", "mineru", "The model to use for extraction (e.g. mineru, qwen)")
 	flags.IntVarP(&concurrencyWorkers, "concurrency", "j", 2, "Number of concurrent video extraction workers (default: 2)")
+	flags.BoolVar(&alignRecent, "align_recent", false, "Run periodic alignment check on tournaments with Round Match entries from the last 2 days")
 }
 
 // buildContainerArgs constructs the additional arguments to be passed to the Docker container
@@ -465,6 +469,10 @@ func runMatchFinder(extraArgs []string) error {
 		}
 
 		return nil
+	}
+
+	if alignRecent {
+		return runPeriodicRecentAlignment()
 	}
 
 	// Handle --add_new_streams mode
@@ -916,6 +924,11 @@ func processQueueVideosWithDeps(queuePath string, deps queueProcessorDeps, extra
 		logPrintln("\n=== Queue is empty. All videos processed! ===")
 	}
 
+	// Automated periodic alignment check for recent "Round Match" entries (last 2 days)
+	if alignErr := runPeriodicRecentAlignment(); alignErr != nil {
+		logPrintf("[PERIODIC-ALIGN] Notice: %v\n", alignErr)
+	}
+
 	return nil
 }
 // killStaleMatchFinderContainers finds and kills any running Docker containers
@@ -1200,4 +1213,31 @@ func buildDockerRunArgsNoOutput(imageName string, videoGID, renderGID int, conta
 	args = append(args, containerArgs...)
 
 	return args
+}
+
+
+// runPeriodicRecentAlignment checks for any tournaments with Round Match entries from the last 2 days
+// and aligns them against official WTT records.
+func runPeriodicRecentAlignment() error {
+	dbURL := os.Getenv("DATABASE_URL")
+	if dbURL == "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+
+	conn, err := pgx.Connect(ctx, dbURL)
+	if err != nil {
+		return fmt.Errorf("failed to connect to database for periodic alignment: %w", err)
+	}
+	defer conn.Close(ctx)
+
+	count, err := importer.AlignRecentUnmatchedTournaments(ctx, conn)
+	if err != nil {
+		return err
+	}
+	if count > 0 {
+		logPrintf("[PERIODIC-ALIGN] Successfully aligned %d recent tournament(s)\n", count)
+	}
+	return nil
 }
