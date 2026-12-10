@@ -104,6 +104,7 @@ VideoPlayerWidget createVideoPlayer({
   int? matchDurationSeconds,
   required void Function() onDoubleTap,
   bool autoPlay = true,
+  void Function(Duration position)? onSeek,
 }) {
   return _DesktopVideoPlayerWidget(
     key: key,
@@ -115,6 +116,7 @@ VideoPlayerWidget createVideoPlayer({
     matchDurationSeconds: matchDurationSeconds,
     onDoubleTap: onDoubleTap,
     autoPlay: autoPlay,
+    onSeek: onSeek,
   );
 }
 
@@ -131,6 +133,7 @@ class _DesktopVideoPlayerWidget extends VideoPlayerWidget {
     super.matchDurationSeconds,
     required super.onDoubleTap,
     super.autoPlay = true,
+    super.onSeek,
   });
 
   @override
@@ -291,8 +294,10 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
     _seekCommitTimer?.cancel();
     _seekCommitTimer = Timer(const Duration(milliseconds: 300), () {
       if (mounted && _targetSeekPosition != null) {
-        _logPlayer('[SEEK] Committing progressive seek to ${_targetSeekPosition!.inSeconds}s (streak: $_seekStreak, delta: ${_cumulativeSeekSeconds}s)');
-        _player.seek(_targetSeekPosition!);
+        final seekTarget = _targetSeekPosition!;
+        _logPlayer('[SEEK] Committing progressive seek to ${seekTarget.inSeconds}s (streak: $_seekStreak, delta: ${_cumulativeSeekSeconds}s)');
+        _player.seek(seekTarget);
+        widget.onSeek?.call(seekTarget);
         setState(() {
           _targetSeekPosition = null;
           _seekStreak = 0;
@@ -1486,6 +1491,7 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
                                 Text(
+                                  key: const Key('progress_elapsed_time_text'),
                                   _formatDuration(displayPosition),
                                   style: TextStyle(
                                     color: isProgressFocused ? const Color(0xFF4FC3F7) : Colors.white,
@@ -1527,12 +1533,28 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
 
                                 void commitSeek() {
                                   if (_dragSeekPosition != null) {
-                                    _player.seek(_dragSeekPosition!);
+                                    final seekTarget = _dragSeekPosition!;
+                                    _logPlayer('[SEEK] Committing drag seek to ${seekTarget.inSeconds}s');
+                                    _player.seek(seekTarget);
+                                    widget.onSeek?.call(seekTarget);
+                                    setState(() {
+                                      _targetSeekPosition = seekTarget;
+                                      _isDraggingProgress = false;
+                                      _dragSeekPosition = null;
+                                    });
+                                    _seekCommitTimer?.cancel();
+                                    _seekCommitTimer = Timer(const Duration(milliseconds: 500), () {
+                                      if (mounted) {
+                                        setState(() {
+                                          _targetSeekPosition = null;
+                                        });
+                                      }
+                                    });
+                                  } else {
+                                    setState(() {
+                                      _isDraggingProgress = false;
+                                    });
                                   }
-                                  setState(() {
-                                    _isDraggingProgress = false;
-                                    _dragSeekPosition = null;
-                                  });
                                   _resetControlsTimer(seconds: 3);
                                 }
 

@@ -10,6 +10,7 @@ abstract class VideoPlayerWidget extends StatefulWidget {
   final int? matchDurationSeconds;
   final void Function() onDoubleTap;
   final bool autoPlay;
+  final void Function(Duration position)? onSeek;
 
   const VideoPlayerWidget({
     super.key,
@@ -21,6 +22,7 @@ abstract class VideoPlayerWidget extends StatefulWidget {
     this.matchDurationSeconds,
     required this.onDoubleTap,
     this.autoPlay = true,
+    this.onSeek,
   });
 
   factory VideoPlayerWidget.create({
@@ -33,6 +35,7 @@ abstract class VideoPlayerWidget extends StatefulWidget {
     int? matchDurationSeconds,
     required void Function() onDoubleTap,
     bool autoPlay = true,
+    void Function(Duration position)? onSeek,
   }) {
     return impl.createVideoPlayer(
       key: key,
@@ -44,6 +47,7 @@ abstract class VideoPlayerWidget extends StatefulWidget {
       matchDurationSeconds: matchDurationSeconds,
       onDoubleTap: onDoubleTap,
       autoPlay: autoPlay,
+      onSeek: onSeek,
     );
   }
 }

@@ -12,6 +12,7 @@ VideoPlayerWidget createVideoPlayer({
   int? matchDurationSeconds,
   required void Function() onDoubleTap,
   bool autoPlay = true,
+  void Function(Duration position)? onSeek,
 }) {
   return _WebVideoPlayerWidget(
     key: key,
@@ -23,6 +24,7 @@ VideoPlayerWidget createVideoPlayer({
     matchDurationSeconds: matchDurationSeconds,
     onDoubleTap: onDoubleTap,
     autoPlay: autoPlay,
+    onSeek: onSeek,
   );
 }
 
@@ -37,6 +39,7 @@ class _WebVideoPlayerWidget extends VideoPlayerWidget {
     super.matchDurationSeconds,
     required super.onDoubleTap,
     super.autoPlay = true,
+    super.onSeek,
   });
 
   @override
