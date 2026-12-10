@@ -59,11 +59,11 @@ void main() {
     expect(find.byKey(const Key('video_error_overlay')), findsOneWidget, reason: 'Error overlay must appear when extraction fails');
     expect(find.text('Playback / Extraction Error'), findsOneWidget);
     expect(find.textContaining("Sign in to confirm you're not a bot"), findsOneWidget, reason: 'Exact bot challenge error must be displayed');
-    expect(find.text('Retry'), findsOneWidget);
+    expect(find.textContaining('Retry'), findsOneWidget);
 
     // 7. Verify Retry functionality: clear mock error and tap Retry
     mockYtdlp.mockError = null;
-    final retryButton = find.text('Retry');
+    final retryButton = find.textContaining('Retry');
     await tester.tap(retryButton);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));

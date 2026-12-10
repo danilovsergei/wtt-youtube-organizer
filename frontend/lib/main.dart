@@ -1012,6 +1012,12 @@ class _MainScreenState extends State<MainScreen> {
     super.dispose();
   }
 
+  void _handleFullscreenToggle() {
+    FullscreenService.toggleFullscreen((isFullscreen) {
+      isFullscreenNotifier.value = isFullscreen;
+    });
+  }
+
   void _onFullscreenChanged() {
     if (!isFullscreenNotifier.value) {
       filterController.showControls(seconds: 5);
@@ -1036,6 +1042,20 @@ class _MainScreenState extends State<MainScreen> {
       if (isMenuKey) {
         openTvQuickMenu(context);
         return true;
+      }
+
+      final isFKey = event.logicalKey == LogicalKeyboardKey.keyF ||
+          event.logicalKey.keyLabel.toLowerCase() == 'f';
+      if (isFKey &&
+          !HardwareKeyboard.instance.isControlPressed &&
+          !HardwareKeyboard.instance.isMetaPressed &&
+          !HardwareKeyboard.instance.isAltPressed) {
+        final focusWidget = FocusManager.instance.primaryFocus?.context?.widget;
+        final isEditingText = focusWidget is EditableText;
+        if (!isEditingText) {
+          _handleFullscreenToggle();
+          return true;
+        }
       }
     }
     return false;
@@ -1752,6 +1772,7 @@ class _MainScreenState extends State<MainScreen> {
         bindings: <ShortcutActivator, VoidCallback>{
           const SingleActivator(LogicalKeyboardKey.f5): _triggerRefresh,
           const SingleActivator(LogicalKeyboardKey.keyR, control: true): _triggerRefresh,
+          const SingleActivator(LogicalKeyboardKey.keyF): _handleFullscreenToggle,
           const SingleActivator(LogicalKeyboardKey.escape): () {
             if (isFullscreenNotifier.value) {
               isFullscreenNotifier.value = false;

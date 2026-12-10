@@ -1007,6 +1007,10 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
                 return KeyEventResult.handled;
               }
             }
+            if (isDown && event.logicalKey == LogicalKeyboardKey.keyF) {
+              widget.onDoubleTap();
+              return KeyEventResult.handled;
+            }
             if (isDown &&
                 (event.logicalKey == LogicalKeyboardKey.select ||
                     event.logicalKey == LogicalKeyboardKey.enter ||
