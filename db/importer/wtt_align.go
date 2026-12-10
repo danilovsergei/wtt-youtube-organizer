@@ -3,11 +3,18 @@ package importer
 import (
 	"context"
 	"fmt"
+	"regexp"
+	"strings"
 	"time"
 
 	"wtt-youtube-organizer/wtt_api"
 
 	"github.com/jackc/pgx/v5"
+)
+
+var (
+	wttSponsorRegex = regexp.MustCompile(`(?i)\s+(presented|powered|sponsored)\s+by\s+.*$`)
+	wttYearRegex    = regexp.MustCompile(`\b20\d{2}\b`)
 )
 
 // QueryTournamentDBMatches queries all matches for a tournament from PostgreSQL
@@ -130,11 +137,12 @@ func PersistMatchedRecordsBatch(ctx context.Context, conn *pgx.Conn, matches []w
 		)
 		count++
 
-		// If confirmed doubles match and official WTT competitors have 2 players each, update match_participants
-		if m.IsDoubles && m.WTTMatch != nil && len(m.WTTMatch.MatchCard.Competitors) >= 2 {
+		// Update match_participants with official WTT player names and canonical casing
+		if m.WTTMatch != nil && len(m.WTTMatch.MatchCard.Competitors) >= 2 {
 			compA := m.WTTMatch.MatchCard.Competitors[0]
 			compB := m.WTTMatch.MatchCard.Competitors[1]
-			if len(compA.Players) >= 2 && len(compB.Players) >= 2 {
+
+			if m.IsDoubles && len(compA.Players) >= 2 && len(compB.Players) >= 2 {
 				batch.Queue(`DELETE FROM match_participants WHERE match_id = $1;`, m.DBMatch.ID)
 				count++
 
@@ -164,6 +172,32 @@ func PersistMatchedRecordsBatch(ctx context.Context, conn *pgx.Conn, matches []w
 							batch.Queue(`INSERT INTO match_participants (match_id, player_id, side) VALUES ($1, $2, 'B') ON CONFLICT DO NOTHING;`, m.DBMatch.ID, playerID)
 							count++
 						}
+					}
+				}
+			} else if !m.IsDoubles {
+				nameA := sanitizePlayerName(compA.CompetitorName)
+				nameB := sanitizePlayerName(compB.CompetitorName)
+				if nameA != "" && nameB != "" {
+					batch.Queue(`DELETE FROM match_participants WHERE match_id = $1;`, m.DBMatch.ID)
+					count++
+
+					var pA, pB int
+					errA := conn.QueryRow(ctx, "SELECT id FROM players WHERE name = $1", nameA).Scan(&pA)
+					if errA == pgx.ErrNoRows {
+						_ = conn.QueryRow(ctx, "INSERT INTO players (name) VALUES ($1) RETURNING id", nameA).Scan(&pA)
+					}
+					errB := conn.QueryRow(ctx, "SELECT id FROM players WHERE name = $1", nameB).Scan(&pB)
+					if errB == pgx.ErrNoRows {
+						_ = conn.QueryRow(ctx, "INSERT INTO players (name) VALUES ($1) RETURNING id", nameB).Scan(&pB)
+					}
+
+					if pA > 0 {
+						batch.Queue(`INSERT INTO match_participants (match_id, player_id, side) VALUES ($1, $2, 'A') ON CONFLICT DO NOTHING;`, m.DBMatch.ID, pA)
+						count++
+					}
+					if pB > 0 {
+						batch.Queue(`INSERT INTO match_participants (match_id, player_id, side) VALUES ($1, $2, 'B') ON CONFLICT DO NOTHING;`, m.DBMatch.ID, pB)
+						count++
 					}
 				}
 			}
@@ -215,47 +249,103 @@ func AlignTournamentWithWTT(ctx context.Context, conn *pgx.Conn, tournamentName 
 	return nil
 }
 
-// AlignRecentUnmatchedTournaments queries PostgreSQL for any tournaments that have "Round Match"
-// or unaligned matches created in the last 2 days, and re-runs official WTT alignment.
+// AlignRecentUnmatchedTournaments queries PostgreSQL for any tournaments that have matches
+// created in the last 2 days, normalizes fallback tournament names, merges duplicate tournament records,
+// and re-runs official WTT alignment to update stages and canonical player names.
 func AlignRecentUnmatchedTournaments(ctx context.Context, conn *pgx.Conn, opts ...func(*wtt_api.WTTClient)) (int, error) {
+	client := wtt_api.NewWTTClient(opts...)
+	dropdown, err := client.FetchDropdownEvents(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("failed to fetch WTT dropdown events: %w", err)
+	}
+
+	// 1. Find all tournaments with matches created in the last 2 days
 	query := `
-		SELECT DISTINCT t.name, t.year
-		FROM matches m
-		JOIN tournaments t ON m.tournament_id = t.id
-		WHERE (m.wtt_round = 'Round Match' OR m.wtt_round IS NULL OR m.wtt_round = '')
-		  AND m.created_at >= NOW() - INTERVAL '2 days'
+		SELECT DISTINCT t.id, t.name, t.year
+		FROM tournaments t
+		JOIN matches m ON m.tournament_id = t.id
+		WHERE m.created_at >= NOW() - INTERVAL '2 days'
 		ORDER BY t.year DESC;
 	`
 	rows, err := conn.Query(ctx, query)
 	if err != nil {
-		return 0, fmt.Errorf("failed to query recent unmatched tournaments: %w", err)
+		return 0, fmt.Errorf("failed to query recent tournaments: %w", err)
 	}
 	defer rows.Close()
 
-	type tourKey struct {
+	type tourRecord struct {
+		id   int
 		name string
 		year int
 	}
-	var targets []tourKey
+	var recentTours []tourRecord
 	for rows.Next() {
-		var tk tourKey
-		if err := rows.Scan(&tk.name, &tk.year); err == nil {
-			targets = append(targets, tk)
+		var tr tourRecord
+		if err := rows.Scan(&tr.id, &tr.name, &tr.year); err == nil {
+			recentTours = append(recentTours, tr)
 		}
 	}
+	rows.Close()
 
-	if len(targets) == 0 {
+	if len(recentTours) == 0 {
 		return 0, nil
 	}
 
-	totalAligned := 0
-	for _, tk := range targets {
-		if err := AlignTournamentWithWTT(ctx, conn, tk.name, tk.year, opts...); err != nil {
-			fmt.Printf("[PERIODIC-ALIGN] Notice for %s (%d): %v\n", tk.name, tk.year, err)
+	alignedCount := 0
+	for _, tr := range recentTours {
+		// A. Resolve canonical tournament name from WTT API
+		eventID, _, err := client.FindEventIDByQuery(ctx, tr.name, tr.year)
+		if err != nil {
+			// If lookup failed on fallback name, strip sponsor noise from the DB query name and retry
+			cleanQuery := strings.TrimSpace(wttYearRegex.ReplaceAllString(wttSponsorRegex.ReplaceAllString(tr.name, ""), ""))
+			if cleanQuery != "" && cleanQuery != tr.name {
+				eventID, _, err = client.FindEventIDByQuery(ctx, cleanQuery, tr.year)
+			}
+		}
+		if err != nil {
+			fmt.Printf("[PERIODIC-ALIGN] Event not found in WTT for %q (%d): %v\n", tr.name, tr.year, err)
+			continue
+		}
+
+		canonicalName := tr.name
+		for _, e := range dropdown {
+			if e.EventID == eventID {
+				clean := strings.TrimSpace(wttYearRegex.ReplaceAllString(wttSponsorRegex.ReplaceAllString(e.EventName, ""), ""))
+				if clean != "" {
+					canonicalName = clean
+				}
+				break
+			}
+		}
+
+		// If current name is non-canonical (e.g. fallback name with sponsors)
+		if canonicalName != tr.name {
+			fmt.Printf("[PERIODIC-ALIGN] Normalizing tournament %d %q -> canonical %q\n", tr.id, tr.name, canonicalName)
+			var existingCanonicalID int
+			err := conn.QueryRow(ctx, "SELECT id FROM tournaments WHERE name = $1 AND year = $2 AND id != $3",
+				canonicalName, tr.year, tr.id).Scan(&existingCanonicalID)
+
+			if err == nil && existingCanonicalID > 0 {
+				fmt.Printf("[PERIODIC-ALIGN] Merging duplicate tournament %d into canonical tournament %d (%q)\n",
+					tr.id, existingCanonicalID, canonicalName)
+				_, err = conn.Exec(ctx, "UPDATE matches SET tournament_id = $1 WHERE tournament_id = $2", existingCanonicalID, tr.id)
+				if err != nil {
+					fmt.Printf("[PERIODIC-ALIGN] Failed to move matches from %d to %d: %v\n", tr.id, existingCanonicalID, err)
+				} else {
+					_, _ = conn.Exec(ctx, "DELETE FROM tournaments WHERE id = $1", tr.id)
+				}
+			} else {
+				_, _ = conn.Exec(ctx, "UPDATE tournaments SET name = $1 WHERE id = $2", canonicalName, tr.id)
+			}
+		}
+
+		// B. Run full match alignment on the canonical tournament
+		if err := AlignTournamentWithWTT(ctx, conn, canonicalName, tr.year, opts...); err != nil {
+			fmt.Printf("[PERIODIC-ALIGN] Match alignment notice for %s (%d): %v\n", canonicalName, tr.year, err)
 		} else {
-			totalAligned++
+			alignedCount++
 		}
 	}
 
-	return totalAligned, nil
+	return alignedCount, nil
 }
