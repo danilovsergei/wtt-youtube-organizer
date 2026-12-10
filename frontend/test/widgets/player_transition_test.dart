@@ -496,5 +496,45 @@ void main() {
       // 2. Mouse hover callback is attached and triggers controls visibility
       expect(playerRegion.onHover, isNotNull);
     });
+
+    testWidgets('Progress bar scrubber renders draggable dot and handles tap/drag seek gestures', (
+      WidgetTester tester,
+    ) async {
+      final delayedService = _DelayedYtDlpService();
+      YtDlpService.instance = delayedService;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: VideoPlayerWidget.create(
+              key: const Key('main_video_player'),
+              matchId: 'm1',
+              youtubeId: 'yt_1',
+              imageUrl: 'https://example.com/thumb1.jpg',
+              offsetSeconds: 0,
+              onDoubleTap: () {},
+              autoPlay: false,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      // 1. Draggable progress bar and scrubber dot are present in the tree
+      final progressBarFinder = find.byKey(const Key('draggable_progress_bar'));
+      final scrubberDotFinder = find.byKey(const Key('progress_bar_scrubber_dot'));
+
+      expect(progressBarFinder, findsOneWidget, reason: 'Draggable progress bar must be rendered');
+      expect(scrubberDotFinder, findsOneWidget, reason: 'Draggable scrubber dot must be rendered');
+
+      // 2. Perform a horizontal drag gesture on the progress bar (finger or mouse drag)
+      await tester.drag(progressBarFinder, const Offset(100.0, 0.0));
+      await tester.pump();
+
+      // 3. Perform a tap on the progress bar to seek directly
+      await tester.tap(progressBarFinder);
+      await tester.pump();
+    });
   });
 }

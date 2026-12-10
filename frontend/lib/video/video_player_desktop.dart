@@ -175,6 +175,8 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
   DateTime? _lastSeekTime;
   bool _lastSeekForward = true;
   Duration? _targetSeekPosition;
+  Duration? _dragSeekPosition;
+  bool _isDraggingProgress = false;
   Timer? _seekCommitTimer;
   int _cumulativeSeekSeconds = 0;
   final Stopwatch _loadSw = Stopwatch();
@@ -312,9 +314,10 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
 
   void _resetControlsTimer({int seconds = 3}) {
     _tvControlsTimer?.cancel();
+    if (_isDraggingProgress) return;
     if (_player.state.playing) {
       _tvControlsTimer = Timer(Duration(seconds: seconds), () {
-        if (mounted && _player.state.playing) {
+        if (mounted && _player.state.playing && !_isDraggingProgress) {
           _videoPlayerFocusNode.requestFocus();
           setState(() => _showTvControls = false);
         }
@@ -1422,7 +1425,7 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
                     stream: _player.stream.position,
                     initialData: _player.state.position,
                     builder: (context, posSnapshot) {
-                      final streamPos = _targetSeekPosition ?? (posSnapshot.data ?? Duration.zero);
+                      final streamPos = _dragSeekPosition ?? _targetSeekPosition ?? (posSnapshot.data ?? Duration.zero);
                       final totalDuration = _effectiveDuration;
                       final hasMatchDuration = widget.matchDurationSeconds != null && widget.matchDurationSeconds! > 0;
                       final matchOffset = _matchOffset;
@@ -1503,16 +1506,110 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
                               ],
                             ),
                             const SizedBox(height: 8),
-                            ClipRRect(
-                              borderRadius: BorderRadius.circular(isProgressFocused ? 6 : 4),
-                              child: LinearProgressIndicator(
-                                value: progress.clamp(0.0, 1.0),
-                                minHeight: isProgressFocused ? 10 : 5,
-                                backgroundColor: Colors.white.withValues(alpha: 0.25),
-                                valueColor: AlwaysStoppedAnimation<Color>(
-                                  isProgressFocused ? const Color(0xFF4FC3F7) : const Color(0xFF0D7FF2),
-                                ),
-                              ),
+                            LayoutBuilder(
+                              builder: (context, barConstraints) {
+                                final barWidth = barConstraints.maxWidth;
+                                final dotDiameter = (_isDraggingProgress || isProgressFocused) ? 18.0 : 14.0;
+                                final trackHeight = (_isDraggingProgress || isProgressFocused) ? 10.0 : 5.0;
+                                final dotX = (progress * barWidth).clamp(0.0, barWidth);
+
+                                void seekToFraction(double fraction) {
+                                  final targetFraction = fraction.clamp(0.0, 1.0);
+                                  final targetMs = (totalMs * targetFraction).round();
+                                  final targetElapsed = Duration(milliseconds: targetMs);
+                                  final newStreamPos = hasMatchDuration ? (matchOffset + targetElapsed) : targetElapsed;
+                                  setState(() {
+                                    _isDraggingProgress = true;
+                                    _showTvControls = true;
+                                    _dragSeekPosition = newStreamPos;
+                                  });
+                                }
+
+                                void commitSeek() {
+                                  if (_dragSeekPosition != null) {
+                                    _player.seek(_dragSeekPosition!);
+                                  }
+                                  setState(() {
+                                    _isDraggingProgress = false;
+                                    _dragSeekPosition = null;
+                                  });
+                                  _resetControlsTimer(seconds: 3);
+                                }
+
+                                return GestureDetector(
+                                  key: const Key('draggable_progress_bar'),
+                                  behavior: HitTestBehavior.opaque,
+                                  onHorizontalDragStart: (details) {
+                                    _tvControlsTimer?.cancel();
+                                    seekToFraction(details.localPosition.dx / barWidth);
+                                  },
+                                  onHorizontalDragUpdate: (details) {
+                                    seekToFraction(details.localPosition.dx / barWidth);
+                                  },
+                                  onHorizontalDragEnd: (_) => commitSeek(),
+                                  onHorizontalDragCancel: () => commitSeek(),
+                                  onTapDown: (details) {
+                                    _tvControlsTimer?.cancel();
+                                    seekToFraction(details.localPosition.dx / barWidth);
+                                    commitSeek();
+                                  },
+                                  child: MouseRegion(
+                                    cursor: SystemMouseCursors.click,
+                                    child: Container(
+                                      height: 32, // Large touch/mouse target area
+                                      alignment: Alignment.center,
+                                      child: Stack(
+                                        clipBehavior: Clip.none,
+                                        alignment: Alignment.centerLeft,
+                                        children: [
+                                          // LinearProgressIndicator track (preserves E2E test tree invariants)
+                                          ClipRRect(
+                                            borderRadius: BorderRadius.circular(trackHeight / 2),
+                                            child: SizedBox(
+                                              width: barWidth,
+                                              height: trackHeight,
+                                              child: LinearProgressIndicator(
+                                                value: progress.clamp(0.0, 1.0),
+                                                minHeight: trackHeight,
+                                                backgroundColor: Colors.white.withValues(alpha: 0.25),
+                                                valueColor: AlwaysStoppedAnimation<Color>(
+                                                  isProgressFocused ? const Color(0xFF4FC3F7) : const Color(0xFF0D7FF2),
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                          // Draggable Scrubber Dot
+                                          Positioned(
+                                            key: const Key('progress_bar_scrubber_dot'),
+                                            left: (dotX - dotDiameter / 2).clamp(0.0, barWidth - dotDiameter),
+                                            child: Container(
+                                              width: dotDiameter,
+                                              height: dotDiameter,
+                                              decoration: BoxDecoration(
+                                                color: Colors.white,
+                                                shape: BoxShape.circle,
+                                                boxShadow: [
+                                                  BoxShadow(
+                                                    color: (isProgressFocused ? const Color(0xFF4FC3F7) : const Color(0xFF0D7FF2))
+                                                        .withValues(alpha: 0.8),
+                                                    blurRadius: _isDraggingProgress ? 12 : 8,
+                                                    spreadRadius: _isDraggingProgress ? 3 : 1.5,
+                                                  ),
+                                                  const BoxShadow(
+                                                    color: Colors.black45,
+                                                    blurRadius: 4,
+                                                    offset: Offset(0, 2),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              },
                             ),
                           ],
                         ),
