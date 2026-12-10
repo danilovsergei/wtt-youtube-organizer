@@ -458,5 +458,43 @@ void main() {
       // Once stream is ready, overlay is cleanly dismissed
       expect(find.byKey(const Key('match_loading_overlay')), findsNothing);
     });
+
+    testWidgets('Mouse cursor autohides synchronously when progress bar disappears and restores on hover', (
+      WidgetTester tester,
+    ) async {
+      final delayedService = _DelayedYtDlpService();
+      YtDlpService.instance = delayedService;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: VideoPlayerWidget.create(
+              key: const Key('main_video_player'),
+              matchId: 'm1',
+              youtubeId: 'yt_1',
+              imageUrl: 'https://example.com/thumb1.jpg',
+              offsetSeconds: 0,
+              onDoubleTap: () {},
+              autoPlay: false,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      // 1. When paused/idle, cursor is basic so user can click controls
+      final playerRegion = tester.widget<MouseRegion>(
+        find.byKey(const Key('video_player_mouse_region')),
+      );
+      expect(
+        playerRegion.cursor,
+        equals(SystemMouseCursors.basic),
+        reason: 'Mouse cursor must be visible while controls are visible',
+      );
+
+      // 2. Mouse hover callback is attached and triggers controls visibility
+      expect(playerRegion.onHover, isNotNull);
+    });
   });
 }

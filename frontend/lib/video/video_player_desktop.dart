@@ -1038,8 +1038,20 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
           }
           return KeyEventResult.ignored;
         },
-        child: Stack(
-          fit: StackFit.expand,
+        child: MouseRegion(key: const Key('video_player_mouse_region'),
+          cursor: (_showTvControls || !_player.state.playing)
+              ? SystemMouseCursors.basic
+              : SystemMouseCursors.none,
+          onHover: (event) {
+            if (mounted && _player.state.playing) {
+              if (!_showTvControls) {
+                setState(() => _showTvControls = true);
+              }
+              _resetControlsTimer(seconds: 3);
+            }
+          },
+          child: Stack(
+            fit: StackFit.expand,
           children: [
             LayoutBuilder(
             builder: (context, constraints) {
@@ -1511,6 +1523,7 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
               ),
             ],
           ],
+        ),
         ),
       ),
     );
