@@ -1,3 +1,4 @@
+import 'stream_policy.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -205,54 +206,119 @@ class WttStreamingServer {
       }
     }
 
-    // 2. Select best audio (Priority 1: HLS 234; Priority 2: DASH 140 / 251)
-    Map<String, dynamic>? bestAudio;
-    for (final f in formats) {
-      final vcodec = f['vcodec']?.toString() ?? 'none';
-      final acodec = f['acodec']?.toString() ?? 'none';
-      final fId = f['format_id']?.toString() ?? '';
-      final abr = (f['abr'] as num?)?.toDouble() ?? 0.0;
+    const policy = StreamPolicy();
 
-      if (vcodec == 'none' && acodec != 'none' && !fId.contains('drc')) {
-        if (bestAudio == null) {
-          bestAudio = f;
-        } else if (fId == '234') {
-          bestAudio = f;
-        } else if (bestAudio['format_id'] != '234' && abr > ((bestAudio['abr'] as num?)?.toDouble() ?? 0.0)) {
-          bestAudio = f;
-        }
-      }
+    bool isHlsFormat(Map<String, dynamic> f) {
+      final protocol = (f['protocol'] ?? '').toString().toLowerCase();
+      final url = (f['url'] ?? '').toString().toLowerCase();
+      return protocol.contains('m3u8') || url.contains('manifest.googlevideo.com');
     }
 
-    // 3. Select best video stream per resolution, prioritizing HLS (312, 301)
-    final Map<int, Map<String, dynamic>> heightMap = {};
-    for (final f in formats) {
+    int codecPriority(String vcodec) {
+      final v = vcodec.toLowerCase();
+      for (int i = 0; i < policy.codecPriority.length; i++) {
+        if (v.startsWith(policy.codecPriority[i])) return i + 1;
+      }
+      return policy.codecPriority.length + 1;
+    }
+
+    // Filter out blocked itags (such as format 299 which causes aggressive IP pinning / 403 on mobile)
+    var playableVideoFormats = formats.where((f) {
+      final fId = (f['format_id'] ?? '').toString();
       final height = (f['height'] as num?)?.toInt() ?? 0;
-      final url = f['url']?.toString() ?? '';
-      final fId = f['format_id']?.toString() ?? '';
-      final protocol = f['protocol']?.toString() ?? '';
+      final url = (f['url'] ?? '').toString();
+      final vcodec = (f['vcodec'] ?? 'none').toString();
 
-      if (height <= 0 || url.isEmpty || fId.startsWith('sb')) continue;
+      if (height <= 0 || url.isEmpty || fId.startsWith('sb') || vcodec == 'none') return false;
+      if (policy.blockedItags.contains(fId)) return false;
+      return true;
+    }).toList();
 
-      final isHls = protocol.contains('m3u8') || url.contains('manifest.googlevideo.com');
+    // Fallback if all video formats were blocked
+    if (playableVideoFormats.isEmpty) {
+      playableVideoFormats = formats.where((f) {
+        final fId = (f['format_id'] ?? '').toString();
+        final height = (f['height'] as num?)?.toInt() ?? 0;
+        final url = (f['url'] ?? '').toString();
+        final vcodec = (f['vcodec'] ?? 'none').toString();
+        return height > 0 && url.isNotEmpty && !fId.startsWith('sb') && vcodec != 'none';
+      }).toList();
+    }
+
+    // Select best video stream per resolution
+    final Map<int, Map<String, dynamic>> heightMap = {};
+    for (final f in playableVideoFormats) {
+      final height = (f['height'] as num?)?.toInt() ?? 0;
       final existing = heightMap[height];
 
       if (existing == null) {
         heightMap[height] = f;
       } else {
-        final existingUrl = existing['url']?.toString() ?? '';
-        final existingProtocol = existing['protocol']?.toString() ?? '';
-        final existingIsHls = existingProtocol.contains('m3u8') || existingUrl.contains('manifest.googlevideo.com');
+        final isHls = isHlsFormat(f);
+        final existingIsHls = isHlsFormat(existing);
+        final fId = (f['format_id'] ?? '').toString();
 
         if (isHls && !existingIsHls) {
           heightMap[height] = f;
-        } else if (isHls && existingIsHls && (fId == '301' || fId == '312')) {
+        } else if (isHls && existingIsHls && (policy.preferredHlsLiveItags.contains(fId) || policy.preferredHlsVodItags.contains(fId))) {
           heightMap[height] = f;
+        } else if (!isHls && !existingIsHls) {
+          // Compare codec priority (AVC > VP9 > AV1)
+          final cP = codecPriority((f['vcodec'] ?? '').toString());
+          final existingCP = codecPriority((existing['vcodec'] ?? '').toString());
+          if (cP < existingCP) {
+            heightMap[height] = f;
+          }
         }
       }
     }
 
     final sortedHeights = heightMap.keys.toList()..sort((a, b) => b.compareTo(a));
+    final bool topIsHls = sortedHeights.isNotEmpty && isHlsFormat(heightMap[sortedHeights.first]!);
+
+    // Extract audio streams (filtering DRC if policy requests it)
+    var audioFormats = formats.where((f) {
+      final vcodec = (f['vcodec'] ?? 'none').toString();
+      final acodec = (f['acodec'] ?? 'none').toString();
+      final fId = (f['format_id'] ?? '').toString();
+      if (vcodec != 'none' || acodec == 'none') return false;
+      if (policy.excludeDrc && fId.contains('drc')) return false;
+      return true;
+    }).toList();
+
+    if (audioFormats.isEmpty) {
+      audioFormats = formats.where((f) => (f['vcodec'] ?? 'none').toString() == 'none' && (f['acodec'] ?? 'none').toString() != 'none').toList();
+    }
+
+    Map<String, dynamic>? bestAudio;
+    if (topIsHls) {
+      // Prioritize HLS audio (format 234 / 233)
+      for (final f in audioFormats) {
+        final fId = (f['format_id'] ?? '').toString();
+        if (policy.liveAudioItags.contains(fId)) {
+          bestAudio = f;
+          break;
+        }
+      }
+    }
+
+    if (bestAudio == null && audioFormats.isNotEmpty) {
+      // Prioritize dashAudioItags (140, 251) sorted by ABR descending
+      audioFormats.sort((a, b) {
+        final fIdA = (a['format_id'] ?? '').toString();
+        final fIdB = (b['format_id'] ?? '').toString();
+        final isPrefA = policy.dashAudioItags.contains(fIdA);
+        final isPrefB = policy.dashAudioItags.contains(fIdB);
+        if (isPrefA && !isPrefB) return -1;
+        if (!isPrefA && isPrefB) return 1;
+
+        final abrA = (a['abr'] as num?)?.toDouble() ?? 0.0;
+        final abrB = (b['abr'] as num?)?.toDouble() ?? 0.0;
+        return abrB.compareTo(abrA);
+      });
+      bestAudio = audioFormats.first;
+    }
+
     final List<Map<String, dynamic>> videoStreams = [];
 
     for (final h in sortedHeights) {
@@ -339,20 +405,48 @@ class WttStreamingServer {
       return;
     }
 
-    final upstreamUri = Uri.parse(item.directUrl);
-    final upstreamReq = await _httpClient.openUrl('GET', upstreamUri);
-
-    // Forward Range header for video seeking/scrubbing
     final clientRange = req.headers.value('range');
-    if (clientRange != null && clientRange.isNotEmpty) {
-      upstreamReq.headers.set('Range', clientRange);
-    }
-    upstreamReq.headers.set(
-      'User-Agent',
-      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-    );
+    const userAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
 
-    final upstreamResp = await upstreamReq.close();
+    Future<HttpClientResponse> fetchFromUrl(String url) async {
+      final uri = Uri.parse(url);
+      final req = await _httpClient.openUrl('GET', uri);
+      if (clientRange != null && clientRange.isNotEmpty) {
+        req.headers.set('Range', clientRange);
+      }
+      req.headers.set('User-Agent', userAgent);
+      req.headers.set('Referer', 'https://www.youtube.com/');
+      return await req.close();
+    }
+
+    var upstreamResp = await fetchFromUrl(item.directUrl);
+
+    // Automatic 403 Forbidden / 410 Gone Self-Healing Retry:
+    // If GoogleVideo expired or rejected the URL, evict cache, re-extract fresh manifest, and retry once.
+    if (upstreamResp.statusCode == HttpStatus.forbidden || upstreamResp.statusCode == HttpStatus.gone) {
+      print('⚠️ [WTT_SERVER] Upstream returned ${upstreamResp.statusCode} for $videoId:$itag. Evicting cache and re-extracting...');
+      _streamCache.remove(cacheKey);
+      _manifestCache.remove(videoId);
+
+      final freshManifest = await _getOrExtractManifest(videoId);
+      final formats = (freshManifest['formats'] as List<dynamic>?)?.cast<Map<String, dynamic>>() ?? [];
+      final now = DateTime.now();
+      CachedStream? freshItem;
+      for (final f in formats) {
+        final fId = f['format_id']?.toString() ?? '';
+        final url = f['url']?.toString() ?? '';
+        if (fId.isNotEmpty && url.isNotEmpty) {
+          final cs = CachedStream(url, now.add(const Duration(hours: 5)));
+          _streamCache['$videoId:$fId'] = cs;
+          if (fId == itag) freshItem = cs;
+        }
+      }
+
+      if (freshItem != null && freshItem.directUrl.isNotEmpty) {
+        upstreamResp = await fetchFromUrl(freshItem.directUrl);
+        print('🔄 [WTT_SERVER] Auto-recovery retry returned HTTP ${upstreamResp.statusCode}');
+      }
+    }
 
     // Copy upstream headers
     req.response.statusCode = upstreamResp.statusCode;

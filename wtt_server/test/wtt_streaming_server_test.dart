@@ -169,5 +169,71 @@ void main() {
 
       socket.close();
     });
+
+    test('format 299 is blocked by StreamPolicy in /api/resolve', () async {
+      final client = HttpClient();
+      final req = await client.getUrl(Uri.parse('http://127.0.0.1:$testHttpPort/api/resolve/test_vid'));
+      final resp = await req.close();
+      final body = await resp.transform(utf8.decoder).join();
+      client.close();
+
+      final json = jsonDecode(body) as Map<String, dynamic>;
+      final streams = json['videoStreams'] as List<dynamic>;
+      // HLS format 312 should be chosen over blocked DASH format 299
+      expect(streams.first['url'], contains('hls_video'));
+      expect(streams.first['url'], isNot(contains('itag=299')));
+    });
+
+    test('automatic 403 self-healing retry on /stream/ when upstream expires', () async {
+      int requestCount = 0;
+      final retryUpstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      retryUpstream.listen((req) {
+        requestCount++;
+        if (requestCount == 1) {
+          // First attempt returns 403 Forbidden
+          req.response.statusCode = HttpStatus.forbidden;
+          req.response.write('Forbidden');
+          req.response.close();
+        } else {
+          // Second attempt (retry with fresh URL) succeeds
+          req.response.statusCode = HttpStatus.partialContent;
+          req.response.headers.set('content-range', 'bytes 0-4/100');
+          req.response.headers.set('content-length', '5');
+          req.response.add([9, 8, 7, 6, 5]);
+          req.response.close();
+        }
+      });
+
+      final retryServer = WttStreamingServer(
+        httpPort: 18092,
+        udpPort: 18093,
+        manifestExtractorOverride: (_) async => {
+          'id': 'retry_vid',
+          'formats': [
+            {
+              'format_id': '137',
+              'url': 'http://${retryUpstream.address.address}:${retryUpstream.port}/retry_stream',
+              'vcodec': 'avc1',
+              'height': 1080,
+            }
+          ]
+        },
+      );
+      await retryServer.start();
+
+      final client = HttpClient();
+      final req = await client.getUrl(Uri.parse('http://127.0.0.1:18092/stream/retry_vid?itag=137'));
+      req.headers.set('range', 'bytes=0-4');
+      final resp = await req.close();
+
+      expect(resp.statusCode, equals(HttpStatus.partialContent), reason: 'Server must transparently self-heal 403 to 206 Partial Content');
+      final bytes = await resp.fold<List<int>>([], (prev, elem) => prev..addAll(elem));
+      expect(bytes, equals([9, 8, 7, 6, 5]));
+      expect(requestCount, equals(2), reason: 'Server must have issued a retry to upstream');
+
+      client.close();
+      await retryServer.stop();
+      await retryUpstream.close(force: true);
+    });
   });
 }
