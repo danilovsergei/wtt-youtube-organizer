@@ -97,7 +97,7 @@ class ProxyDiscoveryService extends ChangeNotifier {
     try {
       final url = Uri.parse('http://$cleanHost:$port/health');
       final client = http.Client();
-      final response = await client.get(url).timeout(const Duration(milliseconds: 1500));
+      final response = await client.get(url).timeout(const Duration(seconds: 4));
       client.close();
 
       if (response.statusCode == 200) {
@@ -379,7 +379,7 @@ class ProxyDiscoveryService extends ChangeNotifier {
   Future<bool> isLocalhostServerRunning() async {
     if (WidgetsBinding.instance.runtimeType.toString().contains('Automated')) return false;
     try {
-      final resp = await http.get(Uri.parse('http://127.0.0.1:8080/health')).timeout(const Duration(milliseconds: 600));
+      final resp = await http.get(Uri.parse('http://127.0.0.1:8080/health')).timeout(const Duration(milliseconds: 1500));
       return resp.statusCode == 200;
     } catch (_) {
       return false;
