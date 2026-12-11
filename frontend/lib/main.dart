@@ -1308,6 +1308,7 @@ class _MainScreenState extends State<MainScreen> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Icon(
                                   updateInfo!.hasUpdate ? Icons.new_releases_rounded : Icons.check_circle_rounded,
@@ -1315,20 +1316,33 @@ class _MainScreenState extends State<MainScreen> {
                                   size: 20,
                                 ),
                                 const SizedBox(width: 8),
-                                Text(
-                                  updateInfo!.hasUpdate
-                                      ? 'New Version: v${updateInfo!.latestVersion}'
-                                      : 'You are up to date! (v${updateInfo!.currentVersion})',
-                                  style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        updateInfo!.hasUpdate
+                                            ? 'New Version Available: v${updateInfo!.latestVersion}'
+                                            : 'You are up to date!',
+                                        style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white, fontSize: 14),
+                                      ),
+                                      const SizedBox(height: 4),
+                                      Text(
+                                        updateInfo!.hasUpdate
+                                            ? 'Installed: ${updateInfo!.currentVersionDetails.displayString}'
+                                            : updateInfo!.currentVersionDetails.displayString,
+                                        style: TextStyle(
+                                          color: updateInfo!.hasUpdate ? Colors.grey[400] : const Color(0xFF86EFAC),
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w500,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
                                 ),
                               ],
                             ),
                             if (updateInfo!.hasUpdate) ...[
-                              const SizedBox(height: 6),
-                              Text(
-                                'Current version: v${updateInfo!.currentVersion}',
-                                style: TextStyle(color: Colors.grey[400], fontSize: 12),
-                              ),
                               const SizedBox(height: 12),
                               if (updateInfo!.downloadUrl != null)
                                 ElevatedButton.icon(

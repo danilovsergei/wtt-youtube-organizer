@@ -30,6 +30,7 @@ class AppVersionDetails {
 class UpdateInfo {
   final String currentVersion;
   final String latestVersion;
+  final AppVersionDetails currentVersionDetails;
   final bool hasUpdate;
   final String? releaseNotes;
   final String? downloadUrl;
@@ -39,6 +40,7 @@ class UpdateInfo {
   UpdateInfo({
     required this.currentVersion,
     required this.latestVersion,
+    required this.currentVersionDetails,
     required this.hasUpdate,
     this.releaseNotes,
     this.downloadUrl,
@@ -55,7 +57,7 @@ class AppUpdateService {
       'https://api.github.com/repos/danilovsergei/wtt-youtube-organizer/releases/latest';
 
   Future<UpdateInfo> checkForUpdates({http.Client? client, String? customUrl}) async {
-    final currentVersion = await getCurrentVersion();
+    final currentDetails = await getVersionDetails();
     final updateUrl = customUrl ?? await SettingsService.instance.loadUpdateTrackUrl();
 
     final httpClient = client ?? http.Client();
@@ -71,13 +73,27 @@ class AppUpdateService {
       }
 
       final data = jsonDecode(resp.body) as Map<String, dynamic>;
-      return parseUpdateResponse(data, currentVersion: currentVersion);
+      return parseUpdateResponse(
+        data,
+        currentVersion: currentDetails.versionName,
+        currentDetails: currentDetails,
+      );
     } finally {
       if (client == null) httpClient.close();
     }
   }
 
-  UpdateInfo parseUpdateResponse(Map<String, dynamic> data, {required String currentVersion}) {
+  UpdateInfo parseUpdateResponse(
+    Map<String, dynamic> data, {
+    required String currentVersion,
+    AppVersionDetails? currentDetails,
+  }) {
+    final details = currentDetails ??
+        AppVersionDetails(
+          versionName: currentVersion,
+          buildNumber: '1',
+          formattedBuildTime: '',
+        );
     // 1. GitHub Releases response (contains 'tag_name' and 'assets')
     if (data.containsKey('tag_name')) {
       final tagName = data['tag_name']?.toString().replaceAll('v', '') ?? '1.0.0';
@@ -104,6 +120,7 @@ class AppUpdateService {
       return UpdateInfo(
         currentVersion: currentVersion,
         latestVersion: tagName,
+        currentVersionDetails: details,
         hasUpdate: hasUpdate,
         releaseNotes: body,
         downloadUrl: playerApkUrl ?? data['html_url']?.toString(),
@@ -122,6 +139,7 @@ class AppUpdateService {
     return UpdateInfo(
       currentVersion: currentVersion,
       latestVersion: version,
+      currentVersionDetails: details,
       hasUpdate: hasUpdate,
       releaseNotes: data['notes']?.toString(),
       downloadUrl: downloadUrl,
