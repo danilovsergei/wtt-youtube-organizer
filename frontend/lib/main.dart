@@ -1191,159 +1191,177 @@ class _MainScreenState extends State<MainScreen> {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 16),
+                  if (testResult != null) ...[
+                    const SizedBox(height: 14),
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF0F172A),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: testResult!.startsWith('Connected')
+                              ? const Color(0xFF10B981)
+                              : (testResult!.contains('stopped') ? const Color(0xFFF59E0B) : const Color(0xFFEF4444)),
+                          width: 1,
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Icon(
+                                testResult!.startsWith('Connected')
+                                    ? Icons.check_circle_rounded
+                                    : (testResult!.contains('stopped') ? Icons.warning_amber_rounded : Icons.info_outline_rounded),
+                                color: testResult!.startsWith('Connected')
+                                    ? const Color(0xFF10B981)
+                                    : (testResult!.contains('stopped') ? const Color(0xFFFBBF24) : const Color(0xFFF87171)),
+                                size: 18,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  testResult!,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w500,
+                                    color: testResult!.startsWith('Connected')
+                                        ? const Color(0xFF10B981)
+                                        : (testResult!.contains('stopped') ? const Color(0xFFFBBF24) : const Color(0xFFFCA5A5)),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          if (showLaunchCompanionOption) ...[
+                            const SizedBox(height: 10),
+                            ElevatedButton.icon(
+                              icon: const Icon(Icons.rocket_launch_rounded, size: 16),
+                              label: const Text('Launch WTT Server App'),
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: const Color(0xFF0D7FF2),
+                                foregroundColor: Colors.white,
+                                padding: const EdgeInsets.symmetric(vertical: 10),
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                              ),
+                              onPressed: () async {
+                                await proxy.launchServerCompanionApp();
+                                for (int i = 0; i < 8; i++) {
+                                  await Future.delayed(const Duration(milliseconds: 500));
+                                  if (await proxy.isLocalhostServerRunning()) {
+                                    probeServer('127.0.0.1', 8080);
+                                    return;
+                                  }
+                                }
+                              },
+                            ),
+                          ],
+                          if (showInstallCompanionOption) ...[
+                            const SizedBox(height: 10),
+                            if (isInstallingServer) ...[
+                              LinearProgressIndicator(
+                                value: serverInstallProgress > 0 ? serverInstallProgress : null,
+                                backgroundColor: const Color(0xFF1E293B),
+                                valueColor: const AlwaysStoppedAnimation<Color>(Color(0xFF0D7FF2)),
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                serverInstallStatus.isNotEmpty ? serverInstallStatus : 'Installing WTT Server...',
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
+                              ),
+                            ] else ...[
+                              ElevatedButton.icon(
+                                icon: const Icon(Icons.download_rounded, size: 16),
+                                label: const Text('Install Companion Server (APK)'),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: const Color(0xFF0D7FF2),
+                                  foregroundColor: Colors.white,
+                                  padding: const EdgeInsets.symmetric(vertical: 10),
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                                ),
+                                onPressed: () async {
+                                  setState(() {
+                                    isInstallingServer = true;
+                                    serverInstallProgress = 0.0;
+                                    serverInstallStatus = 'Downloading Server APK...';
+                                  });
+                                  try {
+                                    final serverUrl = proxy.getServerDownloadUrl();
+                                    await AppUpdateService.instance.downloadAndInstallUpdate(
+                                      serverUrl,
+                                      targetApkName: 'wtt-server.apk',
+                                      onProgress: (p, s) {
+                                        setState(() {
+                                          serverInstallProgress = p;
+                                          serverInstallStatus = s;
+                                        });
+                                      },
+                                    );
+                                  } catch (e) {
+                                    setState(() {
+                                      isInstallingServer = false;
+                                      testResult = 'Install error: $e';
+                                    });
+                                  }
+                                },
+                              ),
+                              const SizedBox(height: 6),
+                              TextButton.icon(
+                                icon: const Icon(Icons.open_in_browser_rounded, size: 14),
+                                label: const Text('View Release & Guide on GitHub'),
+                                style: TextButton.styleFrom(
+                                  foregroundColor: const Color(0xFF94A3B8),
+                                  padding: EdgeInsets.zero,
+                                ),
+                                onPressed: () {
+                                  AppUpdateService.instance.launchDownload(
+                                    'https://github.com/danilovsergei/wtt-youtube-organizer#streaming-server',
+                                  );
+                                },
+                              ),
+                            ],
+                          ],
+                        ],
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 18),
+                  const Divider(color: Color(0xFF334155), height: 1),
+                  const SizedBox(height: 14),
                   const Text(
                     'Manual IP / Custom Port:',
                     style: TextStyle(color: Color(0xFF94A3B8), fontSize: 12, fontWeight: FontWeight.w500),
                   ),
                   const SizedBox(height: 8),
                   TextField(
-                  controller: hostController,
-                  style: const TextStyle(color: Colors.white),
-                  decoration: const InputDecoration(
-                    labelText: 'Server IP / Host',
-                    labelStyle: TextStyle(color: Color(0xFF0D7FF2)),
-                    hintText: 'e.g. 192.168.31.49',
-                    hintStyle: TextStyle(color: Colors.grey),
-                    enabledBorder: OutlineInputBorder(borderSide: BorderSide(color: Color(0xFF334155))),
-                    focusedBorder: OutlineInputBorder(borderSide: BorderSide(color: Color(0xFF0D7FF2))),
+                    controller: hostController,
+                    style: const TextStyle(color: Colors.white),
+                    decoration: const InputDecoration(
+                      labelText: 'Server IP / Host',
+                      labelStyle: TextStyle(color: Color(0xFF0D7FF2)),
+                      hintText: 'e.g. 192.168.31.49',
+                      hintStyle: TextStyle(color: Colors.grey),
+                      enabledBorder: OutlineInputBorder(borderSide: BorderSide(color: Color(0xFF334155))),
+                      focusedBorder: OutlineInputBorder(borderSide: BorderSide(color: Color(0xFF0D7FF2))),
+                    ),
                   ),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: portController,
-                  keyboardType: TextInputType.number,
-                  style: const TextStyle(color: Colors.white),
-                  decoration: const InputDecoration(
-                    labelText: 'HTTP Port',
-                    labelStyle: TextStyle(color: Color(0xFF0D7FF2)),
-                    hintText: '8080',
-                    hintStyle: TextStyle(color: Colors.grey),
-                    enabledBorder: OutlineInputBorder(borderSide: BorderSide(color: Color(0xFF334155))),
-                    focusedBorder: OutlineInputBorder(borderSide: BorderSide(color: Color(0xFF0D7FF2))),
-                  ),
-                ),
-                if (testResult != null) ...[
                   const SizedBox(height: 12),
-                  Text(
-                    testResult!,
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w500,
-                      color: testResult!.startsWith('Connected') ? const Color(0xFF10B981) : (testResult!.contains('stopped') ? const Color(0xFFFBBF24) : const Color(0xFFEF4444)),
+                  TextField(
+                    controller: portController,
+                    keyboardType: TextInputType.number,
+                    style: const TextStyle(color: Colors.white),
+                    decoration: const InputDecoration(
+                      labelText: 'HTTP Port',
+                      labelStyle: TextStyle(color: Color(0xFF0D7FF2)),
+                      hintText: '8080',
+                      hintStyle: TextStyle(color: Colors.grey),
+                      enabledBorder: OutlineInputBorder(borderSide: BorderSide(color: Color(0xFF334155))),
+                      focusedBorder: OutlineInputBorder(borderSide: BorderSide(color: Color(0xFF0D7FF2))),
                     ),
                   ),
-                ],
-                if (showLaunchCompanionOption) ...[
-                  const SizedBox(height: 10),
-                  SizedBox(
-                    width: double.infinity,
-                    child: ElevatedButton.icon(
-                      icon: const Icon(Icons.rocket_launch_rounded, size: 16),
-                      label: const Text('Launch WTT Server App'),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFF0D7FF2),
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(vertical: 10),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                      ),
-                      onPressed: () async {
-                        await proxy.launchServerCompanionApp();
-                        for (int i = 0; i < 8; i++) {
-                          await Future.delayed(const Duration(milliseconds: 500));
-                          if (await proxy.isLocalhostServerRunning()) {
-                            probeServer('127.0.0.1', 8080);
-                            return;
-                          }
-                        }
-                      },
-                    ),
-                  ),
-                ],
-                if (showInstallCompanionOption) ...[
-                  const SizedBox(height: 10),
-                  if (isInstallingServer) ...[
-                    Container(
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF0F172A),
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: const Color(0xFF0D7FF2)),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          LinearProgressIndicator(
-                            value: serverInstallProgress > 0 ? serverInstallProgress : null,
-                            backgroundColor: const Color(0xFF1E293B),
-                            valueColor: const AlwaysStoppedAnimation<Color>(Color(0xFF0D7FF2)),
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            serverInstallStatus.isNotEmpty ? serverInstallStatus : 'Installing WTT Server...',
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ] else ...[
-                    SizedBox(
-                      width: double.infinity,
-                      child: ElevatedButton.icon(
-                        icon: const Icon(Icons.download_rounded, size: 16),
-                        label: const Text('Install Companion Server (APK)'),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xFF0D7FF2),
-                          foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(vertical: 10),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                        ),
-                        onPressed: () async {
-                          setState(() {
-                            isInstallingServer = true;
-                            serverInstallProgress = 0.0;
-                            serverInstallStatus = 'Downloading Server APK...';
-                          });
-                          try {
-                            final serverUrl = proxy.getServerDownloadUrl();
-                            await AppUpdateService.instance.downloadAndInstallUpdate(
-                              serverUrl,
-                              targetApkName: 'wtt-server.apk',
-                              onProgress: (p, s) {
-                                setState(() {
-                                  serverInstallProgress = p;
-                                  serverInstallStatus = s;
-                                });
-                              },
-                            );
-                          } catch (e) {
-                            setState(() {
-                              isInstallingServer = false;
-                              testResult = 'Install error: $e';
-                            });
-                          }
-                        },
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    SizedBox(
-                      width: double.infinity,
-                      child: TextButton.icon(
-                        icon: const Icon(Icons.open_in_browser_rounded, size: 15),
-                        label: const Text('View Release & Guide on GitHub'),
-                        style: TextButton.styleFrom(
-                          foregroundColor: const Color(0xFF94A3B8),
-                        ),
-                        onPressed: () {
-                          AppUpdateService.instance.launchDownload(
-                            'https://github.com/danilovsergei/wtt-youtube-organizer#streaming-server',
-                          );
-                        },
-                      ),
-                    ),
-                  ],
-                ],
               ],
             ),
             ),
