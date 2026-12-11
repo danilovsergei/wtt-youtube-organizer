@@ -4,6 +4,29 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'settings_service.dart';
 
+class AppVersionDetails {
+  final String versionName;
+  final String buildNumber;
+  final String? gitCommit;
+  final String formattedBuildTime;
+
+  AppVersionDetails({
+    required this.versionName,
+    required this.buildNumber,
+    this.gitCommit,
+    required this.formattedBuildTime,
+  });
+
+  String get displayString {
+    final commitPart = (gitCommit != null && gitCommit!.isNotEmpty) ? ' • #$gitCommit' : '';
+    if (formattedBuildTime.isNotEmpty) {
+      return 'v$versionName (Built $formattedBuildTime$commitPart)';
+    }
+    return 'v$versionName+$buildNumber$commitPart';
+  }
+}
+
+
 class UpdateInfo {
   final String currentVersion;
   final String latestVersion;
@@ -122,13 +145,51 @@ class AppUpdateService {
     }
   }
 
-  Future<String> getCurrentVersion() async {
+  static const String compileGitCommit = String.fromEnvironment('GIT_COMMIT', defaultValue: '');
+  static const String compileTimestamp = String.fromEnvironment('BUILD_TIMESTAMP', defaultValue: '');
+
+  static String formatTimestamp(String timestampStr) {
+    final epoch = int.tryParse(timestampStr);
+    if (epoch != null && epoch > 1000000000) {
+      final dt = DateTime.fromMillisecondsSinceEpoch(epoch * 1000).toLocal();
+      const monthNames = [
+        'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+        'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
+      ];
+      final month = monthNames[dt.month - 1];
+      final day = dt.day;
+      final hour = dt.hour.toString().padLeft(2, '0');
+      final minute = dt.minute.toString().padLeft(2, '0');
+      return '$month $day, $hour:$minute';
+    }
+    return '';
+  }
+
+  Future<AppVersionDetails> getVersionDetails() async {
+    String versionName = '1.0.0';
+    String buildNumber = compileTimestamp.isNotEmpty ? compileTimestamp : '1';
+
     try {
       final info = await PackageInfo.fromPlatform();
-      return info.version.isNotEmpty ? info.version : '1.0.0';
-    } catch (_) {
-      return '1.0.0';
-    }
+      if (info.version.isNotEmpty) versionName = info.version;
+      if (info.buildNumber.isNotEmpty && info.buildNumber != '1') {
+        buildNumber = info.buildNumber;
+      }
+    } catch (_) {}
+
+    final formatted = formatTimestamp(buildNumber);
+
+    return AppVersionDetails(
+      versionName: versionName,
+      buildNumber: buildNumber,
+      gitCommit: compileGitCommit.isNotEmpty ? compileGitCommit : null,
+      formattedBuildTime: formatted,
+    );
+  }
+
+  Future<String> getCurrentVersion() async {
+    final details = await getVersionDetails();
+    return details.versionName;
   }
 
   Future<bool> launchDownload(String url) async {

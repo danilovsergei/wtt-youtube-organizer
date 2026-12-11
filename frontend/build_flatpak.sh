@@ -17,6 +17,10 @@ if [ -f "$DIR/.env" ]; then
     fi
 fi
 
+BUILD_TIMESTAMP="$(date +%s)"
+GIT_COMMIT="$(git rev-parse --short HEAD 2>/dev/null || echo '')"
+DART_DEFINES="$DART_DEFINES --build-name=1.0.0 --build-number=$BUILD_TIMESTAMP --dart-define=BUILD_TIMESTAMP=$BUILD_TIMESTAMP --dart-define=GIT_COMMIT=$GIT_COMMIT" 
+
 echo "🔨 Compiling pure Flutter binary via Docker..."
 docker run --rm -v "$(pwd)":/app -w /app flutter_linux_builder bash -c "
     git config --global --add safe.directory /app &&

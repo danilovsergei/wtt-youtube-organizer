@@ -66,11 +66,14 @@ echo "🤖 [ANDROID BUILD] Building WTT Organizer APK"
 echo "   Mode: $BUILD_TYPE | ABI: ${TARGET_ABI:-universal} | Target: $OUTPUT_NAME"
 echo "=================================================="
 
+BUILD_TIMESTAMP="$(date +%s)"
+GIT_COMMIT="$(git rev-parse --short HEAD 2>/dev/null || echo '')"
+
 BUILD_ARGS=()
 if [ "$BUILD_TYPE" = "release" ]; then
-    BUILD_ARGS+=("apk" "--release")
+    BUILD_ARGS+=("apk" "--release" "--build-name=1.0.0" "--build-number=$BUILD_TIMESTAMP" "--dart-define=BUILD_TIMESTAMP=$BUILD_TIMESTAMP" "--dart-define=GIT_COMMIT=$GIT_COMMIT")
 else
-    BUILD_ARGS+=("apk" "--debug")
+    BUILD_ARGS+=("apk" "--debug" "--build-name=1.0.0" "--build-number=$BUILD_TIMESTAMP" "--dart-define=BUILD_TIMESTAMP=$BUILD_TIMESTAMP" "--dart-define=GIT_COMMIT=$GIT_COMMIT")
 fi
 
 if [ -n "$TARGET_ABI" ]; then

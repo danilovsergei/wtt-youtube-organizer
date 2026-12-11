@@ -1217,6 +1217,35 @@ class _MainScreenState extends State<MainScreen> {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
+                    FutureBuilder<AppVersionDetails>(
+                      future: AppUpdateService.instance.getVersionDetails(),
+                      builder: (context, snapshot) {
+                        final label = snapshot.hasData
+                            ? snapshot.data!.displayString
+                            : 'v1.0.0';
+                        return Container(
+                          margin: const EdgeInsets.only(bottom: 14),
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF0F172A),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: const Color(0xFF334155)),
+                          ),
+                          child: Row(
+                            children: [
+                              const Icon(Icons.info_outline_rounded, size: 16, color: Color(0xFF38BDF8)),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  'Installed: $label',
+                                  style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w500),
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
                     const Text(
                       'Update Source Feed:',
                       style: TextStyle(color: Colors.grey, fontSize: 13, fontWeight: FontWeight.bold),
@@ -1797,8 +1826,22 @@ class _MainScreenState extends State<MainScreen> {
                       ],
                     ),
                   ),
-                  const SizedBox(height: 8),
-                const SizedBox(height: 4),
+                  const SizedBox(height: 12),
+                  FutureBuilder<AppVersionDetails>(
+                    future: AppUpdateService.instance.getVersionDetails(),
+                    builder: (context, snapshot) {
+                      final label = snapshot.hasData
+                          ? snapshot.data!.displayString
+                          : 'v1.0.0';
+                      return Text(
+                        key: const Key('quick_menu_version_label'),
+                        label,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(fontSize: 11, color: Colors.grey[500], letterSpacing: 0.3),
+                      );
+                    },
+                  ),
+                  const SizedBox(height: 4),
               ],
             ),
           ),
