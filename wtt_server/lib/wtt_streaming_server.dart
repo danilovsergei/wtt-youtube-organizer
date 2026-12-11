@@ -132,6 +132,11 @@ class WttStreamingServer {
       } else if (path.startsWith('/api/resolve/')) {
         final videoId = path.substring('/api/resolve/'.length).trim();
         await _handleResolve(req, videoId);
+      } else if (path == '/api/updates/latest') {
+        await _handleUpdatesFeed(req);
+      } else if (path.startsWith('/download/')) {
+        final filename = path.substring('/download/'.length).trim();
+        await _handleDownload(req, filename);
       } else if (path.startsWith('/stream/')) {
         final videoId = path.substring('/stream/'.length).trim();
         final itag = req.uri.queryParameters['itag'] ?? req.uri.queryParameters['format'] ?? '';
@@ -540,4 +545,87 @@ class WttStreamingServer {
     }
     return name;
   }
+
+  Future<void> _handleUpdatesFeed(HttpRequest req) async {
+    final host = req.headers.value('host') ?? '127.0.0.1:$httpPort';
+    final scheme = req.uri.scheme.isNotEmpty ? req.uri.scheme : 'http';
+    final baseUrl = '$scheme://$host';
+
+    final binDirs = [
+      '/home/geonix/Build/wtt-youtube-organizer/bin',
+      'bin',
+      '../bin',
+    ];
+    DateTime latestModified = DateTime.fromMillisecondsSinceEpoch(0);
+    String? playerApk;
+    String? serverApk;
+
+    for (final dir in binDirs) {
+      final d = Directory(dir);
+      if (d.existsSync()) {
+        for (final entity in d.listSync()) {
+          if (entity is File && entity.path.endsWith('.apk')) {
+            final name = entity.uri.pathSegments.last;
+            final mTime = entity.lastModifiedSync();
+            if (mTime.isAfter(latestModified)) latestModified = mTime;
+            if (name.contains('server')) {
+              serverApk = '$baseUrl/download/$name';
+            } else if (name.contains('pixel9') || name.contains('organizer')) {
+              playerApk = '$baseUrl/download/$name';
+            }
+          }
+        }
+      }
+    }
+
+    final buildTimestamp = (latestModified.millisecondsSinceEpoch / 1000).round();
+    final payload = {
+      'version': '1.0.0',
+      'build_number': '$buildTimestamp',
+      'download_url': playerApk ?? '$baseUrl/download/wtt-organizer-pixel9.apk',
+      'server_download_url': serverApk ?? '$baseUrl/download/wtt-server.apk',
+      'notes': 'Workstation dev build (${latestModified.toIso8601String()})',
+      'created_at': latestModified.toIso8601String(),
+    };
+
+    req.response.headers.contentType = ContentType.json;
+    req.response.statusCode = HttpStatus.ok;
+    req.response.write(jsonEncode(payload));
+    await req.response.close();
+  }
+
+  Future<void> _handleDownload(HttpRequest req, String filename) async {
+    final clean = filename.replaceAll('..', '').replaceAll('/', '');
+    final binDirs = [
+      '/home/geonix/Build/wtt-youtube-organizer/bin',
+      'bin',
+      '../bin',
+    ];
+    File? targetFile;
+    for (final dir in binDirs) {
+      final f = File('$dir/$clean');
+      if (f.existsSync()) {
+        targetFile = f;
+        break;
+      }
+    }
+
+    if (targetFile == null) {
+      req.response.statusCode = HttpStatus.notFound;
+      req.response.write('File $clean not found');
+      await req.response.close();
+      return;
+    }
+
+    if (clean.endsWith('.apk')) {
+      req.response.headers.contentType = ContentType('application', 'vnd.android.package-archive');
+    } else {
+      req.response.headers.contentType = ContentType.binary;
+    }
+    req.response.headers.set('Content-Disposition', 'attachment; filename="$clean"');
+    req.response.headers.contentLength = targetFile.lengthSync();
+    await req.response.addStream(targetFile.openRead());
+    await req.response.close();
+  }
+
 }
