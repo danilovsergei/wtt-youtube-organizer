@@ -1788,7 +1788,7 @@ class _MainScreenState extends State<MainScreen> {
                                   'Required for standalone stream extraction on phone when away from Home PC.',
                                   style: TextStyle(color: Color(0xFF94A3B8), fontSize: 11, height: 1.3),
                                 ),
-                                if (updateInfo!.serverApkDownloadUrl != null) ...[
+                                if (updateInfo!.serverApkDownloadUrl != null && (hasServerUpdate || !isInstalled || isUpdatingServer)) ...[
                                   const SizedBox(height: 12),
                                   if (AppUpdateService.isPlayStoreBuild)
                                     SizedBox(
