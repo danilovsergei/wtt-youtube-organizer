@@ -591,7 +591,8 @@ class WttStreamingServer {
 
     final buildTimestamp = (latestModified.millisecondsSinceEpoch / 1000).round();
     final payload = {
-      'version': '1.0.0',
+      'version': '1.0.0+$buildTimestamp',
+      'version_name': '1.0.0',
       'build_number': '$buildTimestamp',
       'download_url': playerApk ?? '$baseUrl/download/wtt-organizer-pixel9.apk',
       'server_download_url': serverApk ?? '$baseUrl/download/wtt-server.apk',

@@ -134,11 +134,27 @@ class AppUpdateService {
     final downloadUrl = data['download_url']?.toString() ?? data['url']?.toString();
     final serverUrl = data['server_download_url']?.toString();
 
-    final hasUpdate = version != currentVersion;
+    final remoteBuildNum = int.tryParse(data['build_number']?.toString() ?? '');
+    final currentBuildNum = int.tryParse(details.buildNumber);
+
+    bool hasUpdate = false;
+    if (remoteBuildNum != null && currentBuildNum != null) {
+      hasUpdate = remoteBuildNum > currentBuildNum;
+    } else {
+      hasUpdate = version != currentVersion && _isNewerVersion(version, currentVersion);
+    }
+
+    final String displayLatestVersion;
+    if (remoteBuildNum != null && remoteBuildNum > 1000000000) {
+      final formattedRemote = formatTimestamp(remoteBuildNum.toString());
+      displayLatestVersion = '$version (Built $formattedRemote)';
+    } else {
+      displayLatestVersion = version;
+    }
 
     return UpdateInfo(
       currentVersion: currentVersion,
-      latestVersion: version,
+      latestVersion: displayLatestVersion,
       currentVersionDetails: details,
       hasUpdate: hasUpdate,
       releaseNotes: data['notes']?.toString(),
@@ -149,9 +165,14 @@ class AppUpdateService {
   }
 
   bool _isNewerVersion(String remote, String current) {
+    if (remote == current) return false;
     try {
-      final rParts = remote.split('.').map((p) => int.tryParse(p) ?? 0).toList();
-      final cParts = current.split('.').map((p) => int.tryParse(p) ?? 0).toList();
+      final rParts = remote.replaceAll(RegExp(r'[^0-9.]'), '').split('.').where((p) => p.isNotEmpty).map((p) => int.tryParse(p) ?? 0).toList();
+      final cParts = current.replaceAll(RegExp(r'[^0-9.]'), '').split('.').where((p) => p.isNotEmpty).map((p) => int.tryParse(p) ?? 0).toList();
+
+      if (rParts.isEmpty || cParts.isEmpty) {
+        return remote != current;
+      }
 
       for (int i = 0; i < rParts.length && i < cParts.length; i++) {
         if (rParts[i] > cParts[i]) return true;
