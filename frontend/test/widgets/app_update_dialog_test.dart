@@ -168,4 +168,47 @@ void main() {
 
     expect(find.text('Update Source Feed:'), findsNothing);
   });
+
+  testWidgets('Streaming Server dialog shows Install Companion Server button when Phone preset tapped and not installed', (tester) async {
+    filterController.customDataFetcher = () async {
+      return [
+        {
+          'id': 'tour_1',
+          'name': 'Test Tour',
+          'category': 'Senior',
+          'matches': [],
+        }
+      ];
+    };
+    await tester.pumpWidget(const WttApp());
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    // Open Quick Menu
+    await tester.sendKeyEvent(LogicalKeyboardKey.contextMenu);
+    await tester.pump(const Duration(milliseconds: 300));
+
+    // Tap Home Streaming Proxy menu item
+    final proxyButtonFinder = find.byKey(const Key('quick_menu_proxy_button'));
+    expect(proxyButtonFinder, findsOneWidget);
+    await tester.ensureVisible(proxyButtonFinder);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(proxyButtonFinder);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+
+    // Verify dialog opened
+    expect(find.text('Streaming Server Connection'), findsOneWidget);
+    expect(find.text('Phone (Local)'), findsOneWidget);
+
+    // Tap Phone (Local) preset
+    await tester.tap(find.text('Phone (Local)'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    // Verify status message AND the install button appear!
+    expect(find.text('WTT Server companion app is not installed on this phone.'), findsOneWidget);
+    expect(find.text('Install Companion Server (APK)'), findsOneWidget);
+    expect(find.text('View Release & Guide on GitHub'), findsOneWidget);
+  });
 }

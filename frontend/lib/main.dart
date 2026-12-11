@@ -1068,16 +1068,16 @@ class _MainScreenState extends State<MainScreen> {
     final portController = TextEditingController(text: '${proxy.serverHttpPort}');
     bool isTesting = false;
     String? testResult;
+    bool showInstallCompanionOption = false;
+    bool showLaunchCompanionOption = false;
+    bool isInstallingServer = false;
+    double serverInstallProgress = 0.0;
+    String serverInstallStatus = '';
 
     showDialog(
       context: context,
       builder: (dialogCtx) => StatefulBuilder(
         builder: (context, setState) {
-          bool showInstallCompanionOption = false;
-          bool showLaunchCompanionOption = false;
-          bool isInstallingServer = false;
-          double serverInstallProgress = 0.0;
-          String serverInstallStatus = '';
 
           Future<void> probeServer(String host, int port) async {
             setState(() {
@@ -1953,6 +1953,7 @@ class _MainScreenState extends State<MainScreen> {
                     }
 
                     return TvFocusable(
+                      key: const Key('quick_menu_proxy_button'),
                       onTap: () {
                         _showProxyConfigDialog(context);
                       },
