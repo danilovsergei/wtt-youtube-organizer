@@ -7,6 +7,7 @@ import "package:flutter_test/flutter_test.dart";
 import "package:flutter_app/main.dart";
 import "package:flutter_app/services/app_update_service.dart";
 import "package:media_kit/media_kit.dart";
+import 'package:flutter_app/services/settings_service.dart';
 
 final Uint8List _transparentPng = Uint8List.fromList(<int>[
   0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
@@ -96,10 +97,15 @@ class _MockHttpClientResponse extends Stream<List<int>> implements HttpClientRes
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+
 void main() {
   setUpAll(() {
     MediaKit.ensureInitialized();
     HttpOverrides.global = _TestHttpOverrides();
+  });
+
+  setUp(() {
+    SettingsService.instance.customSettingsPath = '/tmp/test_settings_${DateTime.now().millisecondsSinceEpoch}.json';
   });
 
   testWidgets('App Updates & Releases dialog opens from Quick Menu with configurable feed URL', (

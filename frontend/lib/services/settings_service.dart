@@ -40,13 +40,13 @@ class SettingsService {
         dirPath = await _channel.invokeMethod<String>('getFilesDir');
       } catch (_) {}
 
-      dirPath ??= '/data/user/0/com.example.flutter_app/files';
+      dirPath ??= '/data/user/0/io.github.danilovsergei.wtt/files';
       final dir = Directory(dirPath);
       if (!await dir.exists()) {
         try {
           await dir.create(recursive: true);
         } catch (_) {
-          final fallback = Directory('/data/data/com.example.flutter_app/files');
+          final fallback = Directory('/data/data/io.github.danilovsergei.wtt/files');
           try {
             await fallback.create(recursive: true);
             return File('${fallback.path}/settings.json');
@@ -61,16 +61,44 @@ class SettingsService {
     return null;
   }
 
+  Map<String, dynamic>? _cachedSettings;
+
   Future<Map<String, dynamic>> _readSettingsJson() async {
     if (kIsWeb) return {};
+    if (_cachedSettings != null) return Map<String, dynamic>.from(_cachedSettings!);
     try {
       final file = await _getSettingsFile();
-      if (file == null || !await file.exists()) return {};
+      if (file == null || !await file.exists()) {
+        _cachedSettings = {};
+        return _cachedSettings!;
+      }
       final content = await file.readAsString();
-      if (content.trim().isEmpty) return {};
-      return jsonDecode(content) as Map<String, dynamic>;
+      if (content.trim().isEmpty) {
+        _cachedSettings = {};
+        return _cachedSettings!;
+      }
+      _cachedSettings = jsonDecode(content) as Map<String, dynamic>;
+      return Map<String, dynamic>.from(_cachedSettings!);
     } catch (_) {
-      return {};
+      _cachedSettings = {};
+      return _cachedSettings!;
+    }
+  }
+
+  Future<void> _writeSettingsJson(Map<String, dynamic> data) async {
+    _cachedSettings = Map<String, dynamic>.from(data);
+    if (kIsWeb) return;
+    try {
+      final file = await _getSettingsFile();
+      if (file == null) return;
+      if (!await file.parent.exists()) {
+        await file.parent.create(recursive: true);
+      }
+      final tmpFile = File('${file.path}.tmp');
+      await tmpFile.writeAsString(jsonEncode(data), flush: true);
+      await tmpFile.rename(file.path);
+    } catch (e) {
+      debugPrint('[SETTINGS] Write error: $e');
     }
   }
 
@@ -324,22 +352,26 @@ class SettingsService {
     } catch (_) {}
   }
 
+  String getSynchronousUpdateTrackUrl() {
+    final url = (_cachedSettings?['update_track_url'] as String?)?.trim();
+    if (url != null && url.isNotEmpty) {
+      return url;
+    }
+    return 'https://api.github.com/repos/danilovsergei/wtt-youtube-organizer/releases/latest';
+  }
+
   Future<String> loadUpdateTrackUrl() async {
     final data = await _readSettingsJson();
-    return (data['update_track_url'] as String?) ??
-        'https://api.github.com/repos/danilovsergei/wtt-youtube-organizer/releases/latest';
+    final url = (data['update_track_url'] as String?)?.trim();
+    if (url != null && url.isNotEmpty) {
+      return url;
+    }
+    return 'https://api.github.com/repos/danilovsergei/wtt-youtube-organizer/releases/latest';
   }
 
   Future<void> saveUpdateTrackUrl(String url) async {
-    if (kIsWeb) return;
-    try {
-      final file = await _getSettingsFile();
-      if (file == null) return;
-      final data = await _readSettingsJson();
-      data['update_track_url'] = url;
-      final tmpFile = File('${file.path}.tmp');
-      await tmpFile.writeAsString(jsonEncode(data), flush: true);
-      await tmpFile.rename(file.path);
-    } catch (_) {}
+    final data = await _readSettingsJson();
+    data['update_track_url'] = url.trim();
+    await _writeSettingsJson(data);
   }
 }

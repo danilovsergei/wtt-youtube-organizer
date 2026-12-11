@@ -1159,12 +1159,8 @@ class _MainScreenState extends State<MainScreen> {
   }
 
   static void _showAppUpdatesDialog(BuildContext context) {
-    final urlController = TextEditingController(text: AppUpdateService.defaultReleaseUrl);
-    SettingsService.instance.loadUpdateTrackUrl().then((saved) {
-      if (saved.isNotEmpty) {
-        urlController.text = saved;
-      }
-    });
+    final savedUrl = SettingsService.instance.getSynchronousUpdateTrackUrl();
+    final urlController = TextEditingController(text: savedUrl);
 
     showDialog(
       context: context,

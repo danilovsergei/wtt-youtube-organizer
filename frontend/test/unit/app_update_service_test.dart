@@ -1,3 +1,4 @@
+import 'package:flutter_app/services/settings_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_app/services/app_update_service.dart';
 import 'package:http/http.dart' as http;
@@ -96,6 +97,23 @@ void main() {
       expect(update.hasUpdate, isTrue);
       expect(update.latestVersion, equals('2.0.0'));
       expect(update.downloadUrl, equals('https://download.url/app.apk'));
+    });
+
+    test('persists custom update track URL in settings', () async {
+      final settings = SettingsService.instance;
+      settings.customSettingsPath = '/tmp/test_update_track_${DateTime.now().millisecondsSinceEpoch}.json';
+
+      // 1. Initial default URL
+      expect(await settings.loadUpdateTrackUrl(), equals(AppUpdateService.defaultReleaseUrl));
+      expect(settings.getSynchronousUpdateTrackUrl(), equals(AppUpdateService.defaultReleaseUrl));
+
+      // 2. Save custom workstation URL
+      const customUrl = 'http://192.168.31.49:8080/api/updates/latest';
+      await settings.saveUpdateTrackUrl(customUrl);
+
+      // 3. Verify persisted in memory and on disk
+      expect(await settings.loadUpdateTrackUrl(), equals(customUrl));
+      expect(settings.getSynchronousUpdateTrackUrl(), equals(customUrl));
     });
   });
 }
