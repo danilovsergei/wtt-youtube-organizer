@@ -557,7 +557,9 @@ class WttStreamingServer {
       '../bin',
     ];
     DateTime latestModified = DateTime.fromMillisecondsSinceEpoch(0);
-    String? playerApk;
+    String? pixel9Apk;
+    String? tvApk;
+    String? universalApk;
     String? serverApk;
 
     for (final dir in binDirs) {
@@ -570,13 +572,22 @@ class WttStreamingServer {
             if (mTime.isAfter(latestModified)) latestModified = mTime;
             if (name.contains('server')) {
               serverApk = '$baseUrl/download/$name';
-            } else if (name.contains('pixel9') || name.contains('organizer')) {
-              playerApk = '$baseUrl/download/$name';
+            } else if (name.contains('pixel9')) {
+              pixel9Apk = '$baseUrl/download/$name';
+            } else if (name.contains('tv')) {
+              tvApk = '$baseUrl/download/$name';
+            } else if (name.contains('organizer')) {
+              universalApk = '$baseUrl/download/$name';
             }
           }
         }
       }
     }
+
+    final isTv = req.uri.queryParameters['target'] == 'tv';
+    final playerApk = isTv
+        ? (tvApk ?? pixel9Apk ?? universalApk)
+        : (pixel9Apk ?? tvApk ?? universalApk);
 
     final buildTimestamp = (latestModified.millisecondsSinceEpoch / 1000).round();
     final payload = {
