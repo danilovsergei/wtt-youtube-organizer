@@ -1,3 +1,5 @@
+import 'proxy_discovery_service.dart';
+import 'dart:convert';
 import 'dart:collection';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
@@ -69,8 +71,35 @@ class LogService extends ChangeNotifier {
     return buffer.toString();
   }
 
+  Future<String> exportFormattedLogsWithServerLogs() async {
+    final buffer = StringBuffer();
+    buffer.write(exportFormattedLogs());
+
+    try {
+      final host = ProxyDiscoveryService.instance.serverHost ?? '127.0.0.1';
+      final port = ProxyDiscoveryService.instance.serverHttpPort;
+      final uri = Uri.parse('http://$host:$port/api/logs');
+      final resp = await http.get(uri).timeout(const Duration(milliseconds: 1500));
+      if (resp.statusCode == 200) {
+        final json = jsonDecode(resp.body) as Map<String, dynamic>;
+        final logs = (json['logs'] as List<dynamic>?)?.cast<String>() ?? [];
+        if (logs.isNotEmpty) {
+          buffer.writeln();
+          buffer.writeln('==================================================');
+          buffer.writeln('📡 Streaming Server Live Activity Logs ($host:$port)');
+          buffer.writeln('==================================================');
+          for (final l in logs) {
+            buffer.writeln(l);
+          }
+        }
+      }
+    } catch (_) {}
+
+    return buffer.toString();
+  }
+
   Future<String> uploadLogs({String? title}) async {
-    final content = exportFormattedLogs();
+    final content = await exportFormattedLogsWithServerLogs();
     try {
       final response = await http.post(
         Uri.parse('https://dpaste.org/api/'),

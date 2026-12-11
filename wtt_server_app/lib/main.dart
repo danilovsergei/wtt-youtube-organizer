@@ -44,6 +44,16 @@ class _ServerControlScreenState extends State<ServerControlScreen> {
   String? _ipAddress = 'Detecting Wi-Fi IP...';
   final int _httpPort = 8080;
   final int _udpPort = 8081;
+  final List<String> _logs = [];
+
+  void _addLog(String msg) {
+    if (mounted) {
+      setState(() {
+        _logs.add(msg);
+        if (_logs.length > 300) _logs.removeAt(0);
+      });
+    }
+  }
 
   @override
   void initState() {
@@ -83,6 +93,7 @@ class _ServerControlScreenState extends State<ServerControlScreen> {
       _server = WttStreamingServer(
         httpPort: _httpPort,
         udpPort: _udpPort,
+        logCallback: _addLog,
       );
       await _server!.start();
       await WakelockPlus.enable();
@@ -238,6 +249,75 @@ class _ServerControlScreenState extends State<ServerControlScreen> {
               ),
 
               const SizedBox(height: 36),
+
+              // 2b. Live Logs Terminal Card
+              Card(
+                color: const Color(0xFF0F172A),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  side: const BorderSide(color: Color(0xFF334155)),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Row(
+                            children: [
+                              const Icon(Icons.terminal_rounded, size: 16, color: Color(0xFF38BDF8)),
+                              const SizedBox(width: 8),
+                              Text(
+                                'Live Server Logs (${_logs.length})',
+                                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.white),
+                              ),
+                            ],
+                          ),
+                          IconButton(
+                            icon: const Icon(Icons.copy_all_rounded, size: 16, color: Color(0xFF38BDF8)),
+                            tooltip: 'Copy all server logs',
+                            onPressed: () {
+                              Clipboard.setData(ClipboardData(text: _logs.join('\n')));
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(content: Text('Server logs copied to clipboard!')),
+                              );
+                            },
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Container(
+                        height: 180,
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF020617),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: const Color(0xFF1E293B)),
+                        ),
+                        child: _logs.isEmpty
+                            ? const Center(
+                                child: Text('No server logs yet. Ready for connections.', style: TextStyle(color: Colors.grey, fontSize: 11)),
+                              )
+                            : ListView.builder(
+                                reverse: true,
+                                itemCount: _logs.length,
+                                itemBuilder: (context, idx) {
+                                  final revIdx = _logs.length - 1 - idx;
+                                  return Text(
+                                    _logs[revIdx],
+                                    style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 10, fontFamily: 'monospace'),
+                                  );
+                                },
+                              ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+
+              const SizedBox(height: 24),
 
               // 3. Start / Stop Button
               ElevatedButton.icon(

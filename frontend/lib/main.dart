@@ -1098,15 +1098,36 @@ class _MainScreenState extends State<MainScreen> {
                 return;
               }
 
-              final success = await proxy.setCustomServer(host, port);
+              bool success = await proxy.setCustomServer(host, port);
+
+              if (!success) {
+                try {
+                  for (final iface in await NetworkInterface.list()) {
+                    for (final addr in iface.addresses) {
+                      if (!addr.isLoopback && addr.type == InternetAddressType.IPv4) {
+                        setState(() {
+                          testResult = 'Probing device IP ${addr.address}:$port...';
+                        });
+                        if (await proxy.setCustomServer(addr.address, port)) {
+                          success = true;
+                          hostController.text = addr.address;
+                          break;
+                        }
+                      }
+                    }
+                    if (success) break;
+                  }
+                } catch (_) {}
+              }
+
               setState(() {
                 isTesting = false;
                 if (success) {
-                  testResult = 'Connected successfully to local WTT Server on phone!';
+                  testResult = 'Connected successfully to local WTT Server (${hostController.text}:$port)!';
                   showInstallCompanionOption = false;
                   showLaunchCompanionOption = false;
                 } else {
-                  testResult = 'WTT Server is installed on your phone, but it is currently stopped.';
+                  testResult = 'WTT Server is installed on your phone, but it is currently stopped or unreachable on port $port.';
                   showLaunchCompanionOption = true;
                 }
               });

@@ -1,3 +1,4 @@
+typedef ServerLogCallback = void Function(String message);
 import 'stream_policy.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -31,6 +32,17 @@ class WttStreamingServer {
 
   final Map<String, CachedStream> _streamCache = {};
   final Map<String, CachedManifest> _manifestCache = {};
+  final ServerLogCallback? logCallback;
+  final List<String> _logs = [];
+
+  void _log(String msg) {
+    final now = DateTime.now().toIso8601String().substring(11, 19);
+    final entry = '[$now] $msg';
+    _logs.add(entry);
+    if (_logs.length > 200) _logs.removeAt(0);
+    logCallback?.call(entry);
+    print(msg);
+  }
 
   WttStreamingServer({
     this.httpPort = 8080,
@@ -39,6 +51,7 @@ class WttStreamingServer {
     String? instanceId,
     String? hostname,
     this.manifestExtractorOverride,
+    this.logCallback,
   })  : instanceId = instanceId ?? _generateInstanceId(),
         hostname = hostname ?? Platform.localHostname;
 
@@ -50,23 +63,23 @@ class WttStreamingServer {
 
   Future<void> start() async {
     // 1. Start HTTP Server
-    _httpServer = await HttpServer.bind(InternetAddress.anyIPv4, httpPort);
+    _httpServer = await HttpServer.bind(InternetAddress.anyIPv4, httpPort, shared: true);
     _httpServer!.listen(_handleHttpRequest);
-    print('🚀 [WTT_SERVER] HTTP stream proxy listening on http://0.0.0.0:$httpPort');
+    _log('🚀 [WTT_SERVER] HTTP stream proxy listening on http://0.0.0.0:$httpPort');
 
     // 2. Start UDP Discovery & Broadcast
     try {
       _udpSocket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, udpPort);
       _udpSocket!.broadcastEnabled = true;
       _udpSocket!.listen(_handleUdpPacket);
-      print('📡 [WTT_SERVER] UDP discovery listener active on port $udpPort');
+      _log('📡 [WTT_SERVER] UDP discovery listener active on port $udpPort');
 
       // Periodic broadcast beacon every 3s
       _beaconTimer = Timer.periodic(const Duration(seconds: 3), (_) {
         _broadcastDiscoveryBeacon();
       });
     } catch (e) {
-      print('⚠️ [WTT_SERVER] Failed to bind UDP discovery port $udpPort: $e');
+      _log('⚠️ [WTT_SERVER] Failed to bind UDP discovery port $udpPort: $e');
     }
   }
 
@@ -123,8 +136,16 @@ class WttStreamingServer {
     }
 
     final path = req.uri.path;
+    _log('📥 ${req.method} ${req.uri.path} from ${req.connectionInfo?.remoteAddress.address ?? "unknown"}');
     try {
       if (path == '/health') {
+        await _handleHealth(req);
+      } else if (path == '/api/logs') {
+        req.response.statusCode = HttpStatus.ok;
+        req.response.headers.contentType = ContentType.json;
+        req.response.write(jsonEncode({'logs': _logs}));
+        await req.response.close();
+        return;
         await _handleHealth(req);
       } else if (path.startsWith('/api/manifest/')) {
         final videoId = path.substring('/api/manifest/'.length).trim();
