@@ -1,0 +1,12 @@
+name: wtt_server
+description: High-performance pure Dart streaming proxy and yt-dlp resolver for WTT Organizer
+version: 1.0.0
+environment:
+  sdk: '>=3.0.0 <4.0.0'
+
+dependencies:
+  args: ^2.5.0
+
+dev_dependencies:
+  lints: ^3.0.0
+  test: ^1.24.0
