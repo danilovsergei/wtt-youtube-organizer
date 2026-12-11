@@ -394,8 +394,17 @@ class ProxyDiscoveryService extends ChangeNotifier {
       final res = await channel.invokeMethod<Map<dynamic, dynamic>>('getServerVersionDetails');
       if (res != null) {
         final versionName = res['versionName']?.toString() ?? '1.0.0';
-        final buildNumber = res['buildNumber']?.toString() ?? '';
-        final formatted = AppUpdateService.formatTimestamp(buildNumber);
+        String buildNumber = res['buildNumber']?.toString() ?? '';
+        final installTimestamp = res['installTimestamp']?.toString() ?? '';
+
+        String formatted = AppUpdateService.formatTimestamp(buildNumber);
+        if (formatted.isEmpty && installTimestamp.isNotEmpty) {
+          formatted = AppUpdateService.formatTimestamp(installTimestamp);
+          if (buildNumber == '1' || buildNumber.isEmpty) {
+            buildNumber = installTimestamp;
+          }
+        }
+
         return AppVersionDetails(
           versionName: versionName,
           buildNumber: buildNumber,

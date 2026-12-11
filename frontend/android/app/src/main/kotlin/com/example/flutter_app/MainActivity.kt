@@ -59,9 +59,11 @@ class MainActivity : FlutterActivity() {
                             pkgInfo.versionCode.toString()
                         }
                         val versionName = pkgInfo.versionName ?: "1.0.0"
+                        val installEpochSeconds = (pkgInfo.lastUpdateTime / 1000L).toString()
                         result.success(mapOf(
                             "versionName" to versionName,
-                            "buildNumber" to versionCode
+                            "buildNumber" to versionCode,
+                            "installTimestamp" to installEpochSeconds
                         ))
                     } catch (e: Exception) {
                         result.success(null)

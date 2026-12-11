@@ -56,6 +56,23 @@ class WttStreamingServer {
   })  : instanceId = instanceId ?? _generateInstanceId(),
         hostname = hostname ?? Platform.localHostname;
 
+  static String formatTimestamp(String timestampStr) {
+    final epoch = int.tryParse(timestampStr);
+    if (epoch != null && epoch > 1000000000) {
+      final dt = DateTime.fromMillisecondsSinceEpoch(epoch * 1000).toLocal();
+      const monthNames = [
+        'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+        'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
+      ];
+      final month = monthNames[dt.month - 1];
+      final day = dt.day;
+      final hour = dt.hour.toString().padLeft(2, '0');
+      final minute = dt.minute.toString().padLeft(2, '0');
+      return '$month $day, $hour:$minute';
+    }
+    return '';
+  }
+
   static String _generateInstanceId() {
     final rand = Random();
     final bytes = List<int>.generate(8, (_) => rand.nextInt(256));
@@ -579,6 +596,7 @@ class WttStreamingServer {
       '../bin',
     ];
     DateTime latestModified = DateTime.fromMillisecondsSinceEpoch(0);
+    DateTime serverModified = DateTime.fromMillisecondsSinceEpoch(0);
     String? pixel9Apk;
     String? tvApk;
     String? universalApk;
@@ -594,6 +612,7 @@ class WttStreamingServer {
             if (mTime.isAfter(latestModified)) latestModified = mTime;
             if (name.contains('server')) {
               serverApk = '$baseUrl/download/$name';
+              if (mTime.isAfter(serverModified)) serverModified = mTime;
             } else if (name.contains('pixel9')) {
               pixel9Apk = '$baseUrl/download/$name';
             } else if (name.contains('tv')) {
@@ -613,20 +632,39 @@ class WttStreamingServer {
 
     int? stampedBuildNum;
     String? stampedCommit;
+    int? stampedServerBuildNum;
+    String? stampedServerCommit;
+
     for (final dir in binDirs) {
       final stampFile = File('$dir/.build_version.json');
-      if (stampFile.existsSync()) {
+      if (stampFile.existsSync() && stampedBuildNum == null) {
         try {
           final stamp = jsonDecode(stampFile.readAsStringSync()) as Map<String, dynamic>;
           stampedBuildNum = int.tryParse(stamp['build_number']?.toString() ?? '');
           stampedCommit = stamp['git_commit']?.toString();
-          if (stampedBuildNum != null) break;
+        } catch (_) {}
+      }
+
+      final serverStampFile = File('$dir/.server_build_version.json');
+      if (serverStampFile.existsSync() && stampedServerBuildNum == null) {
+        try {
+          final stamp = jsonDecode(serverStampFile.readAsStringSync()) as Map<String, dynamic>;
+          stampedServerBuildNum = int.tryParse(stamp['build_number']?.toString() ?? '');
+          stampedServerCommit = stamp['git_commit']?.toString();
         } catch (_) {}
       }
     }
 
     final buildTimestamp = stampedBuildNum ?? (latestModified.millisecondsSinceEpoch / 1000).round();
     final commitStr = (stampedCommit != null && stampedCommit.isNotEmpty) ? ' • #$stampedCommit' : '';
+
+    final serverBuildTimestamp = stampedServerBuildNum ?? (serverModified.millisecondsSinceEpoch > 0 ? (serverModified.millisecondsSinceEpoch / 1000).round() : buildTimestamp);
+    final serverCommitStr = (stampedServerCommit != null && stampedServerCommit.isNotEmpty) ? ' • #$stampedServerCommit' : commitStr;
+    final serverFormatted = formatTimestamp(serverBuildTimestamp.toString());
+    final serverVerStr = serverFormatted.isNotEmpty
+        ? 'v1.0.0 (Built $serverFormatted$serverCommitStr)'
+        : 'v1.0.0+$serverBuildTimestamp$serverCommitStr';
+
     final payload = {
       'version': '1.0.0+$buildTimestamp',
       'version_name': '1.0.0',
@@ -634,8 +672,8 @@ class WttStreamingServer {
       'git_commit': stampedCommit ?? '',
       'download_url': playerApk ?? '$baseUrl/download/wtt-organizer-pixel9.apk',
       'server_download_url': serverApk ?? '$baseUrl/download/wtt-server.apk',
-      'server_build_number': '$buildTimestamp',
-      'server_version': 'v1.0.0+$buildTimestamp',
+      'server_build_number': '$serverBuildTimestamp',
+      'server_version': serverVerStr,
       'notes': 'Workstation dev build (Dec 10 • $buildTimestamp$commitStr)',
       'created_at': latestModified.toIso8601String(),
     };
