@@ -50,6 +50,23 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "wtt/settings").setMethodCallHandler { call, result ->
             when (call.method) {
                 "getFilesDir" -> result.success(applicationContext.filesDir.absolutePath)
+                "getServerVersionDetails" -> {
+                    try {
+                        val pkgInfo = applicationContext.packageManager.getPackageInfo("io.github.danilovsergei.wtt.server", 0)
+                        val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                            pkgInfo.longVersionCode.toString()
+                        } else {
+                            pkgInfo.versionCode.toString()
+                        }
+                        val versionName = pkgInfo.versionName ?: "1.0.0"
+                        result.success(mapOf(
+                            "versionName" to versionName,
+                            "buildNumber" to versionCode
+                        ))
+                    } catch (e: Exception) {
+                        result.success(null)
+                    }
+                }
                 "isServerInstalled" -> {
                     try {
                         applicationContext.packageManager.getPackageInfo("io.github.danilovsergei.wtt.server", 0)

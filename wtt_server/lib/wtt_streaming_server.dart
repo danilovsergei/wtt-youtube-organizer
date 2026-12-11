@@ -634,6 +634,8 @@ class WttStreamingServer {
       'git_commit': stampedCommit ?? '',
       'download_url': playerApk ?? '$baseUrl/download/wtt-organizer-pixel9.apk',
       'server_download_url': serverApk ?? '$baseUrl/download/wtt-server.apk',
+      'server_build_number': '$buildTimestamp',
+      'server_version': 'v1.0.0+$buildTimestamp',
       'notes': 'Workstation dev build (Dec 10 • $buildTimestamp$commitStr)',
       'created_at': latestModified.toIso8601String(),
     };

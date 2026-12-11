@@ -37,6 +37,8 @@ class UpdateInfo {
   final String? releaseNotes;
   final String? downloadUrl;
   final String? serverApkDownloadUrl;
+  final String? serverBuildNumber;
+  final String? serverLatestVersion;
   final String publishedAt;
 
   UpdateInfo({
@@ -47,6 +49,8 @@ class UpdateInfo {
     this.releaseNotes,
     this.downloadUrl,
     this.serverApkDownloadUrl,
+    this.serverBuildNumber,
+    this.serverLatestVersion,
     required this.publishedAt,
   });
 }
@@ -128,6 +132,8 @@ class AppUpdateService {
         releaseNotes: body,
         downloadUrl: playerApkUrl ?? data['html_url']?.toString(),
         serverApkDownloadUrl: serverApkUrl,
+        serverBuildNumber: null,
+        serverLatestVersion: tagName,
         publishedAt: publishedAt,
       );
     }
@@ -155,6 +161,15 @@ class AppUpdateService {
       displayLatestVersion = version;
     }
 
+    final serverBuildNum = data['server_build_number']?.toString();
+    String? serverLatestVer = data['server_version']?.toString();
+    if (serverBuildNum != null && serverBuildNum.isNotEmpty) {
+      final formattedServer = formatTimestamp(serverBuildNum);
+      serverLatestVer = formattedServer.isNotEmpty
+          ? 'v1.0.0 (Built $formattedServer)'
+          : 'v1.0.0+$serverBuildNum';
+    }
+
     return UpdateInfo(
       currentVersion: currentVersion,
       latestVersion: displayLatestVersion,
@@ -163,6 +178,8 @@ class AppUpdateService {
       releaseNotes: data['notes']?.toString(),
       downloadUrl: downloadUrl,
       serverApkDownloadUrl: serverUrl,
+      serverBuildNumber: serverBuildNum,
+      serverLatestVersion: serverLatestVer,
       publishedAt: data['created_at']?.toString() ?? '',
     );
   }

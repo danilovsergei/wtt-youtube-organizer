@@ -1691,71 +1691,107 @@ class _MainScreenState extends State<MainScreen> {
                       ),
 
                       // CARD 2: 📡 WTT Streaming Server Companion
-                      Container(
-                        padding: const EdgeInsets.all(16),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF0F172A),
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: const Color(0xFF334155), width: 1.5),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            Row(
+                      FutureBuilder<AppVersionDetails?>(
+                        future: ProxyDiscoveryService.instance.getServerVersionDetails(),
+                        builder: (context, snapshot) {
+                          final serverDetails = snapshot.data;
+                          final bool isInstalled = serverDetails != null;
+
+                          bool hasServerUpdate = false;
+                          if (isInstalled && updateInfo!.serverBuildNumber != null) {
+                            final remoteNum = int.tryParse(updateInfo!.serverBuildNumber!);
+                            final localNum = int.tryParse(serverDetails.buildNumber);
+                            if (remoteNum != null && localNum != null) {
+                              hasServerUpdate = remoteNum > localNum;
+                            }
+                          } else if (!isInstalled && updateInfo!.serverApkDownloadUrl != null) {
+                            hasServerUpdate = true;
+                          }
+
+                          final serverLabel = isInstalled ? 'Update WTT Server' : 'Install WTT Server';
+
+                          return Container(
+                            padding: const EdgeInsets.all(16),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF0F172A),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: hasServerUpdate
+                                    ? const Color(0xFF0D7FF2)
+                                    : (isInstalled
+                                        ? const Color(0xFF22C55E).withValues(alpha: 0.4)
+                                        : const Color(0xFF334155)),
+                                width: 1.5,
+                              ),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
-                                Container(
-                                  padding: const EdgeInsets.all(6),
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xFF0284C7).withValues(alpha: 0.15),
-                                    shape: BoxShape.circle,
-                                  ),
-                                  child: const Icon(Icons.dns_rounded, size: 18, color: Color(0xFF38BDF8)),
-                                ),
-                                const SizedBox(width: 8),
-                                const Expanded(
-                                  child: Text(
-                                    'WTT Server Companion',
-                                    style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white, fontSize: 15),
-                                  ),
-                                ),
-                                FutureBuilder<bool>(
-                                  future: ProxyDiscoveryService.instance.isServerCompanionAppInstalled(),
-                                  builder: (context, snapshot) {
-                                    final isInstalled = snapshot.data ?? false;
-                                    return Container(
+                                Row(
+                                  children: [
+                                    Icon(
+                                      !isInstalled
+                                          ? Icons.dns_rounded
+                                          : (hasServerUpdate ? Icons.new_releases_rounded : Icons.check_circle_rounded),
+                                      color: !isInstalled
+                                          ? const Color(0xFF38BDF8)
+                                          : (hasServerUpdate ? const Color(0xFF38BDF8) : const Color(0xFF4ADE80)),
+                                      size: 20,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    const Expanded(
+                                      child: Text(
+                                        'WTT Server Companion',
+                                        style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white, fontSize: 15),
+                                      ),
+                                    ),
+                                    Container(
                                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                                       decoration: BoxDecoration(
-                                        color: (isInstalled ? const Color(0xFF16A34A) : const Color(0xFFF59E0B)).withValues(alpha: 0.2),
+                                        color: (!isInstalled
+                                                ? const Color(0xFFF59E0B)
+                                                : (hasServerUpdate ? const Color(0xFF0284C7) : const Color(0xFF16A34A)))
+                                            .withValues(alpha: 0.2),
                                         borderRadius: BorderRadius.circular(12),
                                       ),
                                       child: Text(
-                                        isInstalled ? 'Installed' : 'Not Installed',
+                                        !isInstalled
+                                            ? 'Not Installed'
+                                            : (hasServerUpdate ? 'Update Available' : 'Up to date'),
                                         style: TextStyle(
                                           fontSize: 11,
                                           fontWeight: FontWeight.bold,
-                                          color: isInstalled ? const Color(0xFF4ADE80) : const Color(0xFFFBBF24),
+                                          color: !isInstalled
+                                              ? const Color(0xFFFBBF24)
+                                              : (hasServerUpdate ? const Color(0xFF38BDF8) : const Color(0xFF4ADE80)),
                                         ),
                                       ),
-                                    );
-                                  },
+                                    ),
+                                  ],
                                 ),
-                              ],
-                            ),
-                            const SizedBox(height: 8),
-                            const Text(
-                              'Required for standalone stream extraction on phone when away from Home PC.',
-                              style: TextStyle(color: Color(0xFF94A3B8), fontSize: 11, height: 1.3),
-                            ),
-                            if (updateInfo!.serverApkDownloadUrl != null) ...[
-                              const SizedBox(height: 12),
-                              FutureBuilder<bool>(
-                                future: ProxyDiscoveryService.instance.isServerCompanionAppInstalled(),
-                                builder: (context, snapshot) {
-                                  final isInstalled = snapshot.data ?? false;
-                                  final serverLabel = isInstalled ? 'Update WTT Server' : 'Install WTT Server';
-
-                                  if (AppUpdateService.isPlayStoreBuild) {
-                                    return SizedBox(
+                                const SizedBox(height: 10),
+                                Text(
+                                  isInstalled
+                                      ? 'Installed: ${serverDetails.displayString}'
+                                      : 'Status: Not installed on this phone',
+                                  style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 11, fontFamily: 'monospace'),
+                                ),
+                                if (hasServerUpdate && updateInfo!.serverLatestVersion != null) ...[
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    'Latest: ${updateInfo!.serverLatestVersion}',
+                                    style: const TextStyle(color: Color(0xFF38BDF8), fontSize: 12, fontWeight: FontWeight.w600),
+                                  ),
+                                ],
+                                const SizedBox(height: 6),
+                                const Text(
+                                  'Required for standalone stream extraction on phone when away from Home PC.',
+                                  style: TextStyle(color: Color(0xFF94A3B8), fontSize: 11, height: 1.3),
+                                ),
+                                if (updateInfo!.serverApkDownloadUrl != null) ...[
+                                  const SizedBox(height: 12),
+                                  if (AppUpdateService.isPlayStoreBuild)
+                                    SizedBox(
                                       width: double.infinity,
                                       child: OutlinedButton.icon(
                                         icon: const Icon(Icons.open_in_browser_rounded, size: 18),
@@ -1772,11 +1808,9 @@ class _MainScreenState extends State<MainScreen> {
                                           );
                                         },
                                       ),
-                                    );
-                                  }
-
-                                  if (isUpdatingServer) {
-                                    return Container(
+                                    )
+                                  else if (isUpdatingServer)
+                                    Container(
                                       padding: const EdgeInsets.all(10),
                                       decoration: BoxDecoration(
                                         color: const Color(0xFF020617),
@@ -1799,51 +1833,50 @@ class _MainScreenState extends State<MainScreen> {
                                           ),
                                         ],
                                       ),
-                                    );
-                                  }
-
-                                  return SizedBox(
-                                    width: double.infinity,
-                                    child: OutlinedButton.icon(
-                                      icon: Icon(isInstalled ? Icons.system_update_rounded : Icons.download_rounded, size: 18),
-                                      label: Text(serverLabel),
-                                      style: OutlinedButton.styleFrom(
-                                        foregroundColor: const Color(0xFF4FC3F7),
-                                        side: const BorderSide(color: Color(0xFF38BDF8)),
-                                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                                      ),
-                                      onPressed: () async {
-                                        setDialogState(() {
-                                          isUpdatingServer = true;
-                                          serverUpdateProgress = 0.0;
-                                          serverUpdateStatus = 'Downloading $serverLabel APK...';
-                                        });
-                                        try {
-                                          await AppUpdateService.instance.downloadAndInstallUpdate(
-                                            updateInfo!.serverApkDownloadUrl!,
-                                            targetApkName: 'wtt-server.apk',
-                                            onProgress: (p, s) {
-                                              setDialogState(() {
-                                                serverUpdateProgress = p;
-                                                serverUpdateStatus = s;
-                                              });
-                                            },
-                                          );
-                                        } catch (e) {
+                                    )
+                                  else
+                                    SizedBox(
+                                      width: double.infinity,
+                                      child: OutlinedButton.icon(
+                                        icon: Icon(isInstalled ? Icons.system_update_rounded : Icons.download_rounded, size: 18),
+                                        label: Text(serverLabel),
+                                        style: OutlinedButton.styleFrom(
+                                          foregroundColor: const Color(0xFF4FC3F7),
+                                          side: const BorderSide(color: Color(0xFF38BDF8)),
+                                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                                        ),
+                                        onPressed: isUpdatingServer ? null : () async {
                                           setDialogState(() {
-                                            isUpdatingServer = false;
-                                            errorMessage = 'Server install error: $e';
+                                            isUpdatingServer = true;
+                                            serverUpdateProgress = 0.0;
+                                            serverUpdateStatus = 'Downloading $serverLabel APK...';
                                           });
-                                        }
-                                      },
+                                          try {
+                                            await AppUpdateService.instance.downloadAndInstallUpdate(
+                                              updateInfo!.serverApkDownloadUrl!,
+                                              targetApkName: 'wtt-server.apk',
+                                              onProgress: (p, s) {
+                                                setDialogState(() {
+                                                  serverUpdateProgress = p;
+                                                  serverUpdateStatus = s;
+                                                });
+                                              },
+                                            );
+                                          } catch (e) {
+                                            setDialogState(() {
+                                              isUpdatingServer = false;
+                                              errorMessage = 'Server install error: $e';
+                                            });
+                                          }
+                                        },
+                                      ),
                                     ),
-                                  );
-                                },
-                              ),
-                            ],
-                          ],
-                        ),
+                                ],
+                              ],
+                            ),
+                          );
+                        },
                       ),
                     ],
                   ],

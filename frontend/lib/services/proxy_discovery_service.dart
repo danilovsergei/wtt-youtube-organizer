@@ -1,3 +1,4 @@
+import 'app_update_service.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter/services.dart';
 import 'dart:async';
@@ -384,6 +385,25 @@ class ProxyDiscoveryService extends ChangeNotifier {
     } catch (_) {
       return false;
     }
+  }
+
+  Future<AppVersionDetails?> getServerVersionDetails() async {
+    if (kIsWeb || !Platform.isAndroid) return null;
+    try {
+      const channel = MethodChannel('wtt/settings');
+      final res = await channel.invokeMethod<Map<dynamic, dynamic>>('getServerVersionDetails');
+      if (res != null) {
+        final versionName = res['versionName']?.toString() ?? '1.0.0';
+        final buildNumber = res['buildNumber']?.toString() ?? '';
+        final formatted = AppUpdateService.formatTimestamp(buildNumber);
+        return AppVersionDetails(
+          versionName: versionName,
+          buildNumber: buildNumber,
+          formattedBuildTime: formatted,
+        );
+      }
+    } catch (_) {}
+    return null;
   }
 
   Future<bool> isServerCompanionAppInstalled() async {
