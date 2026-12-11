@@ -26,8 +26,22 @@ android {
         versionCode = flutter.versionCode
         versionName = flutter.versionName
 
-        ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
+        val targetPlatform = project.findProperty("target-platform") as? String
+        if (targetPlatform == "android-arm64") {
+            ndk {
+                abiFilters.clear()
+                abiFilters.add("arm64-v8a")
+            }
+        } else if (targetPlatform == "android-arm") {
+            ndk {
+                abiFilters.clear()
+                abiFilters.add("armeabi-v7a")
+            }
+        } else if (targetPlatform == "android-x64") {
+            ndk {
+                abiFilters.clear()
+                abiFilters.add("x86_64")
+            }
         }
     }
 
