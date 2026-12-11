@@ -12,6 +12,22 @@ class SettingsService {
   @visibleForTesting
   String? customSettingsPath;
 
+  Future<String> getFilesDirPath() async {
+    if (customSettingsPath != null) {
+      return File(customSettingsPath!).parent.path;
+    }
+    if (Platform.isAndroid) {
+      try {
+        final path = await _channel.invokeMethod<String>('getFilesDir');
+        if (path != null && path.isNotEmpty) return path;
+      } catch (_) {}
+      return '/data/user/0/io.github.danilovsergei.wtt/files';
+    }
+    final dataHome = Platform.environment['XDG_CONFIG_HOME'] ??
+        '${Platform.environment['HOME'] ?? '.'}/.config';
+    return '$dataHome/wtt_organizer';
+  }
+
   Future<File?> _getSettingsFile() async {
     if (kIsWeb) return null;
 

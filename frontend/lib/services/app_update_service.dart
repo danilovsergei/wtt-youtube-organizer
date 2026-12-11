@@ -1,3 +1,5 @@
+import 'package:flutter/services.dart';
+import 'dart:io';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:package_info_plus/package_info_plus.dart';
@@ -229,6 +231,66 @@ class AppUpdateService {
   Future<String> getCurrentVersion() async {
     final details = await getVersionDetails();
     return details.versionName;
+  }
+
+  Future<void> downloadAndInstallUpdate(
+    String downloadUrl, {
+    http.Client? client,
+    required void Function(double progress, String status) onProgress,
+  }) async {
+    onProgress(0.0, 'Connecting to server...');
+    final httpClient = client ?? http.Client();
+    try {
+      final req = http.Request('GET', Uri.parse(downloadUrl));
+      req.headers['User-Agent'] = 'WTT-Organizer-App';
+      final streamedResp = await httpClient.send(req);
+
+      if (streamedResp.statusCode != 200) {
+        throw Exception('Download failed with HTTP ${streamedResp.statusCode}');
+      }
+
+      final totalBytes = streamedResp.contentLength ?? 0;
+      final filesDir = await SettingsService.instance.getFilesDirPath();
+      final dir = Directory(filesDir);
+      if (!dir.existsSync()) {
+        dir.createSync(recursive: true);
+      }
+      final targetFile = File('$filesDir/wtt-update.apk');
+      if (targetFile.existsSync()) {
+        try { targetFile.deleteSync(); } catch (_) {}
+      }
+
+      int receivedBytes = 0;
+      final sink = targetFile.openWrite();
+
+      await for (final chunk in streamedResp.stream) {
+        sink.add(chunk);
+        receivedBytes += chunk.length;
+        if (totalBytes > 0) {
+          final progress = (receivedBytes / totalBytes).clamp(0.0, 1.0);
+          final mbReceived = (receivedBytes / (1024 * 1024)).toStringAsFixed(1);
+          final mbTotal = (totalBytes / (1024 * 1024)).toStringAsFixed(1);
+          onProgress(progress, 'Downloading update: $mbReceived / $mbTotal MB (${(progress * 100).toInt()}%)');
+        } else {
+          final mbReceived = (receivedBytes / (1024 * 1024)).toStringAsFixed(1);
+          onProgress(0.5, 'Downloading update: $mbReceived MB');
+        }
+      }
+      await sink.flush();
+      await sink.close();
+
+      onProgress(1.0, 'Starting Android package installer...');
+
+      if (Platform.isAndroid) {
+        const channel = MethodChannel('wtt/settings');
+        await channel.invokeMethod('installApk', {'filePath': targetFile.path});
+        onProgress(1.0, 'Opening Android installer prompt...');
+      } else {
+        onProgress(1.0, 'Downloaded update to ${targetFile.path}');
+      }
+    } finally {
+      if (client == null) httpClient.close();
+    }
   }
 
   Future<bool> launchDownload(String url) async {

@@ -1166,6 +1166,9 @@ class _MainScreenState extends State<MainScreen> {
       context: context,
       builder: (dialogCtx) {
         bool isChecking = false;
+        bool isUpdating = false;
+        double updateProgress = 0.0;
+        String updateStatus = '';
         UpdateInfo? updateInfo;
         String? errorMessage;
 
@@ -1344,18 +1347,67 @@ class _MainScreenState extends State<MainScreen> {
                             ),
                             if (updateInfo!.hasUpdate) ...[
                               const SizedBox(height: 12),
-                              if (updateInfo!.downloadUrl != null)
-                                ElevatedButton.icon(
-                                  icon: const Icon(Icons.download_rounded, size: 18),
-                                  label: const Text('Download Player Update (APK)'),
-                                  style: ElevatedButton.styleFrom(
-                                    backgroundColor: const Color(0xFF0D7FF2),
-                                    foregroundColor: Colors.white,
+                              if (updateInfo!.downloadUrl != null) ...[
+                                if (isUpdating) ...[
+                                  Container(
+                                    padding: const EdgeInsets.all(12),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFF0F172A),
+                                      borderRadius: BorderRadius.circular(8),
+                                      border: Border.all(color: const Color(0xFF0D7FF2)),
+                                    ),
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                                      children: [
+                                        LinearProgressIndicator(
+                                          value: updateProgress > 0 ? updateProgress : null,
+                                          backgroundColor: const Color(0xFF1E293B),
+                                          valueColor: const AlwaysStoppedAnimation<Color>(Color(0xFF0D7FF2)),
+                                        ),
+                                        const SizedBox(height: 8),
+                                        Text(
+                                          updateStatus.isNotEmpty ? updateStatus : 'Updating Player...',
+                                          textAlign: TextAlign.center,
+                                          style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold),
+                                        ),
+                                      ],
+                                    ),
                                   ),
-                                  onPressed: () {
-                                    AppUpdateService.instance.launchDownload(updateInfo!.downloadUrl!);
-                                  },
-                                ),
+                                ] else ...[
+                                  ElevatedButton.icon(
+                                    icon: const Icon(Icons.system_update_rounded, size: 18),
+                                    label: const Text('Update Player'),
+                                    style: ElevatedButton.styleFrom(
+                                      backgroundColor: const Color(0xFF0D7FF2),
+                                      foregroundColor: Colors.white,
+                                      padding: const EdgeInsets.symmetric(vertical: 12),
+                                    ),
+                                    onPressed: () async {
+                                      setDialogState(() {
+                                        isUpdating = true;
+                                        updateProgress = 0.0;
+                                        updateStatus = 'Starting update...';
+                                      });
+                                      try {
+                                        await AppUpdateService.instance.downloadAndInstallUpdate(
+                                          updateInfo!.downloadUrl!,
+                                          onProgress: (p, s) {
+                                            setDialogState(() {
+                                              updateProgress = p;
+                                              updateStatus = s;
+                                            });
+                                          },
+                                        );
+                                      } catch (e) {
+                                        setDialogState(() {
+                                          isUpdating = false;
+                                          errorMessage = 'Update error: $e';
+                                        });
+                                      }
+                                    },
+                                  ),
+                                ],
+                              ],
                               if (updateInfo!.serverApkDownloadUrl != null) ...[
                                 const SizedBox(height: 8),
                                 OutlinedButton.icon(
