@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -89,11 +90,26 @@ class _ServerControlScreenState extends State<ServerControlScreen> {
   Future<void> _startServer() async {
     if (_isRunning) return;
 
+  Future<Map<String, dynamic>> _extractViaChaquopy(String youtubeId) async {
+    _addLog('🐍 [CHAQUOPY] Extracting manifest for $youtubeId...');
+    const channel = MethodChannel('wtt/ytdlp');
+    final jsonString = await channel.invokeMethod<String>(
+      'getVideoStreamMetadata',
+      {'youtubeId': youtubeId},
+    );
+    if (jsonString == null || jsonString.isEmpty) {
+      throw Exception('Empty manifest from Chaquopy yt-dlp');
+    }
+    _addLog('✅ [CHAQUOPY] Successfully extracted manifest for $youtubeId');
+    return jsonDecode(jsonString) as Map<String, dynamic>;
+  }
+
     try {
       _server = WttStreamingServer(
         httpPort: _httpPort,
         udpPort: _udpPort,
         logCallback: _addLog,
+        manifestExtractorOverride: Platform.isAndroid ? _extractViaChaquopy : null,
       );
       await _server!.start();
       await WakelockPlus.enable();
