@@ -1,7 +1,9 @@
+import 'dart:convert';
 import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/services.dart';
+import 'package:flutter_app/services/app_update_service.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -186,14 +188,40 @@ void main() {
       req.response.close();
     });
 
-    // 2. Launch compiled pure Dart streaming server binary
+    // 2. Write mock manifest JSON for hermetic server resolution
+    final mockManifest = {
+      'id': 'test_yt_4',
+      'title': 'E2E Stream Video',
+      'formats': [
+        {
+          'format_id': '234',
+          'url': 'http://${mockCdn.address.address}:${mockCdn.port}/audio_234',
+          'vcodec': 'none',
+          'acodec': 'mp4a.40.2',
+          'abr': 128.0,
+          'protocol': 'm3u8',
+        },
+        {
+          'format_id': '312',
+          'url': 'http://${mockCdn.address.address}:${mockCdn.port}/video_312',
+          'vcodec': 'avc1.64002a',
+          'acodec': 'none',
+          'height': 1080,
+          'protocol': 'https',
+        },
+      ],
+    };
+    final manifestPath = '/tmp/e2e_manifest_${testServerPort}.json';
+    File(manifestPath).writeAsStringSync(jsonEncode(mockManifest));
+
+    // 3. Launch compiled pure Dart streaming server binary
     final binary = File('/home/geonix/bin/wtt-streaming-server').existsSync()
         ? '/home/geonix/bin/wtt-streaming-server'
         : '../wtt_server/bin/wtt-streaming-server';
 
     serverProcess = await Process.start(
       binary,
-      ['--port', '$testServerPort', '--udp-port', '$testUdpPort'],
+      ['--port', '$testServerPort', '--udp-port', '$testUdpPort', '--mock-manifest', manifestPath],
     );
 
     // Wait for server /health to become responsive
@@ -320,5 +348,26 @@ void main() {
     final healthReq = await HttpClient().getUrl(Uri.parse('http://127.0.0.1:$testServerPort/health'));
     final healthResp = await healthReq.close();
     expect(healthResp.statusCode, equals(HttpStatus.ok));
+
+    // 8. Regression Invariant: Verify server StreamPolicy blocks format 299
+    final resolveReq = await HttpClient().getUrl(Uri.parse('http://127.0.0.1:$testServerPort/api/resolve/vid_e2e_1'));
+    final resolveResp = await resolveReq.close();
+    expect(resolveResp.statusCode, equals(HttpStatus.ok));
+    final resolveJson = jsonDecode(await resolveResp.transform(utf8.decoder).join()) as Map<String, dynamic>;
+    final streams = (resolveJson['videoStreams'] as List<dynamic>?) ?? [];
+    for (final s in streams) {
+      expect(s['url'], isNot(contains('itag=299')), reason: 'Format 299 must be blocked by StreamPolicy');
+    }
+
+    // 9. Regression Invariant: Verify In-App Update Service parses updates cleanly
+    final updateInfo = AppUpdateService.instance.parseUpdateResponse({
+      'tag_name': 'v2.0.0',
+      'assets': [
+        {'name': 'wtt-organizer.apk', 'browser_download_url': 'https://domain.com/app.apk'},
+        {'name': 'wtt-server.apk', 'browser_download_url': 'https://domain.com/server.apk'}
+      ]
+    }, currentVersion: '1.0.0');
+    expect(updateInfo.hasUpdate, isTrue);
+    expect(updateInfo.serverApkDownloadUrl, isNotNull);
   });
 }

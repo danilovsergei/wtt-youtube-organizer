@@ -41,6 +41,28 @@ Assume all project files, dependencies, and development environments reside on t
   3. **Away from Home**: The player MUST invalidate cached stream URLs, force a fresh direct re-extraction with new tokens, and attempt a format/codec fallback (e.g. 720p / H.264).
   4. Never display a premature error screen on the first 403 event without executing this recovery sequence.
 
+### 🚀 Decoupled Two-App Architecture & Play Store Compliance
+- **Zero-yt-dlp Client Policy**: The Android Player Client APK (`io.github.danilovsergei.wtt`) MUST NOT bundle `yt-dlp`, Python, or Chaquopy. This ensures 100% compliance with Google Play Store policies (preventing bans under Device and Network Abuse and Alternative Distribution rules).
+- **RemoteStreamingService Protocol**: The client player delegates stream resolution and byte delivery exclusively to a local or remote WTT Streaming Server using `RemoteStreamingService`. If no server is reachable, the app presents a setup guide linking to the GitHub repository rather than offering direct APK downloads.
+- **Standalone Server Implementations**:
+  1. **Desktop / NAS / PC**: Native AOT-compiled pure Dart daemon (`wtt-streaming-server`, <5MB RAM).
+  2. **Android Phone**: Standalone Server APK (`wtt-server.apk`, `io.github.danilovsergei.wtt.server`) running inside a Foreground Service with `WakeLock` and `WifiLock` for 24/7 background streaming.
+
+### 🛡️ Streaming Server Format Invariants & 403 Self-Healing
+- **Mandatory Blocked Itags (`blockedItags: {'299'}`)**: YouTube format 299 (1080p60 DASH) suffers from aggressive single-IP pinning and cipher throttling that causes immediate `HTTP 403 Forbidden` on mobile/dual-stack connections. The server's `StreamPolicy` MUST permanently block format 299, preferring format 312 (1080p60 HLS) or formats 137/617 (VP9).
+- **HLS Protocol & Codec Priority**: The server prioritizes HLS streams (`312`, `617`, `301`, `300`) over DASH. Codec priority strictly enforces AVC/H.264 > VP9 > AV1 for universal hardware decoder compatibility (`c2.exynos.vp9.decoder`).
+- **Audio Stream Session Pairing**: When video is HLS, the server MUST pair it with HLS audio (format 234/233) sharing the identical `manifest.googlevideo.com` session.
+- **Mandatory Upstream Headers**: In `/stream/`, upstream requests to GoogleVideo MUST include `Referer: https://www.youtube.com/` and a valid desktop `User-Agent`.
+- **Server-Side 403/410 Self-Healing Retry Protocol**: If GoogleVideo returns `HTTP 403 Forbidden` or `HTTP 410 Gone` on a stream chunk request:
+  1. The server MUST automatically evict the stale URL from `_streamCache` and `_manifestCache`.
+  2. Re-extract a fresh manifest via `yt-dlp`.
+  3. Re-issue the upstream range request once.
+  4. Never pass a 403/410 error down to the client player without executing this self-healing retry.
+
+### 🔄 In-App Updates & Two-Track Release Invariant
+- **Configurable Update Source**: The player app provides a configurable update feed URL in Settings (defaulting to GitHub Releases `releases/latest`). Users can change this feed to custom build feeds or GitHub Actions workflow artifact endpoints to test internal builds from every commit.
+- **Regression Guard**: Any update check MUST NOT hardcode external `.apk` downloads into Play Store builds. Downloads must be launched through the system browser via `LaunchMode.externalApplication`.
+
 ### 🔄 Tournament & Match Refresh Invariants
 - **`FilterController.fetchData()` must reload matches**: When `fetchData()` is invoked (via F5, Ctrl+R, or UI Quick Menu), it MUST clear `_loadedTournamentIds` and re-fetch `DatabaseService.instance.fetchTournamentMatches(...)` for the currently selected tournament and previously loaded tournaments.
 - **Never optimize `fetchData()` to only fetch tournaments**: Omitting `fetchTournamentMatches` freezes `_allMatches` and prevents newly ingested matches from appearing on the screen after refresh.
