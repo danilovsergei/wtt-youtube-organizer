@@ -1429,9 +1429,12 @@ class _MainScreenState extends State<MainScreen> {
       context: context,
       builder: (dialogCtx) {
         bool isChecking = false;
-        bool isUpdating = false;
-        double updateProgress = 0.0;
-        String updateStatus = '';
+        bool isUpdatingPlayer = false;
+        double playerUpdateProgress = 0.0;
+        String playerUpdateStatus = '';
+        bool isUpdatingServer = false;
+        double serverUpdateProgress = 0.0;
+        String serverUpdateStatus = '';
         UpdateInfo? updateInfo;
         String? errorMessage;
 
@@ -1559,130 +1562,190 @@ class _MainScreenState extends State<MainScreen> {
                         ),
                       ),
                     ] else if (updateInfo != null) ...[
+                      // CARD 1: 📱 WTT Player App
                       Container(
-                        padding: const EdgeInsets.all(14),
+                        margin: const EdgeInsets.only(bottom: 16),
+                        padding: const EdgeInsets.all(16),
                         decoration: BoxDecoration(
-                          color: updateInfo!.hasUpdate
-                              ? const Color(0xFF0D7FF2).withValues(alpha: 0.15)
-                              : Colors.green.withValues(alpha: 0.15),
-                          borderRadius: BorderRadius.circular(10),
+                          color: const Color(0xFF0F172A),
+                          borderRadius: BorderRadius.circular(12),
                           border: Border.all(
-                            color: updateInfo!.hasUpdate ? const Color(0xFF0D7FF2) : Colors.green[400]!,
+                            color: updateInfo!.hasUpdate
+                                ? const Color(0xFF0D7FF2)
+                                : const Color(0xFF22C55E).withValues(alpha: 0.4),
+                            width: 1.5,
                           ),
                         ),
                         child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
                             Row(
-                              crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Icon(
                                   updateInfo!.hasUpdate ? Icons.new_releases_rounded : Icons.check_circle_rounded,
-                                  color: updateInfo!.hasUpdate ? const Color(0xFF4FC3F7) : Colors.green[400],
+                                  color: updateInfo!.hasUpdate ? const Color(0xFF38BDF8) : const Color(0xFF4ADE80),
                                   size: 20,
                                 ),
                                 const SizedBox(width: 8),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        updateInfo!.hasUpdate
-                                            ? 'New Version Available: v${updateInfo!.latestVersion}'
-                                            : 'You are up to date!',
-                                        style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white, fontSize: 14),
-                                      ),
-                                      const SizedBox(height: 4),
-                                      Text(
-                                        updateInfo!.hasUpdate
-                                            ? 'Installed: ${updateInfo!.currentVersionDetails.displayString}'
-                                            : updateInfo!.currentVersionDetails.displayString,
-                                        style: TextStyle(
-                                          color: updateInfo!.hasUpdate ? Colors.grey[400] : const Color(0xFF86EFAC),
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.w500,
-                                        ),
-                                      ),
-                                    ],
+                                const Expanded(
+                                  child: Text(
+                                    'WTT Player App',
+                                    style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white, fontSize: 15),
+                                  ),
+                                ),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                  decoration: BoxDecoration(
+                                    color: (updateInfo!.hasUpdate ? const Color(0xFF0284C7) : const Color(0xFF16A34A)).withValues(alpha: 0.2),
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  child: Text(
+                                    updateInfo!.hasUpdate ? 'Update Available' : 'Up to date',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.bold,
+                                      color: updateInfo!.hasUpdate ? const Color(0xFF38BDF8) : const Color(0xFF4ADE80),
+                                    ),
                                   ),
                                 ),
                               ],
                             ),
+                            const SizedBox(height: 10),
+                            Text(
+                              'Installed: ${updateInfo!.currentVersionDetails.displayString}',
+                              style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 11, fontFamily: 'monospace'),
+                            ),
                             if (updateInfo!.hasUpdate) ...[
+                              const SizedBox(height: 4),
+                              Text(
+                                'Latest: v${updateInfo!.latestVersion}',
+                                style: const TextStyle(color: Color(0xFF38BDF8), fontSize: 12, fontWeight: FontWeight.w600),
+                              ),
                               const SizedBox(height: 12),
-                              if (updateInfo!.downloadUrl != null) ...[
-                                if (isUpdating) ...[
-                                  Container(
-                                    padding: const EdgeInsets.all(12),
-                                    decoration: BoxDecoration(
-                                      color: const Color(0xFF0F172A),
-                                      borderRadius: BorderRadius.circular(8),
-                                      border: Border.all(color: const Color(0xFF0D7FF2)),
-                                    ),
-                                    child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                                      children: [
-                                        LinearProgressIndicator(
-                                          value: updateProgress > 0 ? updateProgress : null,
-                                          backgroundColor: const Color(0xFF1E293B),
-                                          valueColor: const AlwaysStoppedAnimation<Color>(Color(0xFF0D7FF2)),
-                                        ),
-                                        const SizedBox(height: 8),
-                                        Text(
-                                          updateStatus.isNotEmpty ? updateStatus : 'Updating Player...',
-                                          textAlign: TextAlign.center,
-                                          style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold),
-                                        ),
-                                      ],
-                                    ),
+                              if (isUpdatingPlayer) ...[
+                                Container(
+                                  padding: const EdgeInsets.all(10),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFF020617),
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(color: const Color(0xFF0D7FF2)),
                                   ),
-                                ] else ...[
-                                  SizedBox(
-                                    width: double.infinity,
-                                    child: ElevatedButton.icon(
-                                      icon: const Icon(Icons.system_update_rounded, size: 20),
-                                      label: const Text('Update Player'),
-                                      style: ElevatedButton.styleFrom(
-                                        backgroundColor: const Color(0xFF0D7FF2),
-                                        foregroundColor: Colors.white,
-                                        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-                                        shape: RoundedRectangleBorder(
-                                          borderRadius: BorderRadius.circular(8),
-                                        ),
-                                        textStyle: const TextStyle(
-                                          fontSize: 14,
-                                          fontWeight: FontWeight.bold,
-                                          letterSpacing: 0.5,
-                                        ),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                                    children: [
+                                      LinearProgressIndicator(
+                                        value: playerUpdateProgress > 0 ? playerUpdateProgress : null,
+                                        backgroundColor: const Color(0xFF1E293B),
+                                        valueColor: const AlwaysStoppedAnimation<Color>(Color(0xFF0D7FF2)),
                                       ),
-                                      onPressed: () async {
-                                        setDialogState(() {
-                                          isUpdating = true;
-                                          updateProgress = 0.0;
-                                          updateStatus = 'Starting update...';
-                                        });
-                                        try {
-                                          await AppUpdateService.instance.downloadAndInstallUpdate(
-                                            updateInfo!.downloadUrl!,
-                                            onProgress: (p, s) {
-                                              setDialogState(() {
-                                                updateProgress = p;
-                                                updateStatus = s;
-                                              });
-                                            },
-                                          );
-                                        } catch (e) {
-                                          setDialogState(() {
-                                            isUpdating = false;
-                                            errorMessage = 'Update error: $e';
-                                          });
-                                        }
-                                      },
-                                    ),
+                                      const SizedBox(height: 6),
+                                      Text(
+                                        playerUpdateStatus.isNotEmpty ? playerUpdateStatus : 'Updating Player App...',
+                                        textAlign: TextAlign.center,
+                                        style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
+                                      ),
+                                    ],
                                   ),
-                                ],
+                                ),
+                              ] else ...[
+                                SizedBox(
+                                  width: double.infinity,
+                                  child: ElevatedButton.icon(
+                                    icon: const Icon(Icons.system_update_rounded, size: 18),
+                                    label: const Text('Update Player App'),
+                                    style: ElevatedButton.styleFrom(
+                                      backgroundColor: const Color(0xFF0D7FF2),
+                                      foregroundColor: Colors.white,
+                                      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                                    ),
+                                    onPressed: () async {
+                                      setDialogState(() {
+                                        isUpdatingPlayer = true;
+                                        playerUpdateProgress = 0.0;
+                                        playerUpdateStatus = 'Starting player update...';
+                                      });
+                                      try {
+                                        await AppUpdateService.instance.downloadAndInstallUpdate(
+                                          updateInfo!.downloadUrl!,
+                                          onProgress: (p, s) {
+                                            setDialogState(() {
+                                              playerUpdateProgress = p;
+                                              playerUpdateStatus = s;
+                                            });
+                                          },
+                                        );
+                                      } catch (e) {
+                                        setDialogState(() {
+                                          isUpdatingPlayer = false;
+                                          errorMessage = 'Player update error: $e';
+                                        });
+                                      }
+                                    },
+                                  ),
+                                ),
                               ],
                             ],
+                          ],
+                        ),
+                      ),
+
+                      // CARD 2: 📡 WTT Streaming Server Companion
+                      Container(
+                        padding: const EdgeInsets.all(16),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF0F172A),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: const Color(0xFF334155), width: 1.5),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Row(
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.all(6),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFF0284C7).withValues(alpha: 0.15),
+                                    shape: BoxShape.circle,
+                                  ),
+                                  child: const Icon(Icons.dns_rounded, size: 18, color: Color(0xFF38BDF8)),
+                                ),
+                                const SizedBox(width: 8),
+                                const Expanded(
+                                  child: Text(
+                                    'WTT Server Companion',
+                                    style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white, fontSize: 15),
+                                  ),
+                                ),
+                                FutureBuilder<bool>(
+                                  future: ProxyDiscoveryService.instance.isServerCompanionAppInstalled(),
+                                  builder: (context, snapshot) {
+                                    final isInstalled = snapshot.data ?? false;
+                                    return Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                      decoration: BoxDecoration(
+                                        color: (isInstalled ? const Color(0xFF16A34A) : const Color(0xFFF59E0B)).withValues(alpha: 0.2),
+                                        borderRadius: BorderRadius.circular(12),
+                                      ),
+                                      child: Text(
+                                        isInstalled ? 'Installed' : 'Not Installed',
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.bold,
+                                          color: isInstalled ? const Color(0xFF4ADE80) : const Color(0xFFFBBF24),
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                            const Text(
+                              'Required for standalone stream extraction on phone when away from Home PC.',
+                              style: TextStyle(color: Color(0xFF94A3B8), fontSize: 11, height: 1.3),
+                            ),
                             if (updateInfo!.serverApkDownloadUrl != null) ...[
                               const SizedBox(height: 12),
                               FutureBuilder<bool>(
@@ -1701,9 +1764,7 @@ class _MainScreenState extends State<MainScreen> {
                                           foregroundColor: const Color(0xFF4FC3F7),
                                           side: const BorderSide(color: Color(0xFF38BDF8)),
                                           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                                          shape: RoundedRectangleBorder(
-                                            borderRadius: BorderRadius.circular(8),
-                                          ),
+                                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                                         ),
                                         onPressed: () {
                                           AppUpdateService.instance.launchDownload(
@@ -1714,39 +1775,64 @@ class _MainScreenState extends State<MainScreen> {
                                     );
                                   }
 
+                                  if (isUpdatingServer) {
+                                    return Container(
+                                      padding: const EdgeInsets.all(10),
+                                      decoration: BoxDecoration(
+                                        color: const Color(0xFF020617),
+                                        borderRadius: BorderRadius.circular(8),
+                                        border: Border.all(color: const Color(0xFF38BDF8)),
+                                      ),
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                                        children: [
+                                          LinearProgressIndicator(
+                                            value: serverUpdateProgress > 0 ? serverUpdateProgress : null,
+                                            backgroundColor: const Color(0xFF1E293B),
+                                            valueColor: const AlwaysStoppedAnimation<Color>(Color(0xFF38BDF8)),
+                                          ),
+                                          const SizedBox(height: 6),
+                                          Text(
+                                            serverUpdateStatus.isNotEmpty ? serverUpdateStatus : 'Updating WTT Server...',
+                                            textAlign: TextAlign.center,
+                                            style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
+                                          ),
+                                        ],
+                                      ),
+                                    );
+                                  }
+
                                   return SizedBox(
                                     width: double.infinity,
                                     child: OutlinedButton.icon(
-                                      icon: const Icon(Icons.dns_rounded, size: 18),
+                                      icon: Icon(isInstalled ? Icons.system_update_rounded : Icons.download_rounded, size: 18),
                                       label: Text(serverLabel),
                                       style: OutlinedButton.styleFrom(
                                         foregroundColor: const Color(0xFF4FC3F7),
                                         side: const BorderSide(color: Color(0xFF38BDF8)),
                                         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                                        shape: RoundedRectangleBorder(
-                                          borderRadius: BorderRadius.circular(8),
-                                        ),
+                                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                                       ),
-                                      onPressed: isUpdating ? null : () async {
+                                      onPressed: () async {
                                         setDialogState(() {
-                                          isUpdating = true;
-                                          updateProgress = 0.0;
-                                          updateStatus = 'Downloading $serverLabel APK...';
+                                          isUpdatingServer = true;
+                                          serverUpdateProgress = 0.0;
+                                          serverUpdateStatus = 'Downloading $serverLabel APK...';
                                         });
                                         try {
                                           await AppUpdateService.instance.downloadAndInstallUpdate(
                                             updateInfo!.serverApkDownloadUrl!,
-                                            targetApkName: 'wtt-server-update.apk',
+                                            targetApkName: 'wtt-server.apk',
                                             onProgress: (p, s) {
                                               setDialogState(() {
-                                                updateProgress = p;
-                                                updateStatus = s;
+                                                serverUpdateProgress = p;
+                                                serverUpdateStatus = s;
                                               });
                                             },
                                           );
                                         } catch (e) {
                                           setDialogState(() {
-                                            isUpdating = false;
+                                            isUpdatingServer = false;
                                             errorMessage = 'Server install error: $e';
                                           });
                                         }
