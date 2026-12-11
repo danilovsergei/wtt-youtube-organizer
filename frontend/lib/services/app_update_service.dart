@@ -284,8 +284,12 @@ class AppUpdateService {
 
       if (Platform.isAndroid) {
         const channel = MethodChannel('wtt/settings');
-        await channel.invokeMethod('installApk', {'filePath': targetFile.path});
-        onProgress(1.0, 'Opening Android installer prompt...');
+        final res = await channel.invokeMethod<String>('installApk', {'filePath': targetFile.path});
+        if (res == 'NEEDS_PERMISSION') {
+          onProgress(1.0, 'Please enable "Allow from this source" in Settings, then return and tap Update Player');
+        } else {
+          onProgress(1.0, 'Opening Android update prompt...');
+        }
       } else {
         onProgress(1.0, 'Downloaded update to ${targetFile.path}');
       }

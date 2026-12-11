@@ -1,9 +1,12 @@
 package com.example.flutter_app
 
 import io.flutter.embedding.android.FlutterActivityLaunchConfigs
+import android.os.Build
 import android.os.Bundle
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.provider.Settings
 import android.util.Log
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
@@ -80,19 +83,48 @@ class MainActivity : FlutterActivity() {
                         result.error("FILE_NOT_FOUND", "File does not exist: $filePath", null)
                         return@setMethodCallHandler
                     }
+
+                    // Check if permission to install unknown apps is granted
+                    val canInstall = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        packageManager.canRequestPackageInstalls()
+                    } else {
+                        true
+                    }
+
+                    if (!canInstall) {
+                        Log.i("MainActivity", "Install permission not yet granted, opening Settings")
+                        val settingsIntent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
+                            data = Uri.parse("package:${applicationContext.packageName}")
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(settingsIntent)
+                        result.success("NEEDS_PERMISSION")
+                        return@setMethodCallHandler
+                    }
+
                     try {
                         val contentUri = FileProvider.getUriForFile(
                             this,
                             "${applicationContext.packageName}.fileprovider",
                             file
                         )
+
                         val intent = Intent(Intent.ACTION_VIEW).apply {
                             setDataAndType(contentUri, "application/vnd.android.package-archive")
                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
                         }
+
+                        // Explicitly grant read URI permission to all activities that can handle the intent
+                        val resolvedActivities = packageManager.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
+                        for (resolveInfo in resolvedActivities) {
+                            val targetPackage = resolveInfo.activityInfo.packageName
+                            grantUriPermission(targetPackage, contentUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+
                         startActivity(intent)
-                        result.success(true)
+                        result.success("INSTALLING")
                     } catch (e: Exception) {
                         Log.e("MainActivity", "Failed to launch package installer: ${e.message}", e)
                         result.error("INSTALL_FAILED", e.message, null)
