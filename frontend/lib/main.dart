@@ -1374,51 +1374,70 @@ class _MainScreenState extends State<MainScreen> {
                                     ),
                                   ),
                                 ] else ...[
-                                  ElevatedButton.icon(
-                                    icon: const Icon(Icons.system_update_rounded, size: 18),
-                                    label: const Text('Update Player'),
-                                    style: ElevatedButton.styleFrom(
-                                      backgroundColor: const Color(0xFF0D7FF2),
-                                      foregroundColor: Colors.white,
-                                      padding: const EdgeInsets.symmetric(vertical: 12),
-                                    ),
-                                    onPressed: () async {
-                                      setDialogState(() {
-                                        isUpdating = true;
-                                        updateProgress = 0.0;
-                                        updateStatus = 'Starting update...';
-                                      });
-                                      try {
-                                        await AppUpdateService.instance.downloadAndInstallUpdate(
-                                          updateInfo!.downloadUrl!,
-                                          onProgress: (p, s) {
-                                            setDialogState(() {
-                                              updateProgress = p;
-                                              updateStatus = s;
-                                            });
-                                          },
-                                        );
-                                      } catch (e) {
+                                  SizedBox(
+                                    width: double.infinity,
+                                    child: ElevatedButton.icon(
+                                      icon: const Icon(Icons.system_update_rounded, size: 20),
+                                      label: const Text('Update Player'),
+                                      style: ElevatedButton.styleFrom(
+                                        backgroundColor: const Color(0xFF0D7FF2),
+                                        foregroundColor: Colors.white,
+                                        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+                                        shape: RoundedRectangleBorder(
+                                          borderRadius: BorderRadius.circular(8),
+                                        ),
+                                        textStyle: const TextStyle(
+                                          fontSize: 14,
+                                          fontWeight: FontWeight.bold,
+                                          letterSpacing: 0.5,
+                                        ),
+                                      ),
+                                      onPressed: () async {
                                         setDialogState(() {
-                                          isUpdating = false;
-                                          errorMessage = 'Update error: $e';
+                                          isUpdating = true;
+                                          updateProgress = 0.0;
+                                          updateStatus = 'Starting update...';
                                         });
-                                      }
-                                    },
+                                        try {
+                                          await AppUpdateService.instance.downloadAndInstallUpdate(
+                                            updateInfo!.downloadUrl!,
+                                            onProgress: (p, s) {
+                                              setDialogState(() {
+                                                updateProgress = p;
+                                                updateStatus = s;
+                                              });
+                                            },
+                                          );
+                                        } catch (e) {
+                                          setDialogState(() {
+                                            isUpdating = false;
+                                            errorMessage = 'Update error: $e';
+                                          });
+                                        }
+                                      },
+                                    ),
                                   ),
                                 ],
                               ],
                               if (updateInfo!.serverApkDownloadUrl != null) ...[
-                                const SizedBox(height: 8),
-                                OutlinedButton.icon(
-                                  icon: const Icon(Icons.dns_rounded, size: 18),
-                                  label: const Text('Download WTT Server APK'),
-                                  style: OutlinedButton.styleFrom(
-                                    foregroundColor: const Color(0xFF4FC3F7),
+                                const SizedBox(height: 10),
+                                SizedBox(
+                                  width: double.infinity,
+                                  child: OutlinedButton.icon(
+                                    icon: const Icon(Icons.dns_rounded, size: 18),
+                                    label: const Text('Download WTT Server APK'),
+                                    style: OutlinedButton.styleFrom(
+                                      foregroundColor: const Color(0xFF4FC3F7),
+                                      side: const BorderSide(color: Color(0xFF38BDF8)),
+                                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
+                                    ),
+                                    onPressed: () {
+                                      AppUpdateService.instance.launchDownload(updateInfo!.serverApkDownloadUrl!);
+                                    },
                                   ),
-                                  onPressed: () {
-                                    AppUpdateService.instance.launchDownload(updateInfo!.serverApkDownloadUrl!);
-                                  },
                                 ),
                               ],
                             ],

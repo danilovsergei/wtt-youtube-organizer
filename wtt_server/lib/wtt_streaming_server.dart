@@ -589,14 +589,30 @@ class WttStreamingServer {
         ? (tvApk ?? pixel9Apk ?? universalApk)
         : (pixel9Apk ?? tvApk ?? universalApk);
 
-    final buildTimestamp = (latestModified.millisecondsSinceEpoch / 1000).round();
+    int? stampedBuildNum;
+    String? stampedCommit;
+    for (final dir in binDirs) {
+      final stampFile = File('$dir/.build_version.json');
+      if (stampFile.existsSync()) {
+        try {
+          final stamp = jsonDecode(stampFile.readAsStringSync()) as Map<String, dynamic>;
+          stampedBuildNum = int.tryParse(stamp['build_number']?.toString() ?? '');
+          stampedCommit = stamp['git_commit']?.toString();
+          if (stampedBuildNum != null) break;
+        } catch (_) {}
+      }
+    }
+
+    final buildTimestamp = stampedBuildNum ?? (latestModified.millisecondsSinceEpoch / 1000).round();
+    final commitStr = (stampedCommit != null && stampedCommit.isNotEmpty) ? ' • #$stampedCommit' : '';
     final payload = {
       'version': '1.0.0+$buildTimestamp',
       'version_name': '1.0.0',
       'build_number': '$buildTimestamp',
+      'git_commit': stampedCommit ?? '',
       'download_url': playerApk ?? '$baseUrl/download/wtt-organizer-pixel9.apk',
       'server_download_url': serverApk ?? '$baseUrl/download/wtt-server.apk',
-      'notes': 'Workstation dev build (${latestModified.toIso8601String()})',
+      'notes': 'Workstation dev build (Dec 10 • $buildTimestamp$commitStr)',
       'created_at': latestModified.toIso8601String(),
     };
 
