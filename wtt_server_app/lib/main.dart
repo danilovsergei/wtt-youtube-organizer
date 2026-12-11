@@ -98,6 +98,15 @@ class _ServerControlScreenState extends State<ServerControlScreen> {
       await _server!.start();
       await WakelockPlus.enable();
 
+      if (Platform.isAndroid) {
+        try {
+          const channel = MethodChannel('wtt/server');
+          await channel.invokeMethod('startForegroundService');
+        } catch (e) {
+          _addLog('⚠️ Foreground service start error: $e');
+        }
+      }
+
       setState(() {
         _isRunning = true;
       });
@@ -117,6 +126,13 @@ class _ServerControlScreenState extends State<ServerControlScreen> {
       await _server?.stop();
       _server = null;
       await WakelockPlus.disable();
+
+      if (Platform.isAndroid) {
+        try {
+          const channel = MethodChannel('wtt/server');
+          await channel.invokeMethod('stopForegroundService');
+        } catch (_) {}
+      }
 
       setState(() {
         _isRunning = false;
