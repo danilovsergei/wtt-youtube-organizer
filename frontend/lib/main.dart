@@ -1069,23 +1069,93 @@ class _MainScreenState extends State<MainScreen> {
     bool isTesting = false;
     String? testResult;
 
-    print("DEBUG: showDialog about to run"); showDialog(
+    showDialog(
       context: context,
       builder: (dialogCtx) => StatefulBuilder(
         builder: (context, setState) {
+          Future<void> probeServer(String host, int port) async {
+            setState(() {
+              isTesting = true;
+              testResult = 'Probing $host:$port...';
+            });
+            final success = await proxy.setCustomServer(host, port);
+            setState(() {
+              isTesting = false;
+              testResult = success
+                  ? 'Connected successfully to ${proxy.serverHostname ?? host}!'
+                  : 'Connection failed to $host:$port. Verify server is running.';
+            });
+            if (success) {
+              Future.delayed(const Duration(milliseconds: 600), () {
+                if (dialogCtx.mounted) Navigator.of(dialogCtx).pop();
+              });
+            }
+          }
+
           return AlertDialog(
             backgroundColor: const Color(0xFF1E293B),
-            title: const Text('Home Streaming Proxy', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Stream videos via your local server to bypass YouTube bot challenges at home.',
-                  style: TextStyle(color: Color(0xFF94A3B8), fontSize: 13),
-                ),
-                const SizedBox(height: 16),
-                TextField(
+            title: const Text('Streaming Server Connection', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Select where your WTT Streaming Server is running:',
+                    style: TextStyle(color: Color(0xFF94A3B8), fontSize: 13),
+                  ),
+                  const SizedBox(height: 12),
+                  const Text(
+                    'Quick Switch Presets:',
+                    style: TextStyle(color: Color(0xFF38BDF8), fontSize: 12, fontWeight: FontWeight.bold),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          icon: const Icon(Icons.phone_android_rounded, size: 16),
+                          label: const Text('Phone (Local)'),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: const Color(0xFF38BDF8),
+                            side: const BorderSide(color: Color(0xFF0284C7)),
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                          ),
+                          onPressed: isTesting ? null : () {
+                            hostController.text = '127.0.0.1';
+                            portController.text = '8080';
+                            probeServer('127.0.0.1', 8080);
+                          },
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          icon: const Icon(Icons.desktop_windows_rounded, size: 16),
+                          label: const Text('Home PC'),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: const Color(0xFF38BDF8),
+                            side: const BorderSide(color: Color(0xFF0284C7)),
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                          ),
+                          onPressed: isTesting ? null : () {
+                            hostController.text = '192.168.31.49';
+                            portController.text = '8080';
+                            probeServer('192.168.31.49', 8080);
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  const Text(
+                    'Manual IP / Custom Port:',
+                    style: TextStyle(color: Color(0xFF94A3B8), fontSize: 12, fontWeight: FontWeight.w500),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
                   controller: hostController,
                   style: const TextStyle(color: Colors.white),
                   decoration: const InputDecoration(
@@ -1122,6 +1192,7 @@ class _MainScreenState extends State<MainScreen> {
                   ),
                 ],
               ],
+            ),
             ),
             actions: [
               TextButton(
