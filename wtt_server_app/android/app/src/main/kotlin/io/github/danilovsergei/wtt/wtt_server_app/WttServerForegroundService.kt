@@ -10,12 +10,14 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
 import androidx.core.app.NotificationCompat
 
 class WttServerForegroundService : Service() {
     companion object {
         const val CHANNEL_ID = "wtt_server_channel"
         const val NOTIFICATION_ID = 2001
+        private const val TAG = "WttServerFGS"
     }
 
     override fun onCreate() {
@@ -43,21 +45,35 @@ class WttServerForegroundService : Service() {
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .build()
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            Log.i(TAG, "Foreground service started successfully with type DATA_SYNC")
+        } catch (e: Throwable) {
+            Log.e(TAG, "Failed to startForeground with type: ${e.message}, retrying standard", e)
+            try {
+                startForeground(NOTIFICATION_ID, notification)
+            } catch (t: Throwable) {
+                Log.e(TAG, "Fallback startForeground also failed: ${t.message}", t)
+            }
         }
 
         return START_STICKY
     }
 
     override fun onDestroy() {
-        stopForeground(true)
+        try {
+            stopForeground(true)
+        } catch (e: Throwable) {
+            Log.w(TAG, "stopForeground error: ${e.message}")
+        }
         super.onDestroy()
     }
 
