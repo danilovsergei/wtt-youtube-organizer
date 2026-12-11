@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'services/settings_service.dart';
+import 'services/app_update_service.dart';
 import 'services/playback_progress_service.dart';
 import 'services/user_database_sync_service.dart';
 import 'services/proxy_discovery_service.dart';
@@ -1068,7 +1069,7 @@ class _MainScreenState extends State<MainScreen> {
     bool isTesting = false;
     String? testResult;
 
-    showDialog(
+    print("DEBUG: showDialog about to run"); showDialog(
       context: context,
       builder: (dialogCtx) => StatefulBuilder(
         builder: (context, setState) {
@@ -1157,6 +1158,208 @@ class _MainScreenState extends State<MainScreen> {
     );
   }
 
+  static void _showAppUpdatesDialog(BuildContext context) {
+    final urlController = TextEditingController(text: AppUpdateService.defaultReleaseUrl);
+    SettingsService.instance.loadUpdateTrackUrl().then((saved) {
+      if (saved.isNotEmpty) {
+        urlController.text = saved;
+      }
+    });
+
+    showDialog(
+      context: context,
+      builder: (dialogCtx) {
+        bool isChecking = false;
+        UpdateInfo? updateInfo;
+        String? errorMessage;
+
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            void performCheck() async {
+              setDialogState(() {
+                isChecking = true;
+                errorMessage = null;
+                updateInfo = null;
+              });
+
+              final enteredUrl = urlController.text.trim();
+              if (enteredUrl.isNotEmpty) {
+                await SettingsService.instance.saveUpdateTrackUrl(enteredUrl);
+              }
+
+              try {
+                final info = await AppUpdateService.instance.checkForUpdates(
+                  customUrl: enteredUrl.isNotEmpty ? enteredUrl : null,
+                );
+                setDialogState(() {
+                  isChecking = false;
+                  updateInfo = info;
+                });
+              } catch (e) {
+                setDialogState(() {
+                  isChecking = false;
+                  errorMessage = e.toString();
+                });
+              }
+            }
+
+            return AlertDialog(
+              backgroundColor: const Color(0xFF1E293B),
+              title: const Row(
+                children: [
+                  Icon(Icons.system_update_rounded, color: Color(0xFF0D7FF2)),
+                  SizedBox(width: 10),
+                  Text('App Updates & Releases', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+                ],
+              ),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const Text(
+                      'Update Source Feed:',
+                      style: TextStyle(color: Colors.grey, fontSize: 13, fontWeight: FontWeight.bold),
+                    ),
+                    const SizedBox(height: 6),
+                    TextField(
+                      controller: urlController,
+                      style: const TextStyle(color: Colors.white, fontSize: 13),
+                      decoration: InputDecoration(
+                        filled: true,
+                        fillColor: const Color(0xFF0F172A),
+                        hintText: AppUpdateService.defaultReleaseUrl,
+                        hintStyle: TextStyle(color: Colors.grey[600], fontSize: 12),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                        suffixIcon: IconButton(
+                          icon: const Icon(Icons.restore_rounded, size: 18, color: Colors.grey),
+                          tooltip: 'Reset to GitHub Stable Releases',
+                          onPressed: () {
+                            urlController.text = AppUpdateService.defaultReleaseUrl;
+                          },
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'Default checks official GitHub Releases. To update from every build, enter a workflow artifacts feed URL.',
+                      style: TextStyle(color: Colors.grey[500], fontSize: 11),
+                    ),
+                    const SizedBox(height: 16),
+
+                    if (isChecking) ...[
+                      const Center(
+                        child: Padding(
+                          padding: EdgeInsets.all(16.0),
+                          child: CircularProgressIndicator(),
+                        ),
+                      ),
+                    ] else if (errorMessage != null) ...[
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: Colors.red.withValues(alpha: 0.15),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: Colors.red[400]!),
+                        ),
+                        child: Text(
+                          'Error checking updates:\n$errorMessage',
+                          style: TextStyle(color: Colors.red[300], fontSize: 12),
+                        ),
+                      ),
+                    ] else if (updateInfo != null) ...[
+                      Container(
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: updateInfo!.hasUpdate
+                              ? const Color(0xFF0D7FF2).withValues(alpha: 0.15)
+                              : Colors.green.withValues(alpha: 0.15),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: updateInfo!.hasUpdate ? const Color(0xFF0D7FF2) : Colors.green[400]!,
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Icon(
+                                  updateInfo!.hasUpdate ? Icons.new_releases_rounded : Icons.check_circle_rounded,
+                                  color: updateInfo!.hasUpdate ? const Color(0xFF4FC3F7) : Colors.green[400],
+                                  size: 20,
+                                ),
+                                const SizedBox(width: 8),
+                                Text(
+                                  updateInfo!.hasUpdate
+                                      ? 'New Version: v${updateInfo!.latestVersion}'
+                                      : 'You are up to date! (v${updateInfo!.currentVersion})',
+                                  style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white),
+                                ),
+                              ],
+                            ),
+                            if (updateInfo!.hasUpdate) ...[
+                              const SizedBox(height: 6),
+                              Text(
+                                'Current version: v${updateInfo!.currentVersion}',
+                                style: TextStyle(color: Colors.grey[400], fontSize: 12),
+                              ),
+                              const SizedBox(height: 12),
+                              if (updateInfo!.downloadUrl != null)
+                                ElevatedButton.icon(
+                                  icon: const Icon(Icons.download_rounded, size: 18),
+                                  label: const Text('Download Player Update (APK)'),
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: const Color(0xFF0D7FF2),
+                                    foregroundColor: Colors.white,
+                                  ),
+                                  onPressed: () {
+                                    AppUpdateService.instance.launchDownload(updateInfo!.downloadUrl!);
+                                  },
+                                ),
+                              if (updateInfo!.serverApkDownloadUrl != null) ...[
+                                const SizedBox(height: 8),
+                                OutlinedButton.icon(
+                                  icon: const Icon(Icons.dns_rounded, size: 18),
+                                  label: const Text('Download WTT Server APK'),
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: const Color(0xFF4FC3F7),
+                                  ),
+                                  onPressed: () {
+                                    AppUpdateService.instance.launchDownload(updateInfo!.serverApkDownloadUrl!);
+                                  },
+                                ),
+                              ],
+                            ],
+                          ],
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(dialogCtx).pop(),
+                  child: const Text('Close', style: TextStyle(color: Colors.grey)),
+                ),
+                ElevatedButton.icon(
+                  icon: const Icon(Icons.refresh_rounded, size: 18),
+                  label: const Text('Check for Updates'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF0D7FF2),
+                    foregroundColor: Colors.white,
+                  ),
+                  onPressed: isChecking ? null : performCheck,
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
   static void openTvQuickMenu(BuildContext context) {
     unawaited(ProxyDiscoveryService.instance.verifyOnHomeNetwork());
     showModalBottomSheet(
@@ -1167,9 +1370,10 @@ class _MainScreenState extends State<MainScreen> {
       ),
       builder: (sheetContext) {
         return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-            child: Column(
+          child: SingleChildScrollView(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+              child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -1517,6 +1721,45 @@ class _MainScreenState extends State<MainScreen> {
                 ),
                 const SizedBox(height: 8),
 
+                // App Updates & Releases
+                TvFocusable(
+                  key: const Key('quick_menu_updates_button'),
+                  onTap: () {
+                    Navigator.of(sheetContext).pop();
+                    _showAppUpdatesDialog(context);
+                  },
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  borderRadius: BorderRadius.circular(8),
+                  child: const Row(
+                    children: [
+                      Icon(Icons.system_update_rounded, color: Color(0xFF38BDF8), size: 20),
+                      SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'App Updates & Releases',
+                              style: TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.bold,
+                                color: Colors.white,
+                              ),
+                            ),
+                            SizedBox(height: 2),
+                            Text(
+                              'Check for new releases or custom build feeds',
+                              style: TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Icon(Icons.arrow_forward_ios, size: 14, color: Colors.grey),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 8),
+
                 // 4. Refresh Data
                 TvFocusable(
                   key: const Key('quick_menu_refresh_button'),
@@ -1559,6 +1802,7 @@ class _MainScreenState extends State<MainScreen> {
               ],
             ),
           ),
+        ),
         );
       },
     );
@@ -1576,7 +1820,7 @@ class _MainScreenState extends State<MainScreen> {
       (45, '45 seconds (Maximum patience)'),
     ];
 
-    showDialog(
+    print("DEBUG: showDialog about to run"); showDialog(
       context: context,
       builder: (dialogCtx) => StatefulBuilder(
         builder: (context, setDialogState) {
@@ -1686,7 +1930,7 @@ class _MainScreenState extends State<MainScreen> {
     _isRefreshing = true;
 
     bool dialogOpen = true;
-    showDialog(
+    print("DEBUG: showDialog about to run"); showDialog(
       context: context,
       barrierDismissible: false,
       builder: (BuildContext dialogContext) {

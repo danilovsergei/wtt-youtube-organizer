@@ -52,6 +52,7 @@ dependencies:
   url_launcher: ^6.3.3
   multicast_dns: ^0.3.3+1
   webview_flutter: ^4.14.1
+  package_info_plus: ^10.2.2
 
 dev_dependencies:
   flutter_test:
@@ -65,13 +66,6 @@ dev_dependencies:
   # package. See that file for information about deactivating specific lint
   # rules and activating additional ones.
   flutter_lints: ^6.0.0
-  wtt_server:
-    path: ../wtt_server
-
-# For information on the generic Dart part of this file, see the
-# following page: https://dart.dev/tools/pub/pubspec
-
-# The following section is specific to Flutter packages.
 flutter:
 
   # The following line ensures that the Material Icons font is

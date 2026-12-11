@@ -12,7 +12,6 @@ import 'package:flutter_app/services/proxy_discovery_service.dart';
 import 'package:flutter_app/services/settings_service.dart';
 import 'package:flutter_app/video/ytdlp/ytdlp_service.dart';
 import 'package:flutter_app/video/ytdlp/remote_streaming_service.dart';
-import 'package:wtt_server/wtt_streaming_server.dart';
 import 'package:flutter_app/data/database_service.dart';
 import 'package:flutter_app/data/local_database.dart';
 import 'package:flutter_app/widgets/tv_focusable.dart';
@@ -146,7 +145,7 @@ class _MockHttpClientResponse extends Stream<List<int>> implements HttpClientRes
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
-  late WttStreamingServer streamingServer;
+  late Process serverProcess;
   late HttpServer mockCdn;
   final int testServerPort = 18090;
   final int testUdpPort = 18091;
@@ -187,42 +186,32 @@ void main() {
       req.response.close();
     });
 
-    // 2. Start Dart WttStreamingServer with mock manifest extractor
-    streamingServer = WttStreamingServer(
-      httpPort: testServerPort,
-      udpPort: testUdpPort,
-      instanceId: 'e2e_server_instance',
-      hostname: 'e2e-host',
-      manifestExtractorOverride: (videoId) async {
-        return {
-          'id': videoId,
-          'title': 'E2E Stream Video',
-          'formats': [
-            {
-              'format_id': '234',
-              'url': 'http://${mockCdn.address.address}:${mockCdn.port}/audio_234',
-              'vcodec': 'none',
-              'acodec': 'mp4a.40.2',
-              'abr': 128.0,
-              'protocol': 'm3u8',
-            },
-            {
-              'format_id': '312',
-              'url': 'http://${mockCdn.address.address}:${mockCdn.port}/video_312',
-              'vcodec': 'avc1.64002a',
-              'acodec': 'none',
-              'height': 1080,
-              'protocol': 'https',
-            },
-          ],
-        };
-      },
+    // 2. Launch compiled pure Dart streaming server binary
+    final binary = File('/home/geonix/bin/wtt-streaming-server').existsSync()
+        ? '/home/geonix/bin/wtt-streaming-server'
+        : '../wtt_server/bin/wtt-streaming-server';
+
+    serverProcess = await Process.start(
+      binary,
+      ['--port', '$testServerPort', '--udp-port', '$testUdpPort'],
     );
-    await streamingServer.start();
+
+    // Wait for server /health to become responsive
+    for (int i = 0; i < 30; i++) {
+      try {
+        final client = HttpClient();
+        final r = await client.getUrl(Uri.parse('http://127.0.0.1:$testServerPort/health'));
+        final resp = await r.close();
+        client.close();
+        if (resp.statusCode == 200) break;
+      } catch (_) {
+        await Future.delayed(const Duration(milliseconds: 100));
+      }
+    }
   });
 
   tearDownAll(() async {
-    await streamingServer.stop();
+    serverProcess.kill();
     await mockCdn.close(force: true);
     HttpOverrides.global = null;
   });

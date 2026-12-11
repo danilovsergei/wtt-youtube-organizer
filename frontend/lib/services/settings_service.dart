@@ -323,4 +323,23 @@ class SettingsService {
       await tmpFile.rename(file.path);
     } catch (_) {}
   }
+
+  Future<String> loadUpdateTrackUrl() async {
+    final data = await _readSettingsJson();
+    return (data['update_track_url'] as String?) ??
+        'https://api.github.com/repos/danilovsergei/wtt-youtube-organizer/releases/latest';
+  }
+
+  Future<void> saveUpdateTrackUrl(String url) async {
+    if (kIsWeb) return;
+    try {
+      final file = await _getSettingsFile();
+      if (file == null) return;
+      final data = await _readSettingsJson();
+      data['update_track_url'] = url;
+      final tmpFile = File('${file.path}.tmp');
+      await tmpFile.writeAsString(jsonEncode(data), flush: true);
+      await tmpFile.rename(file.path);
+    } catch (_) {}
+  }
 }
