@@ -3551,56 +3551,158 @@ class _VideoHeroState extends State<VideoHero> {
       listenable: filterController,
       builder: (context, _) {
         if (!filterController.hasUserSelectedMatch) {
-          return AspectRatio(
-            aspectRatio: 16 / 9,
-            child: Container(
-              key: const Key('cold_start_banner'),
-              decoration: BoxDecoration(
-                color: const Color(0xFF0F172A),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(
-                  color: const Color(0xFF1E293B),
-                  width: 1,
+          return ListenableBuilder(
+            listenable: ProxyDiscoveryService.instance,
+            builder: (context, _) {
+              final proxy = ProxyDiscoveryService.instance;
+              final bool isProxyOff = !proxy.isAutoDiscoveryEnabled;
+              final bool isAndroidWithoutServer = Platform.isAndroid && !proxy.isVerifiedOnLAN;
+
+              if (isProxyOff || isAndroidWithoutServer) {
+                return AspectRatio(
+                  aspectRatio: 16 / 9,
+                  child: Container(
+                    key: const Key('cold_start_banner'),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF0F172A),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: (isProxyOff ? const Color(0xFFF59E0B) : const Color(0xFF0D7FF2)).withValues(alpha: 0.3),
+                        width: 1.5,
+                      ),
+                    ),
+                    padding: const EdgeInsets.all(20),
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 480),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.all(14),
+                              decoration: BoxDecoration(
+                                color: (isProxyOff ? const Color(0xFFF59E0B) : const Color(0xFF0D7FF2)).withValues(alpha: 0.15),
+                                shape: BoxShape.circle,
+                              ),
+                              child: Icon(
+                                isProxyOff ? Icons.wifi_off_rounded : Icons.dns_rounded,
+                                size: 40,
+                                color: isProxyOff ? const Color(0xFFFBBF24) : const Color(0xFF38BDF8),
+                              ),
+                            ),
+                            const SizedBox(height: 14),
+                            Text(
+                              isProxyOff
+                                  ? 'Streaming Proxy Disabled'
+                                  : 'Streaming Server Required',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 17,
+                                fontWeight: FontWeight.bold,
+                                letterSpacing: 0.5,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              isProxyOff
+                                  ? 'Matches cannot play while Home Streaming Proxy is disabled.'
+                                  : 'Connect to your home Wi-Fi with your PC running, or start WTT Server on phone.',
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                color: Color(0xFF94A3B8),
+                                fontSize: 13,
+                              ),
+                            ),
+                            const SizedBox(height: 18),
+                            if (isProxyOff) ...[
+                              ElevatedButton.icon(
+                                icon: const Icon(Icons.power_settings_new_rounded, size: 18),
+                                label: const Text('Enable Home Streaming Proxy'),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: const Color(0xFF0D7FF2),
+                                  foregroundColor: Colors.white,
+                                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                                ),
+                                onPressed: () {
+                                  ProxyDiscoveryService.instance.setAutoDiscoveryEnabled(true);
+                                },
+                              ),
+                            ] else ...[
+                              ElevatedButton.icon(
+                                icon: const Icon(Icons.wifi_find_rounded, size: 18),
+                                label: const Text('Retry Home Wi-Fi Detection'),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: const Color(0xFF0D7FF2),
+                                  foregroundColor: Colors.white,
+                                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                                ),
+                                onPressed: () {
+                                  ProxyDiscoveryService.instance.verifyOnHomeNetwork();
+                                },
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              }
+
+              return AspectRatio(
+                aspectRatio: 16 / 9,
+                child: Container(
+                  key: const Key('cold_start_banner'),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF0F172A),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: const Color(0xFF1E293B),
+                      width: 1,
+                    ),
+                  ),
+                  child: Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(16),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF1E293B).withValues(alpha: 0.6),
+                            shape: BoxShape.circle,
+                          ),
+                          child: const Icon(
+                            Icons.play_circle_outline_rounded,
+                            size: 48,
+                            color: Color(0xFF0D7FF2),
+                          ),
+                        ),
+                        const SizedBox(height: 16),
+                        const Text(
+                          'Select match to start playing',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 18,
+                            fontWeight: FontWeight.w600,
+                            letterSpacing: 0.5,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        const Text(
+                          'Choose a tournament and match from the sidebar',
+                          style: TextStyle(
+                            color: Color(0xFF94A3B8),
+                            fontSize: 13,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
-              ),
-              child: Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(16),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF1E293B).withValues(alpha: 0.6),
-                        shape: BoxShape.circle,
-                      ),
-                      child: const Icon(
-                        Icons.play_circle_outline_rounded,
-                        size: 48,
-                        color: Color(0xFF0D7FF2),
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                    const Text(
-                      'Select match to start playing',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 18,
-                        fontWeight: FontWeight.w600,
-                        letterSpacing: 0.5,
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    const Text(
-                      'Choose a tournament and match from the sidebar',
-                      style: TextStyle(
-                        color: Color(0xFF94A3B8),
-                        fontSize: 13,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
+              );
+            },
           );
         }
 
