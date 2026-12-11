@@ -53,6 +53,7 @@ class UpdateInfo {
 
 class AppUpdateService {
   static final AppUpdateService instance = AppUpdateService._();
+  static const bool isPlayStoreBuild = bool.fromEnvironment('IS_PLAY_STORE', defaultValue: false);
   AppUpdateService._();
 
   static const String defaultReleaseUrl =

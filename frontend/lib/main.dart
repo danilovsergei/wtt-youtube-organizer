@@ -1682,48 +1682,79 @@ class _MainScreenState extends State<MainScreen> {
                                   ),
                                 ],
                               ],
-                              if (updateInfo!.serverApkDownloadUrl != null) ...[
-                                const SizedBox(height: 10),
-                                SizedBox(
-                                  width: double.infinity,
-                                  child: OutlinedButton.icon(
-                                    icon: const Icon(Icons.dns_rounded, size: 18),
-                                    label: const Text('Install WTT Server on Phone'),
-                                    style: OutlinedButton.styleFrom(
-                                      foregroundColor: const Color(0xFF4FC3F7),
-                                      side: const BorderSide(color: Color(0xFF38BDF8)),
-                                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                                      shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(8),
+                            ],
+                            if (updateInfo!.serverApkDownloadUrl != null) ...[
+                              const SizedBox(height: 12),
+                              FutureBuilder<bool>(
+                                future: ProxyDiscoveryService.instance.isServerCompanionAppInstalled(),
+                                builder: (context, snapshot) {
+                                  final isInstalled = snapshot.data ?? false;
+                                  final serverLabel = isInstalled ? 'Update WTT Server' : 'Install WTT Server';
+
+                                  if (AppUpdateService.isPlayStoreBuild) {
+                                    return SizedBox(
+                                      width: double.infinity,
+                                      child: OutlinedButton.icon(
+                                        icon: const Icon(Icons.open_in_browser_rounded, size: 18),
+                                        label: Text('$serverLabel on GitHub'),
+                                        style: OutlinedButton.styleFrom(
+                                          foregroundColor: const Color(0xFF4FC3F7),
+                                          side: const BorderSide(color: Color(0xFF38BDF8)),
+                                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                                          shape: RoundedRectangleBorder(
+                                            borderRadius: BorderRadius.circular(8),
+                                          ),
+                                        ),
+                                        onPressed: () {
+                                          AppUpdateService.instance.launchDownload(
+                                            'https://github.com/danilovsergei/wtt-youtube-organizer/releases/latest',
+                                          );
+                                        },
                                       ),
-                                    ),
-                                    onPressed: () async {
-                                      setDialogState(() {
-                                        isUpdating = true;
-                                        updateProgress = 0.0;
-                                        updateStatus = 'Downloading WTT Server APK...';
-                                      });
-                                      try {
-                                        await AppUpdateService.instance.downloadAndInstallUpdate(
-                                          updateInfo!.serverApkDownloadUrl!,
-                                          targetApkName: 'wtt-server-update.apk',
-                                          onProgress: (p, s) {
-                                            setDialogState(() {
-                                              updateProgress = p;
-                                              updateStatus = s;
-                                            });
-                                          },
-                                        );
-                                      } catch (e) {
+                                    );
+                                  }
+
+                                  return SizedBox(
+                                    width: double.infinity,
+                                    child: OutlinedButton.icon(
+                                      icon: const Icon(Icons.dns_rounded, size: 18),
+                                      label: Text(serverLabel),
+                                      style: OutlinedButton.styleFrom(
+                                        foregroundColor: const Color(0xFF4FC3F7),
+                                        side: const BorderSide(color: Color(0xFF38BDF8)),
+                                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                                        shape: RoundedRectangleBorder(
+                                          borderRadius: BorderRadius.circular(8),
+                                        ),
+                                      ),
+                                      onPressed: isUpdating ? null : () async {
                                         setDialogState(() {
-                                          isUpdating = false;
-                                          errorMessage = 'Server install error: $e';
+                                          isUpdating = true;
+                                          updateProgress = 0.0;
+                                          updateStatus = 'Downloading $serverLabel APK...';
                                         });
-                                      }
-                                    },
-                                  ),
-                                ),
-                              ],
+                                        try {
+                                          await AppUpdateService.instance.downloadAndInstallUpdate(
+                                            updateInfo!.serverApkDownloadUrl!,
+                                            targetApkName: 'wtt-server-update.apk',
+                                            onProgress: (p, s) {
+                                              setDialogState(() {
+                                                updateProgress = p;
+                                                updateStatus = s;
+                                              });
+                                            },
+                                          );
+                                        } catch (e) {
+                                          setDialogState(() {
+                                            isUpdating = false;
+                                            errorMessage = 'Server install error: $e';
+                                          });
+                                        }
+                                      },
+                                    ),
+                                  );
+                                },
+                              ),
                             ],
                           ],
                         ),
