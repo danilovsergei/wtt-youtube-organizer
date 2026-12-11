@@ -1,9 +1,10 @@
-typedef ServerLogCallback = void Function(String message);
 import 'stream_policy.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+
+typedef ServerLogCallback = void Function(String message);
 
 class CachedStream {
   final String directUrl;
