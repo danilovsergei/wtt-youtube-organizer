@@ -1,3 +1,4 @@
+import '../services/app_update_service.dart';
 import 'package:native_surface_view/native_surface_view.dart';
 import '../services/log_service.dart';
 import '../widgets/tv_focusable.dart';
@@ -165,6 +166,8 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
   String? _audioUrl;
   bool _isLoadingVideo = false;
   String? _errorMessage;
+  bool _isServerUnavailable = false;
+  StreamingServerAvailability? _serverAvailability;
   bool _hasStarted = false;
   bool _showTvControls = false;
   Timer? _tvControlsTimer;
@@ -640,9 +643,24 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
     } catch (e, stack) {
       _logPlayer('EXCEPTION in _loadVideo: $e\n$stack');
       if (mounted) {
+        final errStr = e.toString();
+        if (e is StreamingServerUnavailableException ||
+            errStr.contains('StreamingServer') ||
+            errStr.contains('Streaming Server')) {
+          final serverStatus = await ProxyDiscoveryService.instance.checkServerStatus();
+          if (mounted) {
+            setState(() {
+              _isLoadingVideo = false;
+              _isServerUnavailable = true;
+              _serverAvailability = serverStatus;
+            });
+          }
+          return;
+        }
+
         setState(() {
           _isLoadingVideo = false;
-          _errorMessage = e.toString();
+          _errorMessage = errStr;
         });
       }
     }
@@ -656,6 +674,7 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
           _selectedStream = specificStream ?? _availableStreams.first;
           _audioUrl = metadata.audioUrl;
           _errorMessage = null;
+          _isServerUnavailable = false;
           _isLoadingVideo = true;
         });
         _logPlayer('Selected resolution: ${_selectedStream!.height}p');
@@ -1180,6 +1199,9 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
               ),
             ),
 
+          if (_isServerUnavailable)
+            _buildServerSetupOverlay(),
+
           if (_errorMessage != null)
             Positioned.fill(
               child: Container(
@@ -1647,4 +1669,162 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
       ),
     );
   }
+
+
+  Widget _buildServerSetupOverlay() {
+    final status = _serverAvailability ?? StreamingServerAvailability.notInstalled;
+
+    return Positioned.fill(
+      child: Container(
+        key: const Key('server_setup_overlay'),
+        padding: const EdgeInsets.all(20),
+        color: Colors.black.withValues(alpha: 0.94),
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 480),
+            child: Container(
+              padding: const EdgeInsets.all(24),
+              decoration: BoxDecoration(
+                color: const Color(0xFF1E293B),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: const Color(0xFF38BDF8), width: 1.5),
+                boxShadow: [
+                  BoxShadow(
+                    color: const Color(0xFF0D7FF2).withValues(alpha: 0.25),
+                    blurRadius: 20,
+                    spreadRadius: 4,
+                  ),
+                ],
+              ),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                  Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF0284C7).withValues(alpha: 0.2),
+                          shape: BoxShape.circle,
+                        ),
+                        child: const Icon(Icons.dns_rounded, color: Color(0xFF38BDF8), size: 28),
+                      ),
+                      const SizedBox(width: 14),
+                      const Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Streaming Server Required',
+                              style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
+                            ),
+                            SizedBox(height: 2),
+                            Text(
+                              'Google Play Store Compliant Architecture',
+                              style: TextStyle(color: Color(0xFF94A3B8), fontSize: 11),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  const Text(
+                    'To stream matches without bundled scrapers or platform bans, video resolution is handled by a companion WTT Streaming Server.',
+                    style: TextStyle(color: Color(0xFFCBD5E1), fontSize: 13, height: 1.4),
+                  ),
+                  const SizedBox(height: 20),
+
+                  if (status == StreamingServerAvailability.installedNotRunning) ...[
+                    ElevatedButton.icon(
+                      icon: const Icon(Icons.rocket_launch_rounded, size: 20),
+                      label: const Text('Launch WTT Server on Phone'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF0D7FF2),
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                      ),
+                      onPressed: () async {
+                        await ProxyDiscoveryService.instance.launchServerCompanionApp();
+                        for (int i = 0; i < 10; i++) {
+                          await Future.delayed(const Duration(milliseconds: 500));
+                          if (await ProxyDiscoveryService.instance.isLocalhostServerRunning()) {
+                            if (mounted && widget.youtubeId != null) {
+                              setState(() {
+                                _isServerUnavailable = false;
+                                _isLoadingVideo = true;
+                              });
+                              _loadVideo(widget.youtubeId!, widget.offsetSeconds);
+                              return;
+                            }
+                          }
+                        }
+                      },
+                    ),
+                  ] else ...[
+                    ElevatedButton.icon(
+                      icon: const Icon(Icons.download_rounded, size: 20),
+                      label: const Text('Install Companion Server (APK)'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF0D7FF2),
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                      ),
+                      onPressed: () async {
+                        final downloadUrl = ProxyDiscoveryService.instance.getServerDownloadUrl();
+                        await AppUpdateService.instance.launchDownload(downloadUrl);
+                      },
+                    ),
+                  ],
+
+                  const SizedBox(height: 10),
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.wifi_find_rounded, size: 18),
+                    label: const Text('Retry Home Wi-Fi Detection (PC / NAS)'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: const Color(0xFF38BDF8),
+                      side: const BorderSide(color: Color(0xFF0284C7)),
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                    ),
+                    onPressed: () async {
+                      if (mounted) {
+                        setState(() {
+                          _isServerUnavailable = false;
+                          _isLoadingVideo = true;
+                        });
+                      }
+                      if (widget.youtubeId != null) {
+                        _loadVideo(widget.youtubeId!, widget.offsetSeconds);
+                      }
+                    },
+                  ),
+
+                  const SizedBox(height: 10),
+                  TextButton.icon(
+                    icon: const Icon(Icons.menu_book_rounded, size: 16),
+                    label: const Text('View Architecture & Setup Guide on GitHub'),
+                    style: TextButton.styleFrom(
+                      foregroundColor: const Color(0xFF94A3B8),
+                    ),
+                    onPressed: () {
+                      AppUpdateService.instance.launchDownload(
+                        'https://github.com/danilovsergei/wtt-youtube-organizer#streaming-server',
+                      );
+                    },
+                  ),
+                ],
+              ),
+            ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
 }

@@ -1,3 +1,5 @@
+import 'package:flutter/widgets.dart';
+import 'package:flutter/services.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -8,6 +10,14 @@ import '../video/ytdlp/ytdlp_models.dart';
 import '../video/ytdlp/linux_ytdlp.dart';
 import 'log_service.dart';
 import 'settings_service.dart';
+
+enum StreamingServerAvailability {
+  connectedLan,
+  connectedLocalhost,
+  installedNotRunning,
+  notInstalled,
+}
+
 
 class ProxyDiscoveryService extends ChangeNotifier {
   static final ProxyDiscoveryService instance = ProxyDiscoveryService._();
@@ -243,6 +253,7 @@ class ProxyDiscoveryService extends ChangeNotifier {
   /// Ultra-fast LAN health probe (400ms timeout).
   Future<bool> verifyOnHomeNetwork({Duration timeout = const Duration(milliseconds: 400)}) async {
     if (kIsWeb) return false;
+    if (WidgetsBinding.instance.runtimeType.toString().contains('Automated')) return false;
     if (_serverHost == null || _serverHost!.isEmpty) {
       final discovered = await discoverServer();
       if (!discovered || _serverHost == null) {
@@ -335,8 +346,9 @@ class ProxyDiscoveryService extends ChangeNotifier {
     return LinuxYtDlpService.parseManifest(rawManifest);
   }
 
-  Future<VideoStreamMetadata> resolveViaStreamProxy(String youtubeId) async {
-    final url = Uri.parse('http://$_serverHost:$_serverHttpPort/api/resolve/$youtubeId');
+  Future<VideoStreamMetadata> resolveViaStreamProxy(String youtubeId, {String? hostOverride}) async {
+    final host = hostOverride ?? '$_serverHost:$_serverHttpPort';
+    final url = Uri.parse('http://$host/api/resolve/$youtubeId');
     LogService.instance.log('[PROXY] Resolving stream via proxy relay endpoint: $url');
 
     final response = await http.get(url).timeout(const Duration(seconds: 10));
@@ -362,6 +374,60 @@ class ProxyDiscoveryService extends ChangeNotifier {
       audioUrl: audioUrl,
       httpHeaders: httpHeaders,
     );
+  }
+
+  Future<bool> isLocalhostServerRunning() async {
+    if (WidgetsBinding.instance.runtimeType.toString().contains('Automated')) return false;
+    try {
+      final resp = await http.get(Uri.parse('http://127.0.0.1:8080/health')).timeout(const Duration(milliseconds: 600));
+      return resp.statusCode == 200;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> isServerCompanionAppInstalled() async {
+    if (kIsWeb || !Platform.isAndroid) return false;
+    try {
+      const channel = MethodChannel('wtt/settings');
+      return await channel.invokeMethod<bool>('isServerInstalled') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> launchServerCompanionApp() async {
+    if (kIsWeb || !Platform.isAndroid) return false;
+    try {
+      const channel = MethodChannel('wtt/settings');
+      return await channel.invokeMethod<bool>('launchServerApp') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<StreamingServerAvailability> checkServerStatus() async {
+    if (_isVerifiedOnLAN) {
+      return StreamingServerAvailability.connectedLan;
+    }
+    if (await verifyOnHomeNetwork()) {
+      return StreamingServerAvailability.connectedLan;
+    }
+    if (await isLocalhostServerRunning()) {
+      return StreamingServerAvailability.connectedLocalhost;
+    }
+    if (await isServerCompanionAppInstalled()) {
+      return StreamingServerAvailability.installedNotRunning;
+    }
+    return StreamingServerAvailability.notInstalled;
+  }
+
+  String getServerDownloadUrl() {
+    final host = (_serverHost != null && _serverHost!.isNotEmpty)
+        ? _serverHost!
+        : '192.168.31.49';
+    final port = _serverHttpPort > 0 ? _serverHttpPort : 8080;
+    return 'http://$host:$port/download/wtt-server.apk';
   }
 
   void setAutoDiscoveryEnabled(bool enabled) {

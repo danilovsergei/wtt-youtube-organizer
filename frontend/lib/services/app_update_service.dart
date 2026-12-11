@@ -235,6 +235,7 @@ class AppUpdateService {
 
   Future<void> downloadAndInstallUpdate(
     String downloadUrl, {
+    String targetApkName = 'wtt-update.apk',
     http.Client? client,
     required void Function(double progress, String status) onProgress,
   }) async {
@@ -255,7 +256,7 @@ class AppUpdateService {
       if (!dir.existsSync()) {
         dir.createSync(recursive: true);
       }
-      final targetFile = File('$filesDir/wtt-update.apk');
+      final targetFile = File('$filesDir/$targetApkName');
       if (targetFile.existsSync()) {
         try { targetFile.deleteSync(); } catch (_) {}
       }

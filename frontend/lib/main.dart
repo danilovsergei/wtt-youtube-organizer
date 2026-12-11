@@ -1425,7 +1425,7 @@ class _MainScreenState extends State<MainScreen> {
                                   width: double.infinity,
                                   child: OutlinedButton.icon(
                                     icon: const Icon(Icons.dns_rounded, size: 18),
-                                    label: const Text('Download WTT Server APK'),
+                                    label: const Text('Install WTT Server on Phone'),
                                     style: OutlinedButton.styleFrom(
                                       foregroundColor: const Color(0xFF4FC3F7),
                                       side: const BorderSide(color: Color(0xFF38BDF8)),
@@ -1434,8 +1434,29 @@ class _MainScreenState extends State<MainScreen> {
                                         borderRadius: BorderRadius.circular(8),
                                       ),
                                     ),
-                                    onPressed: () {
-                                      AppUpdateService.instance.launchDownload(updateInfo!.serverApkDownloadUrl!);
+                                    onPressed: () async {
+                                      setDialogState(() {
+                                        isUpdating = true;
+                                        updateProgress = 0.0;
+                                        updateStatus = 'Downloading WTT Server APK...';
+                                      });
+                                      try {
+                                        await AppUpdateService.instance.downloadAndInstallUpdate(
+                                          updateInfo!.serverApkDownloadUrl!,
+                                          targetApkName: 'wtt-server-update.apk',
+                                          onProgress: (p, s) {
+                                            setDialogState(() {
+                                              updateProgress = p;
+                                              updateStatus = s;
+                                            });
+                                          },
+                                        );
+                                      } catch (e) {
+                                        setDialogState(() {
+                                          isUpdating = false;
+                                          errorMessage = 'Server install error: $e';
+                                        });
+                                      }
                                     },
                                   ),
                                 ),

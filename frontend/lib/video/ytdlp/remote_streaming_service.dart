@@ -3,6 +3,14 @@ import 'ytdlp_models.dart';
 import 'ytdlp_service.dart';
 import '../../services/proxy_discovery_service.dart';
 
+class StreamingServerUnavailableException implements Exception {
+  final String message;
+  const StreamingServerUnavailableException([this.message = 'No WTT Streaming Server detected']);
+  @override
+  String toString() => message;
+}
+
+
 /// [RemoteStreamingService] resolves stream metadata exclusively through
 /// a local or remote WTT Streaming Server (Desktop, NAS, or Server APK).
 /// This eliminates any bundling of yt-dlp or Python, making the player
@@ -26,10 +34,14 @@ class RemoteStreamingService implements YtDlpService {
       return await discoveryService.resolveFromProxy(youtubeId);
     }
 
-    // 3. No server reachable
-    throw const SocketException(
-      'No WTT Streaming Server found on your local network.\n\n'
-      'Please run the WTT Streaming Server on your PC/NAS, or install the Server APK from GitHub.',
+    // 3. Check if local phone companion server (127.0.0.1:8080) is running
+    if (await discoveryService.isLocalhostServerRunning()) {
+      return await discoveryService.resolveViaStreamProxy(youtubeId, hostOverride: '127.0.0.1:8080');
+    }
+
+    // 4. No server reachable -> throw dedicated exception for UI overlay
+    throw const StreamingServerUnavailableException(
+      'WTT Streaming Server is not running or not detected on your network.',
     );
   }
 

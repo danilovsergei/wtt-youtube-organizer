@@ -47,6 +47,28 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "wtt/settings").setMethodCallHandler { call, result ->
             when (call.method) {
                 "getFilesDir" -> result.success(applicationContext.filesDir.absolutePath)
+                "isServerInstalled" -> {
+                    try {
+                        applicationContext.packageManager.getPackageInfo("io.github.danilovsergei.wtt.server", 0)
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.success(false)
+                    }
+                }
+                "launchServerApp" -> {
+                    try {
+                        val intent = applicationContext.packageManager.getLaunchIntentForPackage("io.github.danilovsergei.wtt.server")
+                        if (intent != null) {
+                            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            startActivity(intent)
+                            result.success(true)
+                        } else {
+                            result.success(false)
+                        }
+                    } catch (e: Exception) {
+                        result.error("LAUNCH_FAILED", e.message, null)
+                    }
+                }
                 "installApk" -> {
                     val filePath = call.argument<String>("filePath")
                     if (filePath == null) {
