@@ -291,51 +291,48 @@ class ProxyDiscoveryService extends ChangeNotifier {
   }
 
   Future<VideoStreamMetadata> resolveFromProxy(String youtubeId) async {
-    // 1. Primary: Fetch raw manifest pass-through and evaluate via Flutter's canonical StreamPolicy!
-    final manifestUrl = Uri.parse('http://$_serverHost:$_serverHttpPort/api/manifest/$youtubeId');
-    LogService.instance.log('[PROXY] Fetching raw manifest via home proxy: $manifestUrl');
+    // 1. Primary: Resolve via proxy relay endpoint (/api/resolve/) to get proxy-relayed stream URLs!
+    // This avoids GoogleVideo IP-pinning HTTP 403 Forbidden errors on mobile devices.
+    final url = Uri.parse('http://$_serverHost:$_serverHttpPort/api/resolve/$youtubeId');
+    LogService.instance.log('[PROXY] Resolving stream via proxy relay endpoint: $url');
 
     try {
-      final response = await http.get(manifestUrl).timeout(const Duration(seconds: 10));
+      final response = await http.get(url).timeout(const Duration(seconds: 10));
       if (response.statusCode == 200) {
-        final rawManifest = jsonDecode(response.body) as Map<String, dynamic>;
-        LogService.instance.log('[PROXY] Successfully retrieved raw manifest for $youtubeId, evaluating via StreamPolicy...');
-        final metadata = LinuxYtDlpService.parseManifest(rawManifest);
-        if (metadata.videoStreams.isNotEmpty) {
-          return metadata;
-        }
+        final data = jsonDecode(response.body) as Map<String, dynamic>;
+        final streamsJson = (data['videoStreams'] as List<dynamic>?) ?? [];
+        final videoStreams = streamsJson.map((item) {
+          final m = item as Map<String, dynamic>;
+          return YtStreamInfo(m['height'] as int, m['url'] as String);
+        }).toList();
+
+        final audioUrl = data['audioUrl'] as String?;
+        final headersMap = (data['httpHeaders'] as Map<String, dynamic>?) ?? {};
+        final httpHeaders = headersMap.map((k, v) => MapEntry(k, v.toString()));
+
+        LogService.instance.log('[PROXY] Successfully resolved ${videoStreams.length} proxy-relayed streams for $youtubeId');
+
+        return VideoStreamMetadata(
+          videoStreams: videoStreams,
+          audioUrl: audioUrl,
+          httpHeaders: httpHeaders,
+        );
       }
     } catch (e) {
-      LogService.instance.log('[PROXY] Warning fetching raw manifest from proxy: $e');
+      LogService.instance.log('[PROXY] Warning resolving via /api/resolve: $e');
     }
 
-    // 2. Fallback for older server versions: /api/resolve/
-    final url = Uri.parse('http://$_serverHost:$_serverHttpPort/api/resolve/$youtubeId');
-    LogService.instance.log('[PROXY] Fallback resolving stream via legacy endpoint: $url');
+    // 2. Fallback: Fetch raw manifest pass-through
+    final manifestUrl = Uri.parse('http://$_serverHost:$_serverHttpPort/api/manifest/$youtubeId');
+    LogService.instance.log('[PROXY] Fallback fetching raw manifest: $manifestUrl');
 
-    final response = await http.get(url).timeout(const Duration(seconds: 5));
+    final response = await http.get(manifestUrl).timeout(const Duration(seconds: 10));
     if (response.statusCode != 200) {
       throw Exception('Proxy returned status ${response.statusCode}: ${response.body}');
     }
 
-    final data = jsonDecode(response.body) as Map<String, dynamic>;
-    final streamsJson = (data['videoStreams'] as List<dynamic>?) ?? [];
-    final videoStreams = streamsJson.map((item) {
-      final m = item as Map<String, dynamic>;
-      return YtStreamInfo(m['height'] as int, m['url'] as String);
-    }).toList();
-
-    final audioUrl = data['audioUrl'] as String?;
-    final headersMap = (data['httpHeaders'] as Map<String, dynamic>?) ?? {};
-    final httpHeaders = headersMap.map((k, v) => MapEntry(k, v.toString()));
-
-    LogService.instance.log('[PROXY] Successfully resolved ${videoStreams.length} streams via legacy proxy for $youtubeId');
-
-    return VideoStreamMetadata(
-      videoStreams: videoStreams,
-      audioUrl: audioUrl,
-      httpHeaders: httpHeaders,
-    );
+    final rawManifest = jsonDecode(response.body) as Map<String, dynamic>;
+    return LinuxYtDlpService.parseManifest(rawManifest);
   }
 
   Future<VideoStreamMetadata> resolveViaStreamProxy(String youtubeId) async {
