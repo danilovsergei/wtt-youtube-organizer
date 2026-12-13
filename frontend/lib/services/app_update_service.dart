@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'dart:io';
 import 'dart:convert';
@@ -36,6 +37,7 @@ class UpdateInfo {
   final bool hasUpdate;
   final String? releaseNotes;
   final String? downloadUrl;
+  final String? flatpakDownloadUrl;
   final String? serverApkDownloadUrl;
   final String? serverBuildNumber;
   final String? serverLatestVersion;
@@ -48,6 +50,7 @@ class UpdateInfo {
     required this.hasUpdate,
     this.releaseNotes,
     this.downloadUrl,
+    this.flatpakDownloadUrl,
     this.serverApkDownloadUrl,
     this.serverBuildNumber,
     this.serverLatestVersion,
@@ -62,12 +65,39 @@ class AppUpdateService {
 
   static const String defaultReleaseUrl =
       'https://api.github.com/repos/danilovsergei/wtt-youtube-organizer/releases/latest';
+  static const String defaultFlatpakDownloadUrl =
+      'https://github.com/danilovsergei/wtt-youtube-organizer/releases/latest/download/wtt.flatpak';
+  static const String releasesPageUrl =
+      'https://github.com/danilovsergei/wtt-youtube-organizer/releases/latest';
+
+  @visibleForTesting
+  bool? isFlatpakOverride;
+
+  @visibleForTesting
+  http.Client? customHttpClient;
+
+  bool get isFlatpak {
+    if (isFlatpakOverride != null) return isFlatpakOverride!;
+    return !kIsWeb &&
+        Platform.isLinux &&
+        ((Platform.environment['FLATPAK_ID']?.isNotEmpty ?? false) ||
+            File('/.flatpak-info').existsSync());
+  }
+
+  String buildFlatpakInstallCommand({String? downloadUrl}) {
+    final trimmed = downloadUrl?.trim();
+    final url = (trimmed != null && trimmed.isNotEmpty)
+        ? trimmed
+        : defaultFlatpakDownloadUrl;
+    final safeUrl = url.replaceAll("'", "'\\''");
+    return 'TMP_DIR=\$(mktemp -d) && curl -fLo "\$TMP_DIR/wtt.flatpak" \'$safeUrl\' && flatpak install --user -y --reinstall "\$TMP_DIR/wtt.flatpak" && rm -rf "\$TMP_DIR"';
+  }
 
   Future<UpdateInfo> checkForUpdates({http.Client? client, String? customUrl}) async {
     final currentDetails = await getVersionDetails();
     final updateUrl = customUrl ?? await SettingsService.instance.loadUpdateTrackUrl();
 
-    final httpClient = client ?? http.Client();
+    final httpClient = client ?? customHttpClient ?? http.Client();
     try {
       final uri = Uri.parse(updateUrl);
       final resp = await httpClient.get(uri, headers: {
@@ -86,7 +116,7 @@ class AppUpdateService {
         currentDetails: currentDetails,
       );
     } finally {
-      if (client == null) httpClient.close();
+      if (client == null && customHttpClient == null) httpClient.close();
     }
   }
 
@@ -109,6 +139,7 @@ class AppUpdateService {
       final assets = (data['assets'] as List<dynamic>?)?.cast<Map<String, dynamic>>() ?? [];
 
       String? playerApkUrl;
+      String? flatpakUrl;
       String? serverApkUrl;
 
       for (final asset in assets) {
@@ -119,6 +150,8 @@ class AppUpdateService {
           serverApkUrl = url;
         } else if (name.endsWith('.apk')) {
           playerApkUrl = url;
+        } else if (name.toLowerCase().endsWith('.flatpak') && url.isNotEmpty) {
+          flatpakUrl = url;
         }
       }
 
@@ -131,6 +164,7 @@ class AppUpdateService {
         hasUpdate: hasUpdate,
         releaseNotes: body,
         downloadUrl: playerApkUrl ?? data['html_url']?.toString(),
+        flatpakDownloadUrl: flatpakUrl,
         serverApkDownloadUrl: serverApkUrl,
         serverBuildNumber: null,
         serverLatestVersion: tagName,

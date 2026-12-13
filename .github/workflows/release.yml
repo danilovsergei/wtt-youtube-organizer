@@ -1,0 +1,177 @@
+name: Release Flatpak
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.0.1). Defaults to latest git tag.'
+        required: false
+        type: string
+
+jobs:
+  build-linux:
+    name: Build Flutter Linux Bundle
+    runs-on: ubuntu-24.04
+    outputs:
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+      build_name: ${{ steps.meta.outputs.build_name }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve release metadata
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "push" ]; then
+            RELEASE_TAG="${{ github.ref_name }}"
+          elif [ -n "${{ inputs.tag }}" ]; then
+            RELEASE_TAG="${{ inputs.tag }}"
+          else
+            RELEASE_TAG="$(git describe --tags --match 'v*' --abbrev=0 2>/dev/null || echo 'v1.0.0')"
+          fi
+
+          STRIPPED="${RELEASE_TAG#v}"
+          if echo "$STRIPPED" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+'; then
+            BUILD_NAME="$(echo "$STRIPPED" | grep -Eo '^[0-9]+\.[0-9]+\.[0-9]+')"
+          else
+            BUILD_NAME="1.0.0"
+          fi
+
+          echo "release_tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          echo "build_name=$BUILD_NAME" >> "$GITHUB_OUTPUT"
+          echo "build_timestamp=$(date +%s)" >> "$GITHUB_OUTPUT"
+          echo "git_commit=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Install Linux desktop build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            clang \
+            cmake \
+            ninja-build \
+            pkg-config \
+            libgtk-3-dev \
+            liblzma-dev \
+            libmpv-dev \
+            libglu1-mesa
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Build Linux release bundle
+        working-directory: ./frontend
+        env:
+          SUPABASE_OAUTH_CLIENT_ID: ${{ secrets.SUPABASE_OAUTH_CLIENT_ID }}
+          SUPABASE_OAUTH_CLIENT_SECRET: ${{ secrets.SUPABASE_OAUTH_CLIENT_SECRET }}
+        run: |
+          flutter config --enable-linux-desktop
+          flutter pub get
+
+          EXTRA_DEFINES=""
+          if [ -n "$SUPABASE_OAUTH_CLIENT_ID" ]; then
+            EXTRA_DEFINES="$EXTRA_DEFINES --dart-define=SUPABASE_OAUTH_CLIENT_ID=$SUPABASE_OAUTH_CLIENT_ID"
+          fi
+          if [ -n "$SUPABASE_OAUTH_CLIENT_SECRET" ]; then
+            EXTRA_DEFINES="$EXTRA_DEFINES --dart-define=SUPABASE_OAUTH_CLIENT_SECRET=$SUPABASE_OAUTH_CLIENT_SECRET"
+          fi
+
+          flutter build linux --release \
+            --build-name="${{ steps.meta.outputs.build_name }}" \
+            --build-number="${{ steps.meta.outputs.build_timestamp }}" \
+            --dart-define=BUILD_TIMESTAMP="${{ steps.meta.outputs.build_timestamp }}" \
+            --dart-define=GIT_COMMIT="${{ steps.meta.outputs.git_commit }}" \
+            $EXTRA_DEFINES
+
+      - name: Upload Linux bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: wtt-linux-bundle
+          path: frontend/build/linux/x64/release/bundle
+
+  build-flatpak:
+    name: Build Flatpak Bundle
+    needs: build-linux
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:kde-6.11
+      options: --privileged
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download Linux bundle artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: wtt-linux-bundle
+          path: frontend/build/linux/x64/release/bundle
+
+      - name: Ensure executable permissions on bundle binary
+        run: chmod +x frontend/build/linux/x64/release/bundle/flutter_app
+
+      - name: Build Flatpak bundle
+        uses: flatpak/flatpak-github-actions/flatpak-builder@v6
+        with:
+          bundle: wtt.flatpak
+          manifest-path: frontend/io.github.danilovsergei.wtt.json
+          cache-key: flatpak-builder-${{ hashFiles('frontend/io.github.danilovsergei.wtt.json') }}
+          upload-artifact: false
+
+      - name: Upload Flatpak artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: wtt-flatpak
+          path: wtt.flatpak
+
+  release:
+    name: Publish GitHub Release
+    needs: [build-linux, build-flatpak]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download Flatpak artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: wtt-flatpak
+          path: .
+
+      - name: Resolve git-cliff arguments
+        id: cliff_args
+        run: |
+          TAG="${{ needs.build-linux.outputs.release_tag }}"
+          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            echo "args=--verbose --latest --strip header" >> "$GITHUB_OUTPUT"
+          else
+            echo "args=--verbose --unreleased --tag $TAG --strip header" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Generate release notes
+        uses: orhun/git-cliff-action@v4
+        with:
+          config: .github/workflows/cliff.toml
+          args: ${{ steps.cliff_args.outputs.args }}
+        env:
+          OUTPUT: release_notes.md
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.build-linux.outputs.release_tag }}
+          body_path: release_notes.md
+          files: wtt.flatpak

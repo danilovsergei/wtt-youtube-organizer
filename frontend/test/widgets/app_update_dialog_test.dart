@@ -8,6 +8,9 @@ import "package:flutter_app/main.dart";
 import "package:flutter_app/services/app_update_service.dart";
 import "package:media_kit/media_kit.dart";
 import 'package:flutter_app/services/settings_service.dart';
+import 'dart:convert';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 
 final Uint8List _transparentPng = Uint8List.fromList(<int>[
   0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
@@ -210,5 +213,250 @@ void main() {
     expect(find.text('WTT Server companion app is not installed on this phone.'), findsOneWidget);
     expect(find.text('Install Companion Server (APK)'), findsOneWidget);
     expect(find.text('View Release & Guide on GitHub'), findsOneWidget);
+  });
+
+  testWidgets('Flatpak App Updates dialog shows copyable one-line install command, hides Android feed, and shows newer GitHub release', (
+    WidgetTester tester,
+  ) async {
+    tester.view.physicalSize = const Size(1920, 1080);
+    tester.view.devicePixelRatio = 1.0;
+
+    final List<String> copiedTexts = [];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (MethodCall call) async {
+        if (call.method == 'Clipboard.setData') {
+          final args = call.arguments as Map<dynamic, dynamic>?;
+          final text = args?['text']?.toString();
+          if (text != null) copiedTexts.add(text);
+        }
+        return null;
+      },
+    );
+
+    AppUpdateService.instance.isFlatpakOverride = true;
+    AppUpdateService.instance.customHttpClient = MockClient((request) async {
+      return http.Response(
+        jsonEncode({
+          'tag_name': 'v2.0.0',
+          'body': 'Flatpak update',
+          'assets': [
+            {
+              'name': 'wtt.flatpak',
+              'browser_download_url':
+                  'https://github.com/danilovsergei/wtt-youtube-organizer/releases/download/v2.0.0/wtt.flatpak',
+            },
+          ],
+        }),
+        200,
+      );
+    });
+
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+      AppUpdateService.instance.isFlatpakOverride = null;
+      AppUpdateService.instance.customHttpClient = null;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      );
+    });
+
+    filterController.customDataFetcher = () async {
+      return [
+        {
+          'id': 'tour_1',
+          'name': 'Test Tour',
+          'category': 'Senior',
+          'matches': [],
+        }
+      ];
+    };
+
+    await tester.pumpWidget(const WttApp());
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.contextMenu);
+    await tester.pump(const Duration(milliseconds: 300));
+
+    final updatesButtonFinder = find.byKey(const Key('quick_menu_updates_button'));
+    await tester.ensureVisible(updatesButtonFinder);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(updatesButtonFinder);
+    await tester.pump();
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.text('App Updates & Releases'), findsOneWidget);
+    expect(find.text('Update Source Feed:'), findsNothing);
+    expect(find.text('WTT Server Companion'), findsNothing);
+    expect(find.text('Update Available'), findsOneWidget);
+    expect(find.text('Latest: v2.0.0'), findsOneWidget);
+
+    final cmdFinder = find.byKey(const Key('flatpak_install_command'));
+    expect(cmdFinder, findsOneWidget);
+    final cmdWidget = tester.widget<SelectableText>(cmdFinder);
+    final cmdText = cmdWidget.data ?? '';
+    expect(cmdText, contains('curl -fLo'));
+    expect(cmdText, contains('flatpak install --user -y --reinstall'));
+    expect(cmdText, contains('releases/download/v2.0.0/wtt.flatpak'));
+
+    await tester.tap(find.byKey(const Key('copy_flatpak_command_button')));
+    await tester.pump();
+    expect(find.text('Copied!'), findsOneWidget);
+    expect(
+      copiedTexts.last,
+      equals(
+        AppUpdateService.instance.buildFlatpakInstallCommand(
+          downloadUrl:
+              'https://github.com/danilovsergei/wtt-youtube-organizer/releases/download/v2.0.0/wtt.flatpak',
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Close'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byKey(const Key('flatpak_install_command')), findsNothing);
+  });
+
+  testWidgets('Flatpak App Updates dialog shows Up to date and keeps default install command when release has no flatpak asset', (
+    WidgetTester tester,
+  ) async {
+    tester.view.physicalSize = const Size(1920, 1080);
+    tester.view.devicePixelRatio = 1.0;
+
+    AppUpdateService.instance.isFlatpakOverride = true;
+    AppUpdateService.instance.customHttpClient = MockClient((request) async {
+      return http.Response(
+        jsonEncode({
+          'tag_name': 'v1.0.0',
+          'assets': [],
+        }),
+        200,
+      );
+    });
+
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+      AppUpdateService.instance.isFlatpakOverride = null;
+      AppUpdateService.instance.customHttpClient = null;
+    });
+
+    filterController.customDataFetcher = () async {
+      return [
+        {
+          'id': 'tour_1',
+          'name': 'Test Tour',
+          'category': 'Senior',
+          'matches': [],
+        }
+      ];
+    };
+
+    await tester.pumpWidget(const WttApp());
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.contextMenu);
+    await tester.pump(const Duration(milliseconds: 300));
+
+    final updatesButtonFinder = find.byKey(const Key('quick_menu_updates_button'));
+    await tester.ensureVisible(updatesButtonFinder);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(updatesButtonFinder);
+    await tester.pump();
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.text('Up to date'), findsOneWidget);
+    expect(find.text('Update Source Feed:'), findsNothing);
+
+    final cmdWidget = tester.widget<SelectableText>(find.byKey(const Key('flatpak_install_command')));
+    expect(cmdWidget.data, contains(AppUpdateService.defaultFlatpakDownloadUrl));
+  });
+
+  testWidgets('Flatpak App Updates dialog surfaces HTTP error, keeps default install command, and recovers on Check Again', (
+    WidgetTester tester,
+  ) async {
+    tester.view.physicalSize = const Size(1920, 1080);
+    tester.view.devicePixelRatio = 1.0;
+
+    int requestCount = 0;
+    AppUpdateService.instance.isFlatpakOverride = true;
+    AppUpdateService.instance.customHttpClient = MockClient((request) async {
+      requestCount++;
+      if (requestCount == 1) {
+        return http.Response('Internal Server Error', 500);
+      }
+      return http.Response(
+        jsonEncode({
+          'tag_name': 'v2.1.0',
+          'assets': [
+            {
+              'name': 'wtt.flatpak',
+              'browser_download_url':
+                  'https://github.com/danilovsergei/wtt-youtube-organizer/releases/download/v2.1.0/wtt.flatpak',
+            },
+          ],
+        }),
+        200,
+      );
+    });
+
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+      AppUpdateService.instance.isFlatpakOverride = null;
+      AppUpdateService.instance.customHttpClient = null;
+    });
+
+    filterController.customDataFetcher = () async {
+      return [
+        {
+          'id': 'tour_1',
+          'name': 'Test Tour',
+          'category': 'Senior',
+          'matches': [],
+        }
+      ];
+    };
+
+    await tester.pumpWidget(const WttApp());
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.contextMenu);
+    await tester.pump(const Duration(milliseconds: 300));
+
+    final updatesButtonFinder = find.byKey(const Key('quick_menu_updates_button'));
+    await tester.ensureVisible(updatesButtonFinder);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(updatesButtonFinder);
+    await tester.pump();
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.textContaining('Could not check GitHub Releases:'), findsOneWidget);
+    expect(find.textContaining('HTTP 500'), findsOneWidget);
+    final fallbackCmd = tester.widget<SelectableText>(find.byKey(const Key('flatpak_install_command')));
+    expect(fallbackCmd.data, contains(AppUpdateService.defaultFlatpakDownloadUrl));
+
+    await tester.tap(find.text('Check Again'));
+    await tester.pump();
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.text('Update Available'), findsOneWidget);
+    expect(find.text('Latest: v2.1.0'), findsOneWidget);
+    final updatedCmd = tester.widget<SelectableText>(find.byKey(const Key('flatpak_install_command')));
+    expect(updatedCmd.data, contains('releases/download/v2.1.0/wtt.flatpak'));
   });
 }

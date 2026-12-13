@@ -1421,9 +1421,45 @@ class _MainScreenState extends State<MainScreen> {
     );
   }
 
+  static Widget _buildInstalledVersionBanner(Future<AppVersionDetails> versionFuture) {
+    return FutureBuilder<AppVersionDetails>(
+      future: versionFuture,
+      builder: (context, snapshot) {
+        final label = snapshot.hasData ? snapshot.data!.displayString : 'v1.0.0';
+        return Container(
+          margin: const EdgeInsets.only(bottom: 14),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            color: const Color(0xFF0F172A),
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: const Color(0xFF334155)),
+          ),
+          child: Row(
+            children: [
+              const Icon(Icons.info_outline_rounded, size: 16, color: Color(0xFF38BDF8)),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Installed: $label',
+                  style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w500),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
   static void _showAppUpdatesDialog(BuildContext context) {
+    if (AppUpdateService.instance.isFlatpak) {
+      _showFlatpakUpdatesDialog(context);
+      return;
+    }
+
     final savedUrl = SettingsService.instance.getSynchronousUpdateTrackUrl();
     final urlController = TextEditingController(text: savedUrl);
+    final versionFuture = AppUpdateService.instance.getVersionDetails();
 
     showDialog(
       context: context,
@@ -1482,35 +1518,7 @@ class _MainScreenState extends State<MainScreen> {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    FutureBuilder<AppVersionDetails>(
-                      future: AppUpdateService.instance.getVersionDetails(),
-                      builder: (context, snapshot) {
-                        final label = snapshot.hasData
-                            ? snapshot.data!.displayString
-                            : 'v1.0.0';
-                        return Container(
-                          margin: const EdgeInsets.only(bottom: 14),
-                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFF0F172A),
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(color: const Color(0xFF334155)),
-                          ),
-                          child: Row(
-                            children: [
-                              const Icon(Icons.info_outline_rounded, size: 16, color: Color(0xFF38BDF8)),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  'Installed: $label',
-                                  style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w500),
-                                ),
-                              ),
-                            ],
-                          ),
-                        );
-                      },
-                    ),
+                    _buildInstalledVersionBanner(versionFuture),
                     const Text(
                       'Update Source Feed:',
                       style: TextStyle(color: Colors.grey, fontSize: 13, fontWeight: FontWeight.bold),
@@ -1895,6 +1903,241 @@ class _MainScreenState extends State<MainScreen> {
                     foregroundColor: Colors.white,
                   ),
                   onPressed: isChecking ? null : performCheck,
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
+  static void _showFlatpakUpdatesDialog(BuildContext context) {
+    final versionFuture = AppUpdateService.instance.getVersionDetails();
+    showDialog(
+      context: context,
+      builder: (dialogCtx) {
+        bool isChecking = true;
+        bool initialized = false;
+        bool copied = false;
+        UpdateInfo? updateInfo;
+        String? errorMessage;
+
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            Future<void> performCheck({bool showSpinner = true}) async {
+              if (!dialogCtx.mounted) return;
+              if (showSpinner) {
+                setDialogState(() {
+                  isChecking = true;
+                  errorMessage = null;
+                  updateInfo = null;
+                  copied = false;
+                });
+              }
+              try {
+                final info = await AppUpdateService.instance.checkForUpdates(
+                  customUrl: AppUpdateService.defaultReleaseUrl,
+                );
+                if (!dialogCtx.mounted) return;
+                setDialogState(() {
+                  isChecking = false;
+                  updateInfo = info;
+                });
+              } catch (e) {
+                if (!dialogCtx.mounted) return;
+                setDialogState(() {
+                  isChecking = false;
+                  errorMessage = e.toString();
+                });
+              }
+            }
+
+            if (!initialized) {
+              initialized = true;
+              Future.microtask(() => performCheck(showSpinner: false));
+            }
+
+            final installCommand = AppUpdateService.instance.buildFlatpakInstallCommand(
+              downloadUrl: updateInfo?.flatpakDownloadUrl,
+            );
+
+            return AlertDialog(
+              backgroundColor: const Color(0xFF1E293B),
+              title: const Row(
+                children: [
+                  Icon(Icons.system_update_rounded, color: Color(0xFF0D7FF2)),
+                  SizedBox(width: 10),
+                  Text('App Updates & Releases', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+                ],
+              ),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _buildInstalledVersionBanner(versionFuture),
+                    if (isChecking) ...[
+                      Container(
+                        margin: const EdgeInsets.only(bottom: 14),
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF0F172A),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: const Color(0xFF334155)),
+                        ),
+                        child: const Row(
+                          children: [
+                            SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            ),
+                            SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                'Checking GitHub Releases...',
+                                style: TextStyle(color: Color(0xFFCBD5E1), fontSize: 13),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ] else if (errorMessage != null) ...[
+                      Container(
+                        margin: const EdgeInsets.only(bottom: 14),
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: Colors.red.withValues(alpha: 0.15),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: Colors.red[400]!),
+                        ),
+                        child: Text(
+                          'Could not check GitHub Releases: $errorMessage',
+                          style: TextStyle(color: Colors.red[300], fontSize: 12),
+                        ),
+                      ),
+                    ] else if (updateInfo != null) ...[
+                      Container(
+                        margin: const EdgeInsets.only(bottom: 14),
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF0F172A),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: updateInfo!.hasUpdate
+                                ? const Color(0xFF0D7FF2)
+                                : const Color(0xFF22C55E).withValues(alpha: 0.4),
+                            width: 1.5,
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Row(
+                              children: [
+                                Icon(
+                                  updateInfo!.hasUpdate ? Icons.new_releases_rounded : Icons.check_circle_rounded,
+                                  color: updateInfo!.hasUpdate ? const Color(0xFF38BDF8) : const Color(0xFF4ADE80),
+                                  size: 20,
+                                ),
+                                const SizedBox(width: 8),
+                                const Expanded(
+                                  child: Text(
+                                    'GitHub Release Status',
+                                    style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white, fontSize: 14),
+                                  ),
+                                ),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                  decoration: BoxDecoration(
+                                    color: (updateInfo!.hasUpdate ? const Color(0xFF0284C7) : const Color(0xFF16A34A)).withValues(alpha: 0.2),
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  child: Text(
+                                    updateInfo!.hasUpdate ? 'Update Available' : 'Up to date',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.bold,
+                                      color: updateInfo!.hasUpdate ? const Color(0xFF38BDF8) : const Color(0xFF4ADE80),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              'Latest: v${updateInfo!.latestVersion}',
+                              style: TextStyle(
+                                color: updateInfo!.hasUpdate ? const Color(0xFF38BDF8) : const Color(0xFF94A3B8),
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                    const Text(
+                      'Update via Terminal (Flatpak):',
+                      style: TextStyle(color: Colors.grey, fontSize: 13, fontWeight: FontWeight.bold),
+                    ),
+                    const SizedBox(height: 8),
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF0F172A),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: const Color(0xFF334155)),
+                      ),
+                      child: SelectableText(
+                        installCommand,
+                        key: const Key('flatpak_install_command'),
+                        style: const TextStyle(
+                          color: Color(0xFFE2E8F0),
+                          fontSize: 12,
+                          fontFamily: 'monospace',
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    ElevatedButton.icon(
+                      key: const Key('copy_flatpak_command_button'),
+                      icon: Icon(copied ? Icons.check_rounded : Icons.copy_rounded, size: 16),
+                      label: Text(copied ? 'Copied!' : 'Copy Command'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: copied ? const Color(0xFF16A34A) : const Color(0xFF0D7FF2),
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                      ),
+                      onPressed: () async {
+                        await Clipboard.setData(ClipboardData(text: installCommand));
+                        if (dialogCtx.mounted) {
+                          setDialogState(() => copied = true);
+                        }
+                      },
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      'Run this command in your terminal to download and install the latest Flatpak release. Your settings and Cloud Sync login are preserved.',
+                      style: TextStyle(color: Colors.grey[500], fontSize: 11),
+                    ),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => AppUpdateService.instance.launchDownload(AppUpdateService.releasesPageUrl),
+                  child: const Text('Open Releases', style: TextStyle(color: Color(0xFF38BDF8))),
+                ),
+                TextButton(
+                  onPressed: isChecking ? null : performCheck,
+                  child: const Text('Check Again', style: TextStyle(color: Colors.white)),
+                ),
+                TextButton(
+                  onPressed: () => Navigator.of(dialogCtx).pop(),
+                  child: const Text('Close', style: TextStyle(color: Colors.grey)),
                 ),
               ],
             );

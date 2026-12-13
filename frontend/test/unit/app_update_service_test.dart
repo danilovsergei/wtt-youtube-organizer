@@ -115,5 +115,83 @@ void main() {
       expect(await settings.loadUpdateTrackUrl(), equals(customUrl));
       expect(settings.getSynchronousUpdateTrackUrl(), equals(customUrl));
     });
+
+    test('parses .flatpak asset URL from GitHub Releases payload', () {
+      final githubJson = {
+        'tag_name': 'v1.6.0',
+        'body': 'Flatpak release bundle',
+        'published_at': '2026-12-12T12:00:00Z',
+        'html_url': 'https://github.com/danilovsergei/wtt-youtube-organizer/releases/tag/v1.6.0',
+        'assets': [
+          {
+            'name': 'wtt-organizer-pixel9.apk',
+            'browser_download_url': 'https://github.com/danilovsergei/wtt-youtube-organizer/releases/download/v1.6.0/wtt-organizer-pixel9.apk',
+          },
+          {
+            'name': 'wtt-server.apk',
+            'browser_download_url': 'https://github.com/danilovsergei/wtt-youtube-organizer/releases/download/v1.6.0/wtt-server.apk',
+          },
+          {
+            'name': 'wtt.flatpak',
+            'browser_download_url': 'https://github.com/danilovsergei/wtt-youtube-organizer/releases/download/v1.6.0/wtt.flatpak',
+          },
+        ],
+      };
+
+      final updateInfo = AppUpdateService.instance.parseUpdateResponse(
+        githubJson,
+        currentVersion: '1.0.0',
+      );
+
+      expect(updateInfo.hasUpdate, isTrue);
+      expect(updateInfo.latestVersion, equals('1.6.0'));
+      expect(
+        updateInfo.flatpakDownloadUrl,
+        equals('https://github.com/danilovsergei/wtt-youtube-organizer/releases/download/v1.6.0/wtt.flatpak'),
+      );
+      expect(
+        updateInfo.downloadUrl,
+        equals('https://github.com/danilovsergei/wtt-youtube-organizer/releases/download/v1.6.0/wtt-organizer-pixel9.apk'),
+      );
+    });
+
+    test('buildFlatpakInstallCommand uses default latest release URL and safely quotes explicit URL', () {
+      expect(
+        AppUpdateService.instance.buildFlatpakInstallCommand(),
+        equals(
+          r'''TMP_DIR=$(mktemp -d) && curl -fLo "$TMP_DIR/wtt.flatpak" 'https://github.com/danilovsergei/wtt-youtube-organizer/releases/latest/download/wtt.flatpak' && flatpak install --user -y --reinstall "$TMP_DIR/wtt.flatpak" && rm -rf "$TMP_DIR"''',
+        ),
+      );
+
+      expect(
+        AppUpdateService.instance.buildFlatpakInstallCommand(
+          downloadUrl: '   ',
+        ),
+        equals(
+          r'''TMP_DIR=$(mktemp -d) && curl -fLo "$TMP_DIR/wtt.flatpak" 'https://github.com/danilovsergei/wtt-youtube-organizer/releases/latest/download/wtt.flatpak' && flatpak install --user -y --reinstall "$TMP_DIR/wtt.flatpak" && rm -rf "$TMP_DIR"''',
+        ),
+      );
+
+      expect(
+        AppUpdateService.instance.buildFlatpakInstallCommand(
+          downloadUrl: 'https://example.com/v2/wtt.flatpak?token=abc&v=2',
+        ),
+        equals(
+          r'''TMP_DIR=$(mktemp -d) && curl -fLo "$TMP_DIR/wtt.flatpak" 'https://example.com/v2/wtt.flatpak?token=abc&v=2' && flatpak install --user -y --reinstall "$TMP_DIR/wtt.flatpak" && rm -rf "$TMP_DIR"''',
+        ),
+      );
+    });
+
+    test('isFlatpak respects isFlatpakOverride', () {
+      addTearDown(() {
+        AppUpdateService.instance.isFlatpakOverride = null;
+      });
+
+      AppUpdateService.instance.isFlatpakOverride = true;
+      expect(AppUpdateService.instance.isFlatpak, isTrue);
+
+      AppUpdateService.instance.isFlatpakOverride = false;
+      expect(AppUpdateService.instance.isFlatpak, isFalse);
+    });
   });
 }
