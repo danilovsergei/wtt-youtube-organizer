@@ -9,8 +9,16 @@ class SettingsService {
 
   static const MethodChannel _channel = MethodChannel('wtt/settings');
 
+  String? _customSettingsPath;
+
   @visibleForTesting
-  String? customSettingsPath;
+  String? get customSettingsPath => _customSettingsPath;
+
+  @visibleForTesting
+  set customSettingsPath(String? path) {
+    _customSettingsPath = path;
+    _cachedSettings = null;
+  }
 
   Future<String> getFilesDirPath() async {
     if (customSettingsPath != null) {
@@ -86,18 +94,18 @@ class SettingsService {
       final file = await _getSettingsFile();
       if (file == null || !await file.exists()) {
         _cachedSettings = {};
-        return _cachedSettings!;
+        return Map<String, dynamic>.from(_cachedSettings!);
       }
       final content = await file.readAsString();
       if (content.trim().isEmpty) {
         _cachedSettings = {};
-        return _cachedSettings!;
+        return Map<String, dynamic>.from(_cachedSettings!);
       }
       _cachedSettings = jsonDecode(content) as Map<String, dynamic>;
       return Map<String, dynamic>.from(_cachedSettings!);
     } catch (_) {
       _cachedSettings = {};
-      return _cachedSettings!;
+      return Map<String, dynamic>.from(_cachedSettings!);
     }
   }
 
@@ -162,14 +170,9 @@ class SettingsService {
   Future<void> _doSaveLoadingTimeout(int seconds) async {
     if (kIsWeb) return;
     try {
-      final file = await _getSettingsFile();
-      if (file == null) return;
-      if (!await file.parent.exists()) {
-        await file.parent.create(recursive: true);
-      }
       final data = await _readSettingsJson();
       data['playback_loading_timeout_seconds'] = seconds;
-      await file.writeAsString(jsonEncode(data));
+      await _writeSettingsJson(data);
     } catch (_) {}
   }
 
@@ -212,28 +215,15 @@ class SettingsService {
   Future<void> _doSaveTypes(Set<String> typeNames) async {
     if (kIsWeb) return;
     try {
-      final file = await _getSettingsFile();
-      if (file == null) return;
-      if (!await file.parent.exists()) {
-        await file.parent.create(recursive: true);
-      }
       final data = await _readSettingsJson();
       data['selected_tournament_types'] = typeNames.toList();
-
-      final tmpFile = File('${file.path}.tmp');
-      await tmpFile.writeAsString(jsonEncode(data), flush: true);
-      await tmpFile.rename(file.path);
+      await _writeSettingsJson(data);
     } catch (_) {}
   }
 
   Future<void> _doSaveConfig(String? url, String? anonKey, String? projectRef) async {
     if (kIsWeb) return;
     try {
-      final file = await _getSettingsFile();
-      if (file == null) return;
-      if (!await file.parent.exists()) {
-        await file.parent.create(recursive: true);
-      }
       final data = await _readSettingsJson();
       if (url != null) {
         data['user_supabase_url'] = url;
@@ -251,20 +241,13 @@ class SettingsService {
         data.remove('user_supabase_project_ref');
       }
 
-      final tmpFile = File('${file.path}.tmp');
-      await tmpFile.writeAsString(jsonEncode(data), flush: true);
-      await tmpFile.rename(file.path);
+      await _writeSettingsJson(data);
     } catch (_) {}
   }
 
   Future<void> _doSaveKeepalive(String? url) async {
     if (kIsWeb) return;
     try {
-      final file = await _getSettingsFile();
-      if (file == null) return;
-      if (!await file.parent.exists()) {
-        await file.parent.create(recursive: true);
-      }
       final data = await _readSettingsJson();
       if (url != null) {
         data['keepalive_registered_url'] = url;
@@ -272,17 +255,13 @@ class SettingsService {
         data.remove('keepalive_registered_url');
       }
 
-      final tmpFile = File('${file.path}.tmp');
-      await tmpFile.writeAsString(jsonEncode(data), flush: true);
-      await tmpFile.rename(file.path);
+      await _writeSettingsJson(data);
     } catch (_) {}
   }
 
   Future<void> _doSaveLinkedDevice(String name, String role, String? status) async {
     if (kIsWeb) return;
     try {
-      final file = await _getSettingsFile();
-      if (file == null) return;
       final data = await _readSettingsJson();
       final list = (data['linked_devices'] as List<dynamic>?)?.map((e) => Map<String, dynamic>.from(e as Map)).toList() ?? [];
       list.removeWhere((d) => d['name'] == name);
@@ -293,24 +272,18 @@ class SettingsService {
         'linked_at': DateTime.now().toIso8601String(),
       });
       data['linked_devices'] = list;
-      final tmpFile = File('${file.path}.tmp');
-      await tmpFile.writeAsString(jsonEncode(data), flush: true);
-      await tmpFile.rename(file.path);
+      await _writeSettingsJson(data);
     } catch (_) {}
   }
 
   Future<void> _doRemoveLinkedDevice(String name) async {
     if (kIsWeb) return;
     try {
-      final file = await _getSettingsFile();
-      if (file == null) return;
       final data = await _readSettingsJson();
       final list = (data['linked_devices'] as List<dynamic>?)?.map((e) => Map<String, dynamic>.from(e as Map)).toList() ?? [];
       list.removeWhere((d) => d['name'] == name);
       data['linked_devices'] = list;
-      final tmpFile = File('${file.path}.tmp');
-      await tmpFile.writeAsString(jsonEncode(data), flush: true);
-      await tmpFile.rename(file.path);
+      await _writeSettingsJson(data);
     } catch (_) {}
   }
 
@@ -319,16 +292,17 @@ class SettingsService {
     return (data['stream_proxy_enabled'] as bool?) ?? true;
   }
 
-  Future<void> saveStreamProxyEnabled(bool enabled) async {
+  Future<void> saveStreamProxyEnabled(bool enabled) {
+    _pendingSave = (_pendingSave ?? Future.value()).then((_) => _doSaveStreamProxyEnabled(enabled));
+    return _pendingSave!;
+  }
+
+  Future<void> _doSaveStreamProxyEnabled(bool enabled) async {
     if (kIsWeb) return;
     try {
-      final file = await _getSettingsFile();
-      if (file == null) return;
       final data = await _readSettingsJson();
       data['stream_proxy_enabled'] = enabled;
-      final tmpFile = File('${file.path}.tmp');
-      await tmpFile.writeAsString(jsonEncode(data), flush: true);
-      await tmpFile.rename(file.path);
+      await _writeSettingsJson(data);
     } catch (_) {}
   }
 
@@ -351,20 +325,27 @@ class SettingsService {
     required String host,
     required int port,
     String? instanceId,
+  }) {
+    _pendingSave = (_pendingSave ?? Future.value()).then(
+      (_) => _doSaveStreamProxyConfig(host: host, port: port, instanceId: instanceId),
+    );
+    return _pendingSave!;
+  }
+
+  Future<void> _doSaveStreamProxyConfig({
+    required String host,
+    required int port,
+    String? instanceId,
   }) async {
     if (kIsWeb) return;
     try {
-      final file = await _getSettingsFile();
-      if (file == null) return;
       final data = await _readSettingsJson();
       data['stream_proxy_host'] = host;
       data['stream_proxy_port'] = port;
       if (instanceId != null) {
         data['stream_proxy_instance_id'] = instanceId;
       }
-      final tmpFile = File('${file.path}.tmp');
-      await tmpFile.writeAsString(jsonEncode(data), flush: true);
-      await tmpFile.rename(file.path);
+      await _writeSettingsJson(data);
     } catch (_) {}
   }
 
@@ -385,7 +366,12 @@ class SettingsService {
     return 'https://api.github.com/repos/danilovsergei/wtt-youtube-organizer/releases/latest';
   }
 
-  Future<void> saveUpdateTrackUrl(String url) async {
+  Future<void> saveUpdateTrackUrl(String url) {
+    _pendingSave = (_pendingSave ?? Future.value()).then((_) => _doSaveUpdateTrackUrl(url));
+    return _pendingSave!;
+  }
+
+  Future<void> _doSaveUpdateTrackUrl(String url) async {
     final data = await _readSettingsJson();
     data['update_track_url'] = url.trim();
     await _writeSettingsJson(data);

@@ -45,6 +45,29 @@ class DevicePairingService {
   @visibleForTesting
   String? customRpcBaseUrl;
 
+  String? lastError;
+
+  String _formatHttpError(int statusCode, String body) {
+    try {
+      final decoded = jsonDecode(body);
+      if (decoded is Map) {
+        final code = decoded['code']?.toString();
+        final msg = (decoded['message'] ?? decoded['error'])?.toString();
+        final parts = <String>[
+          'HTTP $statusCode',
+          if (code != null && code.isNotEmpty) code,
+          if (msg != null && msg.isNotEmpty) msg,
+        ];
+        return parts.join(': ');
+      }
+    } catch (_) {}
+    final trimmed = body.trim();
+    if (trimmed.isNotEmpty && trimmed.length <= 120) {
+      return 'HTTP $statusCode: $trimmed';
+    }
+    return 'HTTP $statusCode';
+  }
+
   String get _rpcBaseUrl =>
       customRpcBaseUrl ?? '${ProdDatabaseService.supabaseUrl}/rest/v1/rpc';
 
@@ -89,17 +112,19 @@ class DevicePairingService {
     String? deviceName,
     Map<String, dynamic>? creatorPayload,
   }) async {
+    lastError = null;
     final name = deviceName ?? defaultDeviceName;
     final secretToken = _generateSecretToken();
 
     try {
+      // Always include p_creator_payload (even when null) so PostgREST
+      // unambiguously resolves the 3-arg create_device_pairing overload
+      // instead of returning HTTP 300 PGRST203.
       final bodyMap = <String, dynamic>{
         'p_device_name': name,
         'p_secret_token': secretToken,
+        'p_creator_payload': creatorPayload,
       };
-      if (creatorPayload != null) {
-        bodyMap['p_creator_payload'] = creatorPayload;
-      }
 
       final res = await http.post(
         Uri.parse('$_rpcBaseUrl/create_device_pairing'),
@@ -117,9 +142,11 @@ class DevicePairingService {
           expiresAt: DateTime.parse(data['expires_at']),
         );
       } else {
+        lastError = _formatHttpError(res.statusCode, res.body);
         LogService.instance.log('[PAIRING] Failed to create pairing session: ${res.statusCode} ${res.body}');
       }
     } catch (e) {
+      lastError = 'Network error: $e';
       LogService.instance.log('[PAIRING] Error creating pairing session: $e');
     }
     return null;
@@ -154,6 +181,8 @@ class DevicePairingService {
             LogService.instance.log('[PAIRING] Pairing session expired.');
             return null;
           }
+        } else {
+          LogService.instance.log('[PAIRING] Poll failed: ${res.statusCode} ${res.body}');
         }
       } catch (e) {
         LogService.instance.log('[PAIRING] Poll error: $e');
@@ -191,15 +220,18 @@ class DevicePairingService {
         } else {
           return PairingInfo(isValid: false, error: data['error'] ?? 'Invalid code');
         }
+      } else {
+        LogService.instance.log('[PAIRING] Failed to get pairing info: ${res.statusCode} ${res.body}');
+        return PairingInfo(isValid: false, error: _formatHttpError(res.statusCode, res.body));
       }
     } catch (e) {
       return PairingInfo(isValid: false, error: 'Network error: $e');
     }
-    return PairingInfo(isValid: false, error: 'Could not verify code');
   }
 
   /// Facilitating device pushes pairing payload (e.g. Cloud Sync credentials).
   Future<bool> fulfillPairing(String code, Map<String, dynamic> payload) async {
+    lastError = null;
     final cleanCode = code.replaceAll(RegExp(r'\D'), '');
     try {
       final res = await http.post(
@@ -213,9 +245,17 @@ class DevicePairingService {
 
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body);
-        return data['success'] == true;
+        final success = data['success'] == true;
+        if (!success) {
+          lastError = data['error']?.toString() ?? 'Could not link device';
+        }
+        return success;
+      } else {
+        lastError = _formatHttpError(res.statusCode, res.body);
+        LogService.instance.log('[PAIRING] Failed to fulfill pairing: ${res.statusCode} ${res.body}');
       }
     } catch (e) {
+      lastError = 'Network error: $e';
       LogService.instance.log('[PAIRING] Error fulfilling pairing: $e');
     }
     return false;

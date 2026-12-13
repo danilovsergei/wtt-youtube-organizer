@@ -178,4 +178,81 @@ void main() {
       }
     },
   );
+
+  testWidgets(
+    'E2E: Show Pairing Code sends p_creator_payload when Cloud Sync is disconnected (no PGRST203)',
+    (WidgetTester tester) async {
+      final tempDir = Directory.systemTemp.createTempSync('device_pair_pgrst_e2e_');
+      final localSettingsPath = '${tempDir.path}/settings.json';
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      Map<String, dynamic>? capturedBody;
+
+      server.listen((HttpRequest request) async {
+        request.response.headers.contentType = ContentType.json;
+        if (request.uri.path.endsWith('/create_device_pairing')) {
+          final body = await utf8.decodeStream(request);
+          final map = jsonDecode(body) as Map<String, dynamic>;
+          capturedBody = map;
+
+          if (!map.containsKey('p_creator_payload')) {
+            request.response.statusCode = 300;
+            request.response.write(jsonEncode({
+              'code': 'PGRST203',
+              'details': null,
+              'hint': 'Try renaming the parameters or the function itself in the database so function overloading can be resolved',
+              'message': 'Could not choose the best candidate function between: public.create_device_pairing(p_device_name => text, p_secret_token => text), public.create_device_pairing(p_device_name => text, p_secret_token => text, p_creator_payload => jsonb)',
+            }));
+          } else {
+            request.response.write(jsonEncode({
+              'session_id': 'sess-e2e-pgrst',
+              'code': '334455',
+              'device_name': 'Android TV',
+              'expires_at': DateTime.now().add(const Duration(minutes: 5)).toIso8601String(),
+            }));
+          }
+        } else if (request.uri.path.endsWith('/claim_device_pairing')) {
+          request.response.write(jsonEncode({'status': 'expired'}));
+        } else {
+          request.response.statusCode = 404;
+        }
+        await request.response.close();
+      });
+
+      try {
+        SettingsService.instance.customSettingsPath = localSettingsPath;
+        await UserDatabaseSyncService.instance.disconnect();
+        DevicePairingService.instance.customRpcBaseUrl =
+            'http://127.0.0.1:${server.port}/rest/v1/rpc';
+
+        await tester.pumpWidget(const MaterialApp(home: LinkedDevicesScreen()));
+        await tester.pumpAndSettle();
+
+        final showCodeBtn = find.text('Show Pairing Code');
+        expect(showCodeBtn, findsOneWidget);
+        await tester.ensureVisible(showCodeBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(showCodeBtn);
+
+        for (int i = 0; i < 20; i++) {
+          await tester.pump(const Duration(milliseconds: 150));
+          if (find.text('PAIRING CODE').evaluate().isNotEmpty) {
+            break;
+          }
+        }
+
+        expect(capturedBody, isNotNull);
+        expect(capturedBody!.containsKey('p_creator_payload'), isTrue);
+        expect(capturedBody!['p_creator_payload'], isNull);
+        expect(find.textContaining('Please check your internet connection'), findsNothing);
+        expect(find.text('PAIRING CODE'), findsOneWidget);
+        expect(find.text('334 - 455'), findsOneWidget);
+      } finally {
+        await tester.pumpWidget(const SizedBox());
+        await server.close(force: true);
+        DevicePairingService.instance.customRpcBaseUrl = null;
+        SettingsService.instance.customSettingsPath = null;
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      }
+    },
+  );
 }

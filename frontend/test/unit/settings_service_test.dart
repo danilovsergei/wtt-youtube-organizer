@@ -98,5 +98,63 @@ void main() {
       await service.savePlaybackLoadingTimeoutSeconds(10);
       expect(await service.loadPlaybackLoadingTimeoutSeconds(), 10);
     });
+
+    test('Resets cache when switching customSettingsPath and updates cache on existing-file saves', () async {
+      final secondDir = Directory.systemTemp.createTempSync('settings_test_second_');
+      final secondFile = File('${secondDir.path}/second_settings.json');
+      try {
+        secondFile.writeAsStringSync('{"selected_tournament_types":["contender"]}');
+
+        await service.saveSelectedTournamentTypeNames({'smash'});
+        expect(await service.loadSelectedTournamentTypeNames(), {'smash'});
+
+        service.customSettingsPath = secondFile.path;
+        expect(await service.loadSelectedTournamentTypeNames(), {'contender'});
+
+        await service.saveLinkedDevice(name: 'Living Room TV', role: 'peer', status: 'Active');
+        final devices = await service.loadLinkedDevices();
+        expect(devices.length, 1);
+        expect(devices.first['name'], 'Living Room TV');
+
+        service.customSettingsPath = tempFile.path;
+        expect(await service.loadSelectedTournamentTypeNames(), {'smash'});
+        expect(await service.loadLinkedDevices(), isEmpty);
+      } finally {
+        if (secondDir.existsSync()) {
+          secondDir.deleteSync(recursive: true);
+        }
+      }
+    });
+
+    test('Preserves user Supabase config across keepalive, proxy, update URL saves, and cold reload', () async {
+      // Simulate startup settings read populating _cachedSettings before Cloud Sync login.
+      expect(await service.loadSelectedTournamentTypeNames(), isEmpty);
+
+      await service.saveUserSupabaseConfig(
+        url: 'https://userproj.supabase.co',
+        anonKey: 'sb_anon_123',
+        projectRef: 'userproj',
+      );
+      await service.saveKeepaliveRegisteredUrl('https://userproj.supabase.co');
+      await service.saveStreamProxyConfig(
+        host: '192.168.31.49',
+        port: 8080,
+        instanceId: 'srv-1',
+      );
+      await service.saveUpdateTrackUrl('http://192.168.31.49:8080/api/updates/latest');
+
+      // Simulate cold restart after an APK update by clearing the in-memory cache.
+      service.customSettingsPath = tempFile.path;
+
+      expect(await service.loadUserSupabaseConfig(), {
+        'url': 'https://userproj.supabase.co',
+        'anon_key': 'sb_anon_123',
+        'project_ref': 'userproj',
+      });
+      expect(await service.loadKeepaliveRegisteredUrl(), 'https://userproj.supabase.co');
+      expect(await service.loadStreamProxyHost(), '192.168.31.49');
+      expect(await service.loadStreamProxyPort(), 8080);
+      expect(await service.loadUpdateTrackUrl(), 'http://192.168.31.49:8080/api/updates/latest');
+    });
   });
 }

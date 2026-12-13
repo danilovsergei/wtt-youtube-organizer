@@ -198,5 +198,91 @@ void main() {
       expect(info.creatorPayload!['project_url'], 'https://laptop.supabase.co');
       expect(info.creatorPayload!['anon_key'], 'key_laptop');
     });
+
+    test('createPairingSession always sends p_creator_payload key when null to avoid PostgREST PGRST203 ambiguity', () async {
+      Map<String, dynamic>? capturedBody;
+
+      server.listen((HttpRequest request) async {
+        request.response.headers.contentType = ContentType.json;
+        if (request.uri.path.endsWith('/create_device_pairing')) {
+          final body = await utf8.decodeStream(request);
+          final map = jsonDecode(body) as Map<String, dynamic>;
+          capturedBody = map;
+
+          if (!map.containsKey('p_creator_payload')) {
+            request.response.statusCode = 300;
+            request.response.write(jsonEncode({
+              'code': 'PGRST203',
+              'details': null,
+              'hint': 'Try renaming the parameters or the function itself in the database so function overloading can be resolved',
+              'message': 'Could not choose the best candidate function between: public.create_device_pairing(p_device_name => text, p_secret_token => text), public.create_device_pairing(p_device_name => text, p_secret_token => text, p_creator_payload => jsonb)',
+            }));
+          } else {
+            expect(map['p_creator_payload'], isNull);
+            request.response.write(jsonEncode({
+              'session_id': 'uuid-pgrst-fix',
+              'code': '554433',
+              'device_name': 'Android Phone',
+              'expires_at': DateTime.now().add(const Duration(minutes: 5)).toIso8601String(),
+            }));
+          }
+        } else {
+          request.response.statusCode = 404;
+        }
+        await request.response.close();
+      });
+
+      final session = await DevicePairingService.instance.createPairingSession(
+        deviceName: 'Android Phone',
+      );
+
+      expect(capturedBody, isNotNull);
+      expect(capturedBody!.containsKey('p_creator_payload'), isTrue);
+      expect(capturedBody!['p_creator_payload'], isNull);
+      expect(session, isNotNull);
+      expect(session!.sessionId, 'uuid-pgrst-fix');
+      expect(session.code, '554433');
+    });
+
+    test('surfaces HTTP status and error codes instead of generic errors on non-200 RPC responses', () async {
+      server.listen((HttpRequest request) async {
+        request.response.headers.contentType = ContentType.json;
+        if (request.uri.path.endsWith('/create_device_pairing')) {
+          request.response.statusCode = 300;
+          request.response.write(jsonEncode({
+            'code': 'PGRST203',
+            'message': 'Could not choose the best candidate function',
+          }));
+        } else if (request.uri.path.endsWith('/get_device_pairing_info')) {
+          request.response.statusCode = 500;
+          request.response.write(jsonEncode({
+            'code': 'XX000',
+            'message': 'Database error',
+          }));
+        } else if (request.uri.path.endsWith('/fulfill_device_pairing')) {
+          request.response.statusCode = 502;
+          request.response.write('Bad Gateway');
+        } else {
+          request.response.statusCode = 404;
+        }
+        await request.response.close();
+      });
+
+      final session = await DevicePairingService.instance.createPairingSession(
+        deviceName: 'Android Phone',
+      );
+      expect(session, isNull);
+      expect(DevicePairingService.instance.lastError, contains('HTTP 300'));
+      expect(DevicePairingService.instance.lastError, contains('PGRST203'));
+
+      final info = await DevicePairingService.instance.getPairingInfo('123456');
+      expect(info.isValid, isFalse);
+      expect(info.error, contains('HTTP 500'));
+      expect(info.error, contains('XX000'));
+
+      final ok = await DevicePairingService.instance.fulfillPairing('123456', {'action': 'link_only'});
+      expect(ok, isFalse);
+      expect(DevicePairingService.instance.lastError, contains('HTTP 502'));
+    });
   });
 }

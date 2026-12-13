@@ -117,9 +117,12 @@ class _LinkedDevicesScreenState extends State<LinkedDevicesScreen> {
     if (!mounted) return;
 
     if (session == null) {
+      final detail = DevicePairingService.instance.lastError;
       setState(() {
         _isCreatingSession = false;
-        _receiveErrorMessage = 'Failed to generate pairing code. Please check your internet connection.';
+        _receiveErrorMessage = (detail != null && detail.isNotEmpty)
+            ? 'Failed to generate pairing code ($detail).'
+            : 'Failed to generate pairing code. Please check your internet connection.';
       });
       return;
     }
@@ -305,8 +308,11 @@ class _LinkedDevicesScreenState extends State<LinkedDevicesScreen> {
         );
       }
     } else {
+      final detail = DevicePairingService.instance.lastError;
       setState(() {
-        _pairingErrorMessage = 'Failed to link device. The code may have expired.';
+        _pairingErrorMessage = (detail != null && detail.isNotEmpty)
+            ? 'Failed to link device ($detail).'
+            : 'Failed to link device. The code may have expired.';
       });
     }
   }
