@@ -235,5 +235,163 @@ void main() {
       await retryServer.stop();
       await retryUpstream.close(force: true);
     });
+
+    test('GET /api/updates/latest serves newer universal APK when pixel9 APK is stale (prevents update loop)', () async {
+      final tempDir = Directory.systemTemp.createTempSync('wtt_updates_stale_');
+      final feedServer = WttStreamingServer(
+        httpPort: 18094,
+        udpPort: 18095,
+        binDirsOverride: [tempDir.path],
+      );
+      try {
+        final now = DateTime.now();
+        final staleTime = now.subtract(const Duration(days: 1));
+        final nowEpoch = (now.millisecondsSinceEpoch / 1000).round();
+
+        final pixel9File = File('${tempDir.path}/wtt-organizer-pixel9.apk')..writeAsBytesSync([1, 2, 3]);
+        pixel9File.setLastModifiedSync(staleTime);
+
+        final universalFile = File('${tempDir.path}/wtt-organizer-release.apk')..writeAsBytesSync([4, 5, 6]);
+        universalFile.setLastModifiedSync(now);
+
+        File('${tempDir.path}/.build_version.json').writeAsStringSync(jsonEncode({
+          'build_number': '$nowEpoch',
+          'git_commit': 'abc1234',
+          'timestamp': nowEpoch,
+        }));
+
+        await feedServer.start();
+
+        final client = HttpClient();
+        final req = await client.getUrl(Uri.parse('http://127.0.0.1:18094/api/updates/latest'));
+        final resp = await req.close();
+        final body = await resp.transform(utf8.decoder).join();
+        client.close();
+
+        expect(resp.statusCode, equals(HttpStatus.ok));
+        final json = jsonDecode(body) as Map<String, dynamic>;
+        expect(json['download_url'], endsWith('/download/wtt-organizer-release.apk'));
+        expect(json['build_number'], equals('$nowEpoch'));
+        expect(json['git_commit'], equals('abc1234'));
+      } finally {
+        await feedServer.stop();
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      }
+    });
+
+    test('GET /api/updates/latest uses per-APK version sidecar and prefers fresh pixel9 for phone and universal over stale tv for target=tv', () async {
+      final tempDir = Directory.systemTemp.createTempSync('wtt_updates_sidecar_');
+      final feedServer = WttStreamingServer(
+        httpPort: 18096,
+        udpPort: 18097,
+        binDirsOverride: [tempDir.path],
+      );
+      try {
+        final now = DateTime.now();
+        final staleTvTime = now.subtract(const Duration(days: 2));
+        final universalTime = now.subtract(const Duration(minutes: 10));
+
+        final tvFile = File('${tempDir.path}/wtt-organizer-tv.apk')..writeAsBytesSync([1]);
+        tvFile.setLastModifiedSync(staleTvTime);
+
+        final universalFile = File('${tempDir.path}/wtt-organizer-release.apk')..writeAsBytesSync([2]);
+        universalFile.setLastModifiedSync(universalTime);
+        File('${tempDir.path}/.wtt-organizer-release.apk.version.json').writeAsStringSync(jsonEncode({
+          'build_number': '1797062000',
+          'git_commit': 'rel1111',
+          'timestamp': 1797062000,
+          'apk': 'wtt-organizer-release.apk',
+        }));
+
+        final pixel9File = File('${tempDir.path}/wtt-organizer-pixel9.apk')..writeAsBytesSync([3]);
+        pixel9File.setLastModifiedSync(now);
+        File('${tempDir.path}/.wtt-organizer-pixel9.apk.version.json').writeAsStringSync(jsonEncode({
+          'build_number': '1797062999',
+          'git_commit': 'pix2222',
+          'timestamp': 1797062999,
+          'apk': 'wtt-organizer-pixel9.apk',
+        }));
+
+        await feedServer.start();
+
+        final client = HttpClient();
+
+        final phoneReq = await client.getUrl(Uri.parse('http://127.0.0.1:18096/api/updates/latest'));
+        final phoneResp = await phoneReq.close();
+        final phoneJson = jsonDecode(await phoneResp.transform(utf8.decoder).join()) as Map<String, dynamic>;
+        expect(phoneResp.statusCode, equals(HttpStatus.ok));
+        expect(phoneJson['download_url'], endsWith('/download/wtt-organizer-pixel9.apk'));
+        expect(phoneJson['build_number'], equals('1797062999'));
+        expect(phoneJson['git_commit'], equals('pix2222'));
+
+        final tvReq = await client.getUrl(Uri.parse('http://127.0.0.1:18096/api/updates/latest?target=tv'));
+        final tvResp = await tvReq.close();
+        final tvJson = jsonDecode(await tvResp.transform(utf8.decoder).join()) as Map<String, dynamic>;
+        expect(tvResp.statusCode, equals(HttpStatus.ok));
+        expect(tvJson['download_url'], endsWith('/download/wtt-organizer-release.apk'));
+        expect(tvJson['build_number'], equals('1797062000'));
+        expect(tvJson['git_commit'], equals('rel1111'));
+
+        client.close();
+      } finally {
+        await feedServer.stop();
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      }
+    });
+
+    test('GET /api/updates/latest ignores emulator/debug APKs and prefers server sidecar over .server_build_version.json', () async {
+      final tempDir = Directory.systemTemp.createTempSync('wtt_updates_ignore_');
+      final feedServer = WttStreamingServer(
+        httpPort: 18098,
+        udpPort: 18099,
+        binDirsOverride: [tempDir.path],
+      );
+      try {
+        final now = DateTime.now();
+        final earlier = now.subtract(const Duration(minutes: 10));
+
+        final pixel9File = File('${tempDir.path}/wtt-organizer-pixel9.apk')..writeAsBytesSync([1]);
+        pixel9File.setLastModifiedSync(earlier);
+        File('${tempDir.path}/.wtt-organizer-pixel9.apk.version.json').writeAsStringSync(jsonEncode({
+          'build_number': '1797062500',
+          'git_commit': 'pix1111',
+          'timestamp': 1797062500,
+          'apk': 'wtt-organizer-pixel9.apk',
+        }));
+
+        // Newer emulator & debug APKs must NEVER be served to phones/TVs
+        final emuFile = File('${tempDir.path}/wtt-organizer-emulator.apk')..writeAsBytesSync([2]);
+        emuFile.setLastModifiedSync(now);
+        final dbgFile = File('${tempDir.path}/wtt-organizer.apk')..writeAsBytesSync([3]);
+        dbgFile.setLastModifiedSync(now);
+
+        final srvFile = File('${tempDir.path}/wtt-server.apk')..writeAsBytesSync([4]);
+        srvFile.setLastModifiedSync(now);
+        File('${tempDir.path}/.server_build_version.json').writeAsStringSync(jsonEncode({
+          'build_number': '1797000001',
+          'git_commit': 'old0000',
+        }));
+        File('${tempDir.path}/.wtt-server.apk.version.json').writeAsStringSync(jsonEncode({
+          'build_number': '1797063333',
+          'git_commit': 'srv3333',
+        }));
+
+        await feedServer.start();
+
+        final client = HttpClient();
+        final req = await client.getUrl(Uri.parse('http://127.0.0.1:18098/api/updates/latest'));
+        final resp = await req.close();
+        final json = jsonDecode(await resp.transform(utf8.decoder).join()) as Map<String, dynamic>;
+        client.close();
+
+        expect(resp.statusCode, equals(HttpStatus.ok));
+        expect(json['download_url'], endsWith('/download/wtt-organizer-pixel9.apk'));
+        expect(json['build_number'], equals('1797062500'));
+        expect(json['server_build_number'], equals('1797063333'));
+      } finally {
+        await feedServer.stop();
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      }
+    });
   });
 }

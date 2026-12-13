@@ -25,6 +25,7 @@ class WttStreamingServer {
   final String instanceId;
   final String hostname;
   final Future<Map<String, dynamic>> Function(String videoId)? manifestExtractorOverride;
+  final List<String>? binDirsOverride;
 
   HttpServer? _httpServer;
   RawDatagramSocket? _udpSocket;
@@ -52,6 +53,7 @@ class WttStreamingServer {
     String? instanceId,
     String? hostname,
     this.manifestExtractorOverride,
+    this.binDirsOverride,
     this.logCallback,
   })  : instanceId = instanceId ?? _generateInstanceId(),
         hostname = hostname ?? Platform.localHostname;
@@ -164,7 +166,6 @@ class WttStreamingServer {
         req.response.write(jsonEncode({'logs': _logs}));
         await req.response.close();
         return;
-        await _handleHealth(req);
       } else if (path.startsWith('/api/manifest/')) {
         final videoId = path.substring('/api/manifest/'.length).trim();
         await _handleManifest(req, videoId);
@@ -585,97 +586,174 @@ class WttStreamingServer {
     return name;
   }
 
+  List<String> get _binDirs =>
+      binDirsOverride ??
+      const [
+        '/home/geonix/Build/wtt-youtube-organizer/bin',
+        'bin',
+        '../bin',
+      ];
+
   Future<void> _handleUpdatesFeed(HttpRequest req) async {
     final host = req.headers.value('host') ?? '127.0.0.1:$httpPort';
     final scheme = req.uri.scheme.isNotEmpty ? req.uri.scheme : 'http';
     final baseUrl = '$scheme://$host';
 
-    final binDirs = [
-      '/home/geonix/Build/wtt-youtube-organizer/bin',
-      'bin',
-      '../bin',
-    ];
+    final binDirs = _binDirs;
     DateTime latestModified = DateTime.fromMillisecondsSinceEpoch(0);
     DateTime serverModified = DateTime.fromMillisecondsSinceEpoch(0);
-    String? pixel9Apk;
-    String? tvApk;
-    String? universalApk;
-    String? serverApk;
+    final seenNames = <String>{};
+
+    _ApkCandidate? pixel9Candidate;
+    _ApkCandidate? tvCandidate;
+    _ApkCandidate? universalCandidate;
+    _ApkCandidate? serverCandidate;
 
     for (final dir in binDirs) {
       final d = Directory(dir);
-      if (d.existsSync()) {
-        for (final entity in d.listSync()) {
-          if (entity is File && entity.path.endsWith('.apk')) {
-            final name = entity.uri.pathSegments.last;
-            final mTime = entity.lastModifiedSync();
-            if (mTime.isAfter(latestModified)) latestModified = mTime;
-            if (name.contains('server')) {
-              serverApk = '$baseUrl/download/$name';
-              if (mTime.isAfter(serverModified)) serverModified = mTime;
-            } else if (name.contains('pixel9')) {
-              pixel9Apk = '$baseUrl/download/$name';
-            } else if (name.contains('tv')) {
-              tvApk = '$baseUrl/download/$name';
-            } else if (name.contains('organizer')) {
-              universalApk = '$baseUrl/download/$name';
-            }
+      if (!d.existsSync()) continue;
+      for (final entity in d.listSync()) {
+        if (entity is! File || !entity.path.endsWith('.apk')) continue;
+        final name = entity.uri.pathSegments.last;
+        if (!seenNames.add(name)) continue;
+
+        final mTime = entity.lastModifiedSync();
+        final mtimeEpoch = (mTime.millisecondsSinceEpoch / 1000).round();
+        if (mTime.isAfter(latestModified)) latestModified = mTime;
+
+        int? sidecarBuildNum;
+        String? sidecarCommit;
+        final sidecarFile = File('$dir/.$name.version.json');
+        if (sidecarFile.existsSync()) {
+          try {
+            final stamp = jsonDecode(sidecarFile.readAsStringSync()) as Map<String, dynamic>;
+            sidecarBuildNum = int.tryParse(stamp['build_number']?.toString() ?? '');
+            sidecarCommit = stamp['git_commit']?.toString();
+          } catch (_) {}
+        }
+
+        final candidate = _ApkCandidate(
+          name: name,
+          dir: dir,
+          downloadUrl: '$baseUrl/download/$name',
+          mtime: mTime,
+          mtimeEpoch: mtimeEpoch,
+          sidecarBuildNum: sidecarBuildNum,
+          sidecarCommit: sidecarCommit,
+        );
+
+        if (name.contains('server')) {
+          if (serverCandidate == null || candidate.effectiveEpoch > serverCandidate.effectiveEpoch) {
+            serverCandidate = candidate;
+          }
+          if (mTime.isAfter(serverModified)) serverModified = mTime;
+        } else if (name.contains('pixel9')) {
+          if (pixel9Candidate == null || candidate.effectiveEpoch > pixel9Candidate.effectiveEpoch) {
+            pixel9Candidate = candidate;
+          }
+        } else if (name.contains('tv')) {
+          if (tvCandidate == null || candidate.effectiveEpoch > tvCandidate.effectiveEpoch) {
+            tvCandidate = candidate;
+          }
+        } else if (name == 'wtt-organizer-release.apk') {
+          if (universalCandidate == null || candidate.effectiveEpoch > universalCandidate.effectiveEpoch) {
+            universalCandidate = candidate;
           }
         }
       }
     }
 
+    _ApkCandidate? pickFresher(_ApkCandidate? primary, _ApkCandidate? fallback) {
+      if (primary == null) return fallback;
+      if (fallback == null) return primary;
+      if (fallback.effectiveEpoch > primary.effectiveEpoch + 5) return fallback;
+      return primary;
+    }
+
     final isTv = req.uri.queryParameters['target'] == 'tv';
-    final playerApk = isTv
-        ? (tvApk ?? pixel9Apk ?? universalApk)
-        : (pixel9Apk ?? tvApk ?? universalApk);
+    final selectedPlayer = isTv
+        ? (pickFresher(tvCandidate, universalCandidate) ?? pixel9Candidate)
+        : (pickFresher(pixel9Candidate, universalCandidate) ?? tvCandidate);
 
     int? stampedBuildNum;
     String? stampedCommit;
     int? stampedServerBuildNum;
     String? stampedServerCommit;
 
-    for (final dir in binDirs) {
-      final stampFile = File('$dir/.build_version.json');
-      if (stampFile.existsSync() && stampedBuildNum == null) {
-        try {
-          final stamp = jsonDecode(stampFile.readAsStringSync()) as Map<String, dynamic>;
-          stampedBuildNum = int.tryParse(stamp['build_number']?.toString() ?? '');
-          stampedCommit = stamp['git_commit']?.toString();
-        } catch (_) {}
-      }
-
-      final serverStampFile = File('$dir/.server_build_version.json');
-      if (serverStampFile.existsSync() && stampedServerBuildNum == null) {
-        try {
-          final stamp = jsonDecode(serverStampFile.readAsStringSync()) as Map<String, dynamic>;
-          stampedServerBuildNum = int.tryParse(stamp['build_number']?.toString() ?? '');
-          stampedServerCommit = stamp['git_commit']?.toString();
-        } catch (_) {}
+    if (selectedPlayer != null) {
+      if (selectedPlayer.sidecarBuildNum != null) {
+        stampedBuildNum = selectedPlayer.sidecarBuildNum;
+        stampedCommit = selectedPlayer.sidecarCommit;
+      } else {
+        final stampFile = File('${selectedPlayer.dir}/.build_version.json');
+        if (stampFile.existsSync()) {
+          try {
+            final stamp = jsonDecode(stampFile.readAsStringSync()) as Map<String, dynamic>;
+            final candidateNum = int.tryParse(stamp['build_number']?.toString() ?? '');
+            final candidateApk = stamp['apk']?.toString();
+            final candidateCommit = stamp['git_commit']?.toString();
+            final matchesApk = candidateApk == selectedPlayer.name ||
+                (candidateApk == null &&
+                    candidateNum != null &&
+                    (selectedPlayer.mtimeEpoch - candidateNum).abs() <= 600);
+            if (matchesApk && candidateNum != null) {
+              stampedBuildNum = candidateNum;
+              stampedCommit = candidateCommit;
+            }
+          } catch (_) {}
+        }
       }
     }
 
-    final buildTimestamp = stampedBuildNum ?? (latestModified.millisecondsSinceEpoch / 1000).round();
-    final commitStr = (stampedCommit != null && stampedCommit.isNotEmpty) ? ' • #$stampedCommit' : '';
+    if (serverCandidate?.sidecarBuildNum != null) {
+      stampedServerBuildNum = serverCandidate!.sidecarBuildNum;
+      stampedServerCommit = serverCandidate.sidecarCommit;
+    } else {
+      final serverDirs = serverCandidate != null ? [serverCandidate.dir] : binDirs;
+      for (final dir in serverDirs) {
+        final serverStampFile = File('$dir/.server_build_version.json');
+        if (serverStampFile.existsSync()) {
+          try {
+            final stamp = jsonDecode(serverStampFile.readAsStringSync()) as Map<String, dynamic>;
+            stampedServerBuildNum = int.tryParse(stamp['build_number']?.toString() ?? '');
+            stampedServerCommit = stamp['git_commit']?.toString();
+            break;
+          } catch (_) {}
+        }
+      }
+    }
 
-    final serverBuildTimestamp = stampedServerBuildNum ?? (serverModified.millisecondsSinceEpoch > 0 ? (serverModified.millisecondsSinceEpoch / 1000).round() : buildTimestamp);
-    final serverCommitStr = (stampedServerCommit != null && stampedServerCommit.isNotEmpty) ? ' • #$stampedServerCommit' : commitStr;
+    final buildTimestamp = stampedBuildNum ??
+        selectedPlayer?.mtimeEpoch ??
+        (latestModified.millisecondsSinceEpoch / 1000).round();
+    final commitStr = (stampedCommit != null && stampedCommit.isNotEmpty) ? ' • #$stampedCommit' : '';
+    final playerFormatted = formatTimestamp('$buildTimestamp');
+
+    final serverBuildTimestamp = stampedServerBuildNum ??
+        (serverModified.millisecondsSinceEpoch > 0
+            ? (serverModified.millisecondsSinceEpoch / 1000).round()
+            : buildTimestamp);
+    final serverCommitStr =
+        (stampedServerCommit != null && stampedServerCommit.isNotEmpty) ? ' • #$stampedServerCommit' : commitStr;
     final serverFormatted = formatTimestamp(serverBuildTimestamp.toString());
     final serverVerStr = serverFormatted.isNotEmpty
         ? 'v1.0.0 (Built $serverFormatted$serverCommitStr)'
         : 'v1.0.0+$serverBuildTimestamp$serverCommitStr';
+
+    final createdAtDt = selectedPlayer?.mtime ?? latestModified;
+    final notesDate = playerFormatted.isNotEmpty ? '$playerFormatted • ' : '';
 
     final payload = {
       'version': '1.0.0+$buildTimestamp',
       'version_name': '1.0.0',
       'build_number': '$buildTimestamp',
       'git_commit': stampedCommit ?? '',
-      'download_url': playerApk ?? '$baseUrl/download/wtt-organizer-pixel9.apk',
-      'server_download_url': serverApk ?? '$baseUrl/download/wtt-server.apk',
+      'download_url': selectedPlayer?.downloadUrl ?? '$baseUrl/download/wtt-organizer-pixel9.apk',
+      'server_download_url': serverCandidate?.downloadUrl ?? '$baseUrl/download/wtt-server.apk',
       'server_build_number': '$serverBuildTimestamp',
       'server_version': serverVerStr,
-      'notes': 'Workstation dev build (Dec 10 • $buildTimestamp$commitStr)',
-      'created_at': latestModified.toIso8601String(),
+      'notes': 'Workstation dev build ($notesDate$buildTimestamp$commitStr)',
+      'created_at': createdAtDt.toIso8601String(),
     };
 
     req.response.headers.contentType = ContentType.json;
@@ -686,11 +764,7 @@ class WttStreamingServer {
 
   Future<void> _handleDownload(HttpRequest req, String filename) async {
     final clean = filename.replaceAll('..', '').replaceAll('/', '');
-    final binDirs = [
-      '/home/geonix/Build/wtt-youtube-organizer/bin',
-      'bin',
-      '../bin',
-    ];
+    final binDirs = _binDirs;
     File? targetFile;
     for (final dir in binDirs) {
       final f = File('$dir/$clean');
@@ -718,4 +792,26 @@ class WttStreamingServer {
     await req.response.close();
   }
 
+}
+
+class _ApkCandidate {
+  final String name;
+  final String dir;
+  final String downloadUrl;
+  final DateTime mtime;
+  final int mtimeEpoch;
+  final int? sidecarBuildNum;
+  final String? sidecarCommit;
+
+  int get effectiveEpoch => sidecarBuildNum ?? mtimeEpoch;
+
+  _ApkCandidate({
+    required this.name,
+    required this.dir,
+    required this.downloadUrl,
+    required this.mtime,
+    required this.mtimeEpoch,
+    this.sidecarBuildNum,
+    this.sidecarCommit,
+  });
 }
