@@ -1,0 +1,88 @@
+{
+  "prod_regexes": [
+    "^frontend/lib/.*\\.dart$",
+    "^wtt_server/(lib|bin)/.*\\.dart$",
+    "^cmd/.*\\.go$",
+    "^wtt_api/.*\\.go$",
+    "^db/.*\\.go$",
+    "^florence_extractor/(?!(.*/)?(test_.*|.*_test)\\.py$).*\\.py$"
+  ],
+  "test_regexes": [
+    "^frontend/test/.*\\.dart$",
+    "^frontend/integration_test/.*\\.dart$",
+    "^wtt_server/test/.*\\.dart$",
+    ".*_test\\.go$",
+    "^florence_extractor/(.*/)?(test_.*|.*_test)\\.py$"
+  ],
+  "ignored_regexes": [
+    "^wtt_server/\\.dart_tool/",
+    "(^|/)__pycache__/",
+    "\\.pyc$"
+  ],
+  "high_risk_path_regexes": [
+    "^db/",
+    "\\.sql$",
+    "(^|/)migrations/",
+    "\\.(keystore|jks)$",
+    "^frontend/build_android\\.sh$",
+    "^frontend/build_flatpak\\.sh$",
+    "^wtt_server_app/build_server\\.sh$",
+    "^wtt_server/deploy_local\\.sh$",
+    "^\\.github/workflows/"
+  ],
+  "artifact_checks": [
+    {
+      "name": "wtt-streaming-server",
+      "source_match": "^wtt_server/(lib|bin)/.*\\.dart$",
+      "artifact_path": "/home/geonix/bin/wtt-streaming-server",
+      "systemd_user_service": "wtt_stream_proxy.service",
+      "hint": "Run ./wtt_server/deploy_local.sh to recompile and restart wtt_stream_proxy.service."
+    },
+    {
+      "name": "android-pixel9-apk",
+      "source_match": "^frontend/lib/.*\\.dart$",
+      "artifact_path": "bin/wtt-organizer-pixel9.apk",
+      "hint": "Run ./frontend/build_android.sh --pixel9"
+    },
+    {
+      "name": "android-release-apk",
+      "source_match": "^frontend/lib/.*\\.dart$",
+      "artifact_path": "bin/wtt-organizer-release.apk",
+      "hint": "Run ./frontend/build_android.sh"
+    },
+    {
+      "name": "flatpak-bundle",
+      "source_match": "^frontend/lib/.*\\.dart$",
+      "artifact_path": "bin/wtt.flatpak",
+      "hint": "Run ./frontend/build_flatpak.sh"
+    },
+    {
+      "name": "wtt-server-apk",
+      "source_match": "^wtt_server_app/lib/.*\\.dart$",
+      "artifact_path": "bin/wtt-server.apk",
+      "hint": "Run ./wtt_server_app/build_server.sh"
+    }
+  ],
+  "suites": [
+    {
+      "name": "frontend",
+      "match": "^frontend/",
+      "command": "cd frontend && /home/geonix/Build/flutter/bin/flutter test test/unit/ test/widgets/ test/f5_refresh_test.dart"
+    },
+    {
+      "name": "wtt_server",
+      "match": "^wtt_server/",
+      "command": "cd wtt_server && /home/geonix/Build/flutter/bin/dart test"
+    },
+    {
+      "name": "go",
+      "match": "^(cmd|wtt_api|db)/",
+      "command": "./cmd/verify_go.sh"
+    },
+    {
+      "name": "ml_extractor",
+      "match": "^florence_extractor/",
+      "command": "./florence_extractor/verify_ml.sh"
+    }
+  ]
+}

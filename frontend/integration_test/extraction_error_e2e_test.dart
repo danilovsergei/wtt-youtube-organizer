@@ -70,5 +70,15 @@ void main() {
 
     // Error overlay should be dismissed and loading resumes
     expect(find.byKey(const Key('video_error_overlay')), findsNothing, reason: 'Error overlay should dismiss upon retrying');
+
+    // Allow retried _loadVideo() to finish and unmount cleanly before test teardown.
+    for (int i = 0; i < 15; i++) {
+      await tester.pump(const Duration(milliseconds: 200));
+      if (find.byKey(const Key('match_loading_overlay')).evaluate().isEmpty) {
+        break;
+      }
+    }
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(milliseconds: 200));
   });
 }

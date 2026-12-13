@@ -17,6 +17,7 @@ import 'package:flutter_app/data/database_service.dart';
 import 'package:flutter_app/data/local_database.dart';
 import 'package:flutter_app/video/ytdlp/ytdlp_service.dart';
 import 'package:flutter_app/video/ytdlp/test_ytdlp.dart';
+import 'package:flutter_app/services/proxy_discovery_service.dart';
 
 final Uint8List _transparentPng = Uint8List.fromList(<int>[
   0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
@@ -137,6 +138,11 @@ void main() {
       localVideoPath: localVideo,
       mockAudioUrl: localAudio,
       mockResolutions: [1080, 720, 480],
+    );
+    ProxyDiscoveryService.instance.setServerForTest(
+      host: '127.0.0.1',
+      port: 8080,
+      verified: true,
     );
 
     // 2. Initialize local database and pre-load schedule

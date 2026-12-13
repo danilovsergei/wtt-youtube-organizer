@@ -56,6 +56,8 @@ run_with_watchdog "🧪 2/4: Running Unit Tests..." $FLUTTER_BIN test test/unit/
 
 run_with_watchdog "📱 3/4: Running Responsive & Widget Tests..." $FLUTTER_BIN test test/widgets/ test/f5_refresh_test.dart
 
+run_with_watchdog "📡 4/4: Running WTT Streaming Server Unit Tests..." bash -c "cd '$DIR/../wtt_server' && /home/geonix/Build/flutter/bin/dart test"
+
 if [ "$1" != "--no-e2e" ]; then
     export PATH="/usr/lib/llvm/22/bin:$PATH"
     export DISPLAY="${DISPLAY:-:0}"

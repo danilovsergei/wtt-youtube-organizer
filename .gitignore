@@ -32,3 +32,5 @@ frontend/android/app/src/main/jniLibs/
 *.env
 
 docker_temp_context/
+**/__pycache__/
+*.pyc

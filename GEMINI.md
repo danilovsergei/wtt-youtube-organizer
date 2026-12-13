@@ -1,19 +1,10 @@
-# Remote-First Execution Directive
+# Execution Environment Directive
 
-You are operating in a remote-first development environment. You MUST NOT execute any shell commands, scripts, builds, system checks, or file modifications on the local machine.
-
-Whenever you need to run a command, inspect the system, or perform any development or administrative task, you MUST use the SSH MCP tool to execute it remotely.
-
-**Mandatory Connection Details:**
-- Target Host: geonix-rt.tplinkdns.com
-- Target Port: 5023
-- Target User: geonix
+If your agent session is running **on a separate client machine** (where `/home/geonix/Build/wtt-youtube-organizer` is remote), execute commands, builds, and file edits on the Debian host via SSH (`geonix@geonix-rt.tplinkdns.com`, port `5023`). When your workspace/shell is already directly on the Debian host (`hostname` is `gentoo` and `/home/geonix/Build/wtt-youtube-organizer` is local), run commands directly in that workspace.
 
 **Project Context & Execution Rules:**
 - Working Directory: `/home/geonix/Build/wtt-youtube-organizer`
-- Python Environment: All Python file executions, script runs, and package installations MUST utilize the virtual environment located at `/home/geonix/Build/wtt-youtube-organizer/.venv`. Do not use the global system Python.
-
-Assume all project files, dependencies, and development environments reside on this remote host. Structure all tool calls to strictly use the connection parameters listed above. If a command fails, troubleshoot it within the context of the remote Debian environment, not the local system.
+- Python Environment: Use `/home/geonix/Build/wtt-youtube-organizer/.venv` for CLI tools and `/home/geonix/Build/wtt-youtube-organizer/qwen_venv` for `florence_extractor` ML tests (`./florence_extractor/verify_ml.sh`). Do not use the global system Python.
 
 **MinerU 2.5-Pro OCR Training Process:**
 1. `train_mineru.sh` (or `train_mineru.py`) fine-tunes the production model (using `opendatalab/MinerU2.5-Pro-2605-1.2B` base model) against the data in `florence_extractor/test_data_sample.csv`.
@@ -59,9 +50,12 @@ Assume all project files, dependencies, and development environments reside on t
   3. Re-issue the upstream range request once.
   4. Never pass a 403/410 error down to the client player without executing this self-healing retry.
 
-### 🔄 In-App Updates & Two-Track Release Invariant
-- **Configurable Update Source**: The player app provides a configurable update feed URL in Settings (defaulting to GitHub Releases `releases/latest`). Users can change this feed to custom build feeds or GitHub Actions workflow artifact endpoints to test internal builds from every commit.
+### 🔄 In-App Updates, Pairing & Settings Invariants
+- **Configurable Update Source**: The player app provides a configurable update feed URL in Settings (defaulting to GitHub Releases `releases/latest`). Users can change this feed to custom build feeds or local proxy endpoints to test internal builds.
+- **Per-APK Update Feed Accuracy**: `frontend/build_android.sh` writes per-APK sidecar stamps (`bin/.<apk>.version.json`) in addition to `bin/.build_version.json`. `wtt_server` (`/api/updates/latest`) MUST select the freshest compatible APK and report `build_number` / `git_commit` strictly from that selected APK's sidecar (never mixing a newer APK's `build_number` with a stale APK's `download_url`). Whenever `wtt_server/` changes, deploy with `./wtt_server/deploy_local.sh`.
 - **Regression Guard**: Any update check MUST NOT hardcode external `.apk` downloads into Play Store builds. Downloads must be launched through the system browser via `LaunchMode.externalApplication`.
+- **Device Pairing RPC Overload Disambiguation**: `DevicePairingService.createPairingSession()` MUST always include `'p_creator_payload': creatorPayload` (even when `null`) so PostgREST unambiguously resolves the 3-arg `create_device_pairing` function instead of returning `HTTP 300 PGRST203`.
+- **Settings Cache Consistency**: All `SettingsService` save helpers MUST persist via `_writeSettingsJson(data)` so `_cachedSettings` never diverges from disk.
 
 ### 🔄 Tournament & Match Refresh Invariants
 - **`FilterController.fetchData()` must reload matches**: When `fetchData()` is invoked (via F5, Ctrl+R, or UI Quick Menu), it MUST clear `_loadedTournamentIds` and re-fetch `DatabaseService.instance.fetchTournamentMatches(...)` for the currently selected tournament and previously loaded tournaments.
@@ -70,8 +64,21 @@ Assume all project files, dependencies, and development environments reside on t
 
 ## Mandatory Testing & Zero-Regression Pipeline
 
-Every code change in this repository is governed by an automated `AfterAgent` verification pipeline:
+Every code change in this repository is governed by Antigravity lifecycle hooks (`~/.gemini/config/hooks.json` + `.agents/delivery.json`) and local git hooks:
 
-1. **Mandatory Test Coverage:** Whenever you modify production code, you **must** either create a new test file or extend an existing unit/E2E test file with new test cases before finishing your turn. Finishing a turn without adding test coverage will be automatically rejected by the `AfterAgent` hook.
-2. **Append-Only Existing Tests:** When extending an existing committed test file, **only append new `test(...)` / `def test_*` blocks**. Never delete, weaken, mock out, or alter existing test lines—a `BeforeTool` and `AfterAgent` diff guard will block any removal or modification of existing test lines unless the user specifies `@allow-test-edit`.
-3. **Red-Green Verification:** Your new test cases must **fail** against `HEAD` production code and **pass** with your new production code. Do not write trivial/hollow assertions.
+1. **Mandatory Test Coverage & Auto-Run (`Stop` hook):** Whenever production or test files change, affected subproject test suites run automatically, per-subproject test coverage is enforced, and stale binaries/APKs or stray cache files trigger a reminder (unless `@skip-test-gate` is explicitly included by the user).
+2. **Permission Gate on Existing Tests & High-Risk Paths (`PreToolUse` `force_ask`):** Extending committed test files by appending new `test(...)` / `def test_*` blocks is allowed without prompting. Modifying or deleting existing committed test assertions, running destructive commands, or editing protected paths (`db/`, `*.sql`, `migrations/`, keystores, build/deploy scripts) triggers an interactive user confirmation prompt (`force_ask`).
+3. **Instant Static Feedback (`PostToolUse` hook):** Every `.dart`, `.py` (in-memory `ast.parse`), `.sh`, `.json`, and `.go` edit is checked immediately for syntax/type errors.
+4. **Red-Green Verification:** New bugfix/feature test cases must fail against `HEAD` production code and pass with the new production code. Run `./verify_all.sh` (or `./verify_all.sh --live` when touching RPCs or update feeds) for full local verification.
+5. **Mandatory Post-Change Artifact Rebuilds (Component-Scoped):** Whenever production code changes in a component (after tests pass, unless the user explicitly says to skip builds), rebuild that component's deployable artifacts before concluding:
+   - **UI / Frontend (`frontend/lib/`):** Rebuild sequentially (never in parallel, because `build_flatpak.sh` runs `flutter clean` in Docker):
+     1. `./frontend/build_flatpak.sh` (rebuilds `bin/wtt.flatpak` and reinstalls the local user Flatpak)
+     2. `./frontend/build_android.sh` (rebuilds `bin/wtt-organizer-release.apk` + sidecar)
+     3. `./frontend/build_android.sh --pixel9` (rebuilds `bin/wtt-organizer-pixel9.apk` + sidecar)
+   - **Desktop Streaming Server (`wtt_server/`):** Run `./wtt_server/deploy_local.sh` (`/home/geonix/bin/wtt-streaming-server` + restart `wtt_stream_proxy.service`).
+   - **Android Server Companion (`wtt_server_app/`):** Run `./wtt_server_app/build_server.sh` (`bin/wtt-server.apk`).
+   - Pure test/docs/CI-only edits do not require binary rebuilds.
+
+### Structured Delivery Workflow
+- **Bug fixes:** Strictly follow `reproduce -> write failing test (Red) -> fix -> verify (Green)`. Never mask HTTP/RPC errors behind generic UI messages.
+- **Multi-file features:** Use `/plan` or `/grill-me` upfront to settle design and acceptance tests before editing, and `/boost` when deeper verification is desired.
