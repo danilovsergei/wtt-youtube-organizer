@@ -110,7 +110,10 @@ var (
 	cudaDeviceID     int
 	getCookies       bool
 	modelName          string
-	concurrencyWorkers int = 2
+	concurrencyWorkers  int = 2
+	processLiveStreams  bool
+	liveVideoID         string
+	liveIntervalMinutes int
 )
 
 func getCudaDevices() []string {
@@ -316,6 +319,9 @@ func initCmd(flags *pflag.FlagSet) {
 	flags.StringVar(&modelName, "model", "mineru", "The model to use for extraction (e.g. mineru, qwen)")
 	flags.IntVarP(&concurrencyWorkers, "concurrency", "j", 2, "Number of concurrent video extraction workers (default: 2)")
 	flags.BoolVar(&alignRecent, "align_recent", false, "Run periodic alignment check on tournaments with Round Match entries from the last 2 days")
+	flags.BoolVar(&processLiveStreams, "process_live_streams", false, "Discover and incrementally scan currently active YouTube live streams")
+	flags.StringVar(&liveVideoID, "live_video_id", "", "Scan a specific live YouTube video ID incrementally (used with --process_live_streams)")
+	flags.IntVar(&liveIntervalMinutes, "live_interval_minutes", 0, "Skip live stream if checked within this many minutes (0 = always scan)")
 }
 
 // buildContainerArgs constructs the additional arguments to be passed to the Docker container
@@ -473,6 +479,10 @@ func runMatchFinder(extraArgs []string) error {
 
 	if alignRecent {
 		return runPeriodicRecentAlignment()
+	}
+
+	if processLiveStreams {
+		return runProcessLiveStreams(containerArgs)
 	}
 
 	// Handle --add_new_streams mode
@@ -1169,13 +1179,16 @@ func buildDockerRunArgs(imageName, outputDir string, videoGID, renderGID int, co
 		}
 	}
 
-	// Mount output dir and log dir for cropped images
+	// Mount output dir, log dir for cropped images, and live_state dir
 	cropLogDir := getCropLogDir()
 	os.MkdirAll(cropLogDir, 0755)
+	liveStateDir := getLiveStateDir()
+	os.MkdirAll(liveStateDir, 0755)
 
 	args = append(args,
 		"-v", fmt.Sprintf("%s:/output", outputDir),
-		"-v", fmt.Sprintf("%s:/log", cropLogDir))
+		"-v", fmt.Sprintf("%s:/log", cropLogDir),
+		"-v", fmt.Sprintf("%s:/live_state", liveStateDir))
 
 	// Mapped HuggingFace Cache
     args = append(args, "-v", "/home/geonix/.config/wtt-youtube-organizer/cache:/root/.cache/huggingface")
@@ -1215,6 +1228,170 @@ func buildDockerRunArgsNoOutput(imageName string, videoGID, renderGID int, conta
 	return args
 }
 
+
+func getLiveStateDir() string {
+	return filepath.Join(config.GetProjectConfigDir(), "live_state")
+}
+
+type liveStreamOptions struct {
+	videoID         string
+	stateDir        string
+	intervalMinutes int
+	containerArgs   []string
+}
+
+type liveProcessorDeps struct {
+	runDocker     func(outputFile string, containerArgs []string) error
+	importJSON    func(jsonFilePath string) error
+	markEndedLive func(activeIDs []string) (int64, error)
+}
+
+func runProcessLiveStreams(containerArgs []string) error {
+	return processLiveStreamsWithDeps(
+		liveStreamOptions{
+			videoID:         strings.TrimSpace(liveVideoID),
+			stateDir:        getLiveStateDir(),
+			intervalMinutes: liveIntervalMinutes,
+			containerArgs:   containerArgs,
+		},
+		liveProcessorDeps{
+			runDocker:     runDockerContainer,
+			importJSON:    importer.ImportMatchesFromJSON,
+			markEndedLive: importer.MarkEndedLiveVideosProcessingFromEnv,
+		},
+	)
+}
+
+func shouldThrottleLiveScan(stateDir, videoID string, intervalMinutes int) bool {
+	if intervalMinutes <= 0 {
+		return false
+	}
+	data, err := os.ReadFile(filepath.Join(stateDir, videoID+".json"))
+	if err != nil {
+		return false
+	}
+	var st struct {
+		LastCheckedAt int64 `json:"last_checked_at"`
+	}
+	if err := json.Unmarshal(data, &st); err != nil || st.LastCheckedAt <= 0 {
+		return false
+	}
+	elapsed := time.Since(time.Unix(st.LastCheckedAt, 0))
+	return elapsed < time.Duration(intervalMinutes)*time.Minute
+}
+
+func processLiveStreamsWithDeps(opts liveStreamOptions, deps liveProcessorDeps) error {
+	if err := os.MkdirAll(opts.stateDir, 0755); err != nil {
+		return fmt.Errorf("failed to create live state dir: %w", err)
+	}
+	tmpDir, err := os.MkdirTemp("", "matchfinder-live-")
+	if err != nil {
+		return fmt.Errorf("failed to create temp dir: %w", err)
+	}
+	defer os.RemoveAll(tmpDir)
+	_ = os.Chmod(tmpDir, 0777)
+
+	type liveEntry struct {
+		VideoID    string `json:"video_id"`
+		VideoTitle string `json:"video_title"`
+	}
+
+	var discovered []liveEntry
+	explicitTarget := opts.videoID != ""
+	if explicitTarget {
+		discovered = []liveEntry{{VideoID: opts.videoID}}
+	} else {
+		discoverJSON := filepath.Join(tmpDir, "discover_live.json")
+		args := append([]string{"--discover_live_streams"}, opts.containerArgs...)
+		if err := deps.runDocker(discoverJSON, args); err != nil {
+			return fmt.Errorf("live stream discovery failed: %w", err)
+		}
+		data, err := os.ReadFile(discoverJSON)
+		if err != nil {
+			return fmt.Errorf("failed to read discovered live streams JSON: %w", err)
+		}
+		if err := json.Unmarshal(data, &discovered); err != nil {
+			return fmt.Errorf("failed to parse discovered live streams JSON: %w", err)
+		}
+	}
+
+	var activeIDs []string
+	for _, entry := range discovered {
+		if entry.VideoID == "" {
+			continue
+		}
+		if skip, reason := ShouldSkipStreamTitle(entry.VideoTitle); skip {
+			logPrintf("[LIVE] Skipping %s (%s: '%s')\n", entry.VideoID, reason, entry.VideoTitle)
+			continue
+		}
+		activeIDs = append(activeIDs, entry.VideoID)
+	}
+
+	if !explicitTarget && deps.markEndedLive != nil {
+		if updated, err := deps.markEndedLive(activeIDs); err != nil {
+			logPrintf("[LIVE] Warning marking ended live streams processing: %v\n", err)
+		} else if updated > 0 {
+			logPrintf("[LIVE] Marked %d ended live video(s) as 'processing'\n", updated)
+		}
+	}
+
+	if len(activeIDs) == 0 {
+		logPrintln("[LIVE] No active live streams to process.")
+		return nil
+	}
+
+	for _, vid := range activeIDs {
+		if shouldThrottleLiveScan(opts.stateDir, vid, opts.intervalMinutes) {
+			logPrintf("[LIVE] Skipping %s (checked within last %dm)\n", vid, opts.intervalMinutes)
+			continue
+		}
+
+		outJSON := filepath.Join(tmpDir, fmt.Sprintf("live_%s.json", vid))
+		scanArgs := append([]string{
+			fmt.Sprintf("--live_video=https://www.youtube.com/watch?v=%s", vid),
+			"--live_state_dir", "/live_state",
+		}, opts.containerArgs...)
+
+		logPrintf("\n=== [LIVE] Scanning active stream %s ===\n", vid)
+		if err := deps.runDocker(outJSON, scanArgs); err != nil {
+			logPrintf("[LIVE] Error scanning %s: %v\n", vid, err)
+			continue
+		}
+
+		data, err := os.ReadFile(outJSON)
+		if err != nil {
+			logPrintf("[LIVE] Error reading live output JSON for %s: %v\n", vid, err)
+			continue
+		}
+		var statusCheck struct {
+			IsLive     bool   `json:"is_live"`
+			LiveStatus string `json:"live_status"`
+		}
+		_ = json.Unmarshal(data, &statusCheck)
+		if !statusCheck.IsLive {
+			logPrintf("[LIVE] Stream %s transitioned out of live (%s).\n", vid, statusCheck.LiveStatus)
+			if !explicitTarget && deps.markEndedLive != nil {
+				_, _ = deps.markEndedLive(filterOutID(activeIDs, vid))
+			}
+			continue
+		}
+
+		if err := deps.importJSON(outJSON); err != nil {
+			logPrintf("[LIVE] Error importing matches for %s: %v\n", vid, err)
+		}
+	}
+	return nil
+}
+
+func filterOutID(ids []string, remove string) []string {
+	var out []string
+	for _, id := range ids {
+		if id != remove {
+			out = append(out, id)
+		}
+	}
+	return out
+}
 
 // runPeriodicRecentAlignment checks for any tournaments with Round Match entries from the last 2 days
 // and aligns them against official WTT records.

@@ -195,6 +195,24 @@ func AddNewStreams(queuePath string, afterVideoID string, fetcher StreamFetcher,
 	return AddNewStreamsWithCutoff(queuePath, cutoffVideoID, fetcher, filterTitle, checker...)
 }
 
+// ShouldSkipStreamTitle checks ceremony/show/PARA/Spanish filters consistently across VOD and live discovery.
+func ShouldSkipStreamTitle(title string) (bool, string) {
+	lowerTitle := strings.ToLower(title)
+	hasCeremonyOrShow := strings.Contains(lowerTitle, "ceremony") || strings.Contains(lowerTitle, "show")
+	hasFinals := strings.Contains(lowerTitle, "finals")
+
+	if hasCeremonyOrShow && !hasFinals {
+		return true, "title contains ceremony/show but not finals"
+	}
+	if paraWordRegex.MatchString(title) {
+		return true, "title contains 'PARA'"
+	}
+	if strings.Contains(lowerTitle, "spanish") || strings.Contains(lowerTitle, "esp comms") {
+		return true, "title contains 'spanish'"
+	}
+	return false, ""
+}
+
 // AddNewStreamsWithCutoff fetches new streams using the specified cutoffVideoID without overriding it,
 // prepending newly discovered streams to the queue file.
 func AddNewStreamsWithCutoff(queuePath string, cutoffVideoID string, fetcher StreamFetcher, filterTitle string, checker ...ProcessedChecker) (int, error) {
@@ -221,22 +239,8 @@ func AddNewStreamsWithCutoff(queuePath string, cutoffVideoID string, fetcher Str
 	// Apply filters (title matching and skipping ceremonies)
 	var validEntries []QueueEntry
 	for _, entry := range newEntries {
-		lowerTitle := strings.ToLower(entry.VideoTitle)
-		hasCeremonyOrShow := strings.Contains(lowerTitle, "ceremony") || strings.Contains(lowerTitle, "show")
-		hasFinals := strings.Contains(lowerTitle, "finals")
-
-		if hasCeremonyOrShow && !hasFinals {
-			logPrintf("Skipping video %s (title contains ceremony/show but not finals: '%s')\n", entry.VideoID, entry.VideoTitle)
-			continue
-		}
-
-		if paraWordRegex.MatchString(entry.VideoTitle) {
-			logPrintf("Skipping video %s (title contains 'PARA': '%s')\n", entry.VideoID, entry.VideoTitle)
-			continue
-		}
-
-		if strings.Contains(lowerTitle, "spanish") || strings.Contains(lowerTitle, "esp comms") {
-			logPrintf("Skipping video %s (title contains 'spanish': '%s')\n", entry.VideoID, entry.VideoTitle)
+		if skip, reason := ShouldSkipStreamTitle(entry.VideoTitle); skip {
+			logPrintf("Skipping video %s (%s: '%s')\n", entry.VideoID, reason, entry.VideoTitle)
 			continue
 		}
 

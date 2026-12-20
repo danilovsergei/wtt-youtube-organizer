@@ -36,7 +36,10 @@ CREATE TABLE IF NOT EXISTS videos (
 	title TEXT NOT NULL,
 	day TEXT,
 	processing_error TEXT,
-	stream_start_utc TIMESTAMPTZ
+	stream_start_utc TIMESTAMPTZ,
+	is_live BOOLEAN NOT NULL DEFAULT FALSE,
+	live_status TEXT NOT NULL DEFAULT 'vod',
+	live_head_sq INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS matches (
@@ -45,6 +48,7 @@ CREATE TABLE IF NOT EXISTS matches (
 	tournament_id BIGINT NOT NULL REFERENCES tournaments(id),
 	video_offset_seconds INTEGER NOT NULL DEFAULT 0,
 	duration_seconds INTEGER,
+	start_sq INTEGER,
 	is_doubles BOOLEAN NOT NULL DEFAULT false,
 	video_id BIGINT NOT NULL REFERENCES videos(id),
 	session INTEGER,

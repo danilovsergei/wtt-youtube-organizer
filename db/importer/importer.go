@@ -25,6 +25,9 @@ type VideoJSON struct {
 	VideoTitle    string      `json:"video_title"`
 	UploadDate    string      `json:"upload_date"` // Unix UTC timestamp string (e.g., "1747745671")
 	VideoDuration int         `json:"video_duration,omitempty"` // Total video length in seconds
+	IsLive        bool        `json:"is_live,omitempty"`
+	LiveStatus    string      `json:"live_status,omitempty"`
+	LiveHeadSq    *int        `json:"live_head_sq,omitempty"`
 	Matches       []MatchJSON `json:"matches"`
 	Error         string      `json:"error,omitempty"` // Processing error (e.g., "No match starts found")
 }
@@ -32,6 +35,7 @@ type VideoJSON struct {
 // MatchJSON represents a single match entry in the JSON file
 type MatchJSON struct {
 	Timestamp int    `json:"timestamp"`
+	StartSq   *int   `json:"start_sq,omitempty"`
 	Player1   string `json:"player1"`
 	Player2   string `json:"player2"`
 }
@@ -237,8 +241,8 @@ func parsePlayerName(name string) []string {
 	return []string{sanitized}
 }
 
-// GetProcessedVideoIDs checks which of the given youtube_ids exist in the videos table.
-// Returns a map of youtube_id -> true for videos that are already in the database.
+// GetProcessedVideoIDs checks which of the given youtube_ids are finalized VODs in the videos table.
+// Returns a map of youtube_id -> true for finalized VOD videos.
 func GetProcessedVideoIDs(youtubeIDs []string) (map[string]bool, error) {
 	if len(youtubeIDs) == 0 {
 		return map[string]bool{}, nil
@@ -255,8 +259,17 @@ func GetProcessedVideoIDs(youtubeIDs []string) (map[string]bool, error) {
 	}
 	defer conn.Close(context.Background())
 
-	rows, err := conn.Query(context.Background(),
-		"SELECT youtube_id FROM videos WHERE youtube_id = ANY($1)", youtubeIDs)
+	return GetProcessedVideoIDsWithConn(context.Background(), conn, youtubeIDs)
+}
+
+// GetProcessedVideoIDsWithConn checks which youtube_ids have finalized live_status = 'vod'.
+func GetProcessedVideoIDsWithConn(ctx context.Context, conn *pgx.Conn, youtubeIDs []string) (map[string]bool, error) {
+	if len(youtubeIDs) == 0 {
+		return map[string]bool{}, nil
+	}
+
+	rows, err := conn.Query(ctx,
+		"SELECT youtube_id FROM videos WHERE youtube_id = ANY($1) AND live_status = 'vod'", youtubeIDs)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query processed videos: %w", err)
 	}
@@ -316,6 +329,7 @@ func GetLatestUploadDateVideoIDWithConn(ctx context.Context, conn *pgx.Conn) (st
 	var videoID string
 	err := conn.QueryRow(ctx, `
 		SELECT youtube_id FROM videos
+		WHERE live_status = 'vod'
 		ORDER BY upload_date DESC
 		LIMIT 1`).Scan(&videoID)
 	if err == pgx.ErrNoRows {
@@ -348,7 +362,8 @@ func GetVideoIDsWithLatestUploadDate() (map[string]bool, error) {
 func GetVideoIDsWithLatestUploadDateWithConn(ctx context.Context, conn *pgx.Conn) (map[string]bool, error) {
 	rows, err := conn.Query(ctx, `
 		SELECT youtube_id FROM videos
-		WHERE upload_date::date = (SELECT MAX(upload_date::date) FROM videos)`)
+		WHERE live_status = 'vod'
+		  AND upload_date::date = (SELECT MAX(upload_date::date) FROM videos WHERE live_status = 'vod')`)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query videos with latest upload date: %w", err)
 	}
@@ -450,41 +465,50 @@ func ImportMatchesFromJSONWithConn(ctx context.Context, conn *pgx.Conn, jsonFile
 
 		fmt.Printf("Upload Date: %s\n", uploadDate.Format("2006-01-02"))
 
+		liveStatus := "vod"
+		var liveHeadSq *int
+		if videoJSON.IsLive {
+			liveStatus = "is_live"
+			liveHeadSq = videoJSON.LiveHeadSq
+		}
+
 		var videoID int
 
 		err = tx.QueryRow(ctx, "SELECT id FROM videos WHERE youtube_id=$1", videoJSON.VideoID).Scan(&videoID)
 		if err == pgx.ErrNoRows {
 			err = tx.QueryRow(ctx, `
-				INSERT INTO videos (youtube_id, title, upload_date, day)
-				VALUES ($1, $2, $3, $4)
+				INSERT INTO videos (youtube_id, title, upload_date, day, is_live, live_status, live_head_sq)
+				VALUES ($1, $2, $3, $4, $5, $6, $7)
 				RETURNING id`,
-				videoJSON.VideoID, videoJSON.VideoTitle, uploadDate, day).Scan(&videoID)
+				videoJSON.VideoID, videoJSON.VideoTitle, uploadDate, day, videoJSON.IsLive, liveStatus, liveHeadSq).Scan(&videoID)
 			if err != nil {
 				return fmt.Errorf("failed to create video: %w", err)
 			}
-			fmt.Printf("Created video record with ID: %d\n", videoID)
+			fmt.Printf("Created video record with ID: %d (live=%v)\n", videoID, videoJSON.IsLive)
 		} else if err != nil {
 			return fmt.Errorf("failed to query video: %w", err)
 		} else {
-			_, err = tx.Exec(ctx, `UPDATE videos SET title=$1, upload_date=$2, day=$3 WHERE id=$4`,
-				videoJSON.VideoTitle, uploadDate, day, videoID)
+			_, err = tx.Exec(ctx, `UPDATE videos SET title=$1, upload_date=$2, day=$3, is_live=$4, live_status=$5, live_head_sq=$6 WHERE id=$7`,
+				videoJSON.VideoTitle, uploadDate, day, videoJSON.IsLive, liveStatus, liveHeadSq, videoID)
 			if err != nil {
 				return fmt.Errorf("failed to update video: %w", err)
 			}
-			fmt.Printf("Video already exists (ID: %d), updating matches...\n", videoID)
+			fmt.Printf("Video already exists (ID: %d, live=%v), updating matches...\n", videoID, videoJSON.IsLive)
 
-			_, err = tx.Exec(ctx, `
-				DELETE FROM match_participants 
-				WHERE match_id IN (SELECT id FROM matches WHERE video_id=$1)`, videoID)
-			if err != nil {
-				return fmt.Errorf("failed to delete old match participants: %w", err)
-			}
+			if !videoJSON.IsLive {
+				_, err = tx.Exec(ctx, `
+					DELETE FROM match_participants 
+					WHERE match_id IN (SELECT id FROM matches WHERE video_id=$1)`, videoID)
+				if err != nil {
+					return fmt.Errorf("failed to delete old match participants: %w", err)
+				}
 
-			result, err := tx.Exec(ctx, "DELETE FROM matches WHERE video_id=$1", videoID)
-			if err != nil {
-				return fmt.Errorf("failed to delete old matches: %w", err)
+				result, err := tx.Exec(ctx, "DELETE FROM matches WHERE video_id=$1", videoID)
+				if err != nil {
+					return fmt.Errorf("failed to delete old matches: %w", err)
+				}
+				fmt.Printf("Deleted %d existing matches\n", result.RowsAffected())
 			}
-			fmt.Printf("Deleted %d existing matches\n", result.RowsAffected())
 		}
 
 		// Handle processing error: save error to DB and skip match import
@@ -516,66 +540,51 @@ func ImportMatchesFromJSONWithConn(ctx context.Context, conn *pgx.Conn, jsonFile
 			return videoJSON.Matches[i].Timestamp < videoJSON.Matches[j].Timestamp
 		})
 
+		var existingMatches []existingVideoMatch
+		if videoJSON.IsLive {
+			existingMatches, err = loadExistingVideoMatches(ctx, tx, videoID)
+			if err != nil {
+				return err
+			}
+		}
+
 		for i, matchJSON := range videoJSON.Matches {
 			teamA := parsePlayerName(matchJSON.Player1)
 			teamB := parsePlayerName(matchJSON.Player2)
 			isDoubles := len(teamA) > 1 || len(teamB) > 1
 
 			// Calculate match duration:
-			// Next match start - current match start, or videoDuration - current match start for the last match.
+			// Next match start - current match start; for the last match, leave NULL while live.
 			var durationSeconds *int
 			if i+1 < len(videoJSON.Matches) {
 				d := videoJSON.Matches[i+1].Timestamp - matchJSON.Timestamp
 				if d > 0 {
 					durationSeconds = &d
 				}
-			} else if videoJSON.VideoDuration > matchJSON.Timestamp {
+			} else if !videoJSON.IsLive && videoJSON.VideoDuration > matchJSON.Timestamp {
 				d := videoJSON.VideoDuration - matchJSON.Timestamp
 				if d > 0 {
 					durationSeconds = &d
 				}
 			}
 
-			var matchID int
-			err = tx.QueryRow(ctx, `
-				INSERT INTO matches (tournament_id, video_offset_seconds, duration_seconds, is_doubles, video_id, wtt_round, stage_order, is_broadcast_match)
-				VALUES ($1, $2, $3, $4, $5, 'Round Match', 1, false)
-				RETURNING id`,
-				tournamentID, matchJSON.Timestamp, durationSeconds, isDoubles, videoID).Scan(&matchID)
-			if err != nil {
+			if videoJSON.IsLive {
+				if matchedIdx := findMatchingExistingMatch(existingMatches, matchJSON.Timestamp, teamA, teamB); matchedIdx >= 0 {
+					existingMatches[matchedIdx].claimed = true
+					_, err = tx.Exec(ctx, `
+						UPDATE matches
+						SET video_offset_seconds = $1, duration_seconds = $2, start_sq = $3
+						WHERE id = $4`,
+						matchJSON.Timestamp, durationSeconds, matchJSON.StartSq, existingMatches[matchedIdx].id)
+					if err != nil {
+						return fmt.Errorf("failed to update existing live match %d: %w", existingMatches[matchedIdx].id, err)
+					}
+					continue
+				}
+			}
+
+			if err := insertMatchWithParticipants(ctx, tx, tournamentID, videoID, matchJSON, durationSeconds, teamA, teamB, isDoubles); err != nil {
 				return fmt.Errorf("failed to create match %d: %w", i+1, err)
-			}
-
-			for _, name := range teamA {
-				var playerID int
-				err := tx.QueryRow(ctx, "SELECT id FROM players WHERE name=$1", name).Scan(&playerID)
-				if err == pgx.ErrNoRows {
-					err = tx.QueryRow(ctx, "INSERT INTO players (name) VALUES ($1) RETURNING id", name).Scan(&playerID)
-				}
-				if err != nil {
-					return fmt.Errorf("failed to handle player %s: %w", name, err)
-				}
-				_, err = tx.Exec(ctx, `INSERT INTO match_participants (match_id, player_id, side) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
-					matchID, playerID, "A")
-				if err != nil {
-					return fmt.Errorf("failed to link player %s: %w", name, err)
-				}
-			}
-
-			for _, name := range teamB {
-				var playerID int
-				err := tx.QueryRow(ctx, "SELECT id FROM players WHERE name=$1", name).Scan(&playerID)
-				if err == pgx.ErrNoRows {
-					err = tx.QueryRow(ctx, "INSERT INTO players (name) VALUES ($1) RETURNING id", name).Scan(&playerID)
-				}
-				if err != nil {
-					return fmt.Errorf("failed to handle player %s: %w", name, err)
-				}
-				_, err = tx.Exec(ctx, `INSERT INTO match_participants (match_id, player_id, side) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
-					matchID, playerID, "B")
-				if err != nil {
-					return fmt.Errorf("failed to link player %s: %w", name, err)
-				}
 			}
 
 			matchType := "Singles"
@@ -699,6 +708,7 @@ func GetRecentUploadDateVideoIDsWithConn(ctx context.Context, conn *pgx.Conn, li
 	var ids []string
 	rows, err := conn.Query(ctx, `
 		SELECT youtube_id FROM videos
+		WHERE live_status = 'vod'
 		ORDER BY upload_date DESC
 		LIMIT $1`, limit)
 	if err != nil {
@@ -722,4 +732,157 @@ func GetRecentUploadDateVideoIDsWithConn(ctx context.Context, conn *pgx.Conn, li
 	}
 	
 	return ids, nil
+}
+
+type existingVideoMatch struct {
+	id      int
+	offset  int
+	teamA   []string
+	teamB   []string
+	claimed bool
+}
+
+func normalizeTeamKey(team []string) string {
+	norm := make([]string, 0, len(team))
+	for _, p := range team {
+		s := strings.ToLower(strings.TrimSpace(p))
+		if s != "" {
+			norm = append(norm, s)
+		}
+	}
+	sort.Strings(norm)
+	return strings.Join(norm, "/")
+}
+
+func loadExistingVideoMatches(ctx context.Context, tx pgx.Tx, videoID int) ([]existingVideoMatch, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT m.id, m.video_offset_seconds,
+			COALESCE((SELECT string_agg(p.name, '/' ORDER BY p.name) FROM match_participants mp JOIN players p ON mp.player_id = p.id WHERE mp.match_id = m.id AND mp.side = 'A'), ''),
+			COALESCE((SELECT string_agg(p.name, '/' ORDER BY p.name) FROM match_participants mp JOIN players p ON mp.player_id = p.id WHERE mp.match_id = m.id AND mp.side = 'B'), '')
+		FROM matches m
+		WHERE m.video_id = $1
+		ORDER BY m.video_offset_seconds ASC`, videoID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query existing video matches: %w", err)
+	}
+	defer rows.Close()
+
+	var result []existingVideoMatch
+	for rows.Next() {
+		var id, offset int
+		var aStr, bStr string
+		if err := rows.Scan(&id, &offset, &aStr, &bStr); err != nil {
+			return nil, fmt.Errorf("failed to scan existing match: %w", err)
+		}
+		result = append(result, existingVideoMatch{
+			id:     id,
+			offset: offset,
+			teamA:  strings.Split(aStr, "/"),
+			teamB:  strings.Split(bStr, "/"),
+		})
+	}
+	return result, rows.Err()
+}
+
+func findMatchingExistingMatch(existing []existingVideoMatch, offset int, teamA, teamB []string) int {
+	keyA := normalizeTeamKey(teamA)
+	keyB := normalizeTeamKey(teamB)
+	for i, ex := range existing {
+		if ex.claimed {
+			continue
+		}
+		exA := normalizeTeamKey(ex.teamA)
+		exB := normalizeTeamKey(ex.teamB)
+		samePlayers := (exA == keyA && exB == keyB) || (exA == keyB && exB == keyA)
+		if samePlayers {
+			return i
+		}
+	}
+	for i, ex := range existing {
+		if ex.claimed {
+			continue
+		}
+		diff := ex.offset - offset
+		if diff < 0 {
+			diff = -diff
+		}
+		if diff <= 60 {
+			return i
+		}
+	}
+	return -1
+}
+
+func linkTeamPlayers(ctx context.Context, tx pgx.Tx, matchID int, team []string, side string) error {
+	for _, name := range team {
+		var playerID int
+		err := tx.QueryRow(ctx, "SELECT id FROM players WHERE name=$1", name).Scan(&playerID)
+		if err == pgx.ErrNoRows {
+			err = tx.QueryRow(ctx, "INSERT INTO players (name) VALUES ($1) RETURNING id", name).Scan(&playerID)
+		}
+		if err != nil {
+			return fmt.Errorf("failed to handle player %s: %w", name, err)
+		}
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO match_participants (match_id, player_id, side) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
+			matchID, playerID, side); err != nil {
+			return fmt.Errorf("failed to link player %s: %w", name, err)
+		}
+	}
+	return nil
+}
+
+func insertMatchWithParticipants(
+	ctx context.Context,
+	tx pgx.Tx,
+	tournamentID, videoID int,
+	matchJSON MatchJSON,
+	durationSeconds *int,
+	teamA, teamB []string,
+	isDoubles bool,
+) error {
+	var matchID int
+	err := tx.QueryRow(ctx, `
+		INSERT INTO matches (tournament_id, video_offset_seconds, duration_seconds, start_sq, is_doubles, video_id, wtt_round, stage_order, is_broadcast_match)
+		VALUES ($1, $2, $3, $4, $5, $6, 'Round Match', 1, false)
+		RETURNING id`,
+		tournamentID, matchJSON.Timestamp, durationSeconds, matchJSON.StartSq, isDoubles, videoID).Scan(&matchID)
+	if err != nil {
+		return err
+	}
+	if err := linkTeamPlayers(ctx, tx, matchID, teamA, "A"); err != nil {
+		return err
+	}
+	return linkTeamPlayers(ctx, tx, matchID, teamB, "B")
+}
+
+// MarkEndedLiveVideosProcessing marks previously-live videos not in activeLiveIDs as 'processing'.
+func MarkEndedLiveVideosProcessing(ctx context.Context, conn *pgx.Conn, activeLiveIDs []string) (int64, error) {
+	if activeLiveIDs == nil {
+		activeLiveIDs = []string{}
+	}
+	tag, err := conn.Exec(ctx, `
+		UPDATE videos
+		SET is_live = false, live_status = 'processing'
+		WHERE (is_live = true OR live_status = 'is_live')
+		  AND NOT (youtube_id = ANY($1))`, activeLiveIDs)
+	if err != nil {
+		return 0, fmt.Errorf("failed to mark ended live videos processing: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}
+
+// MarkEndedLiveVideosProcessingFromEnv marks ended live videos as processing using DATABASE_URL.
+func MarkEndedLiveVideosProcessingFromEnv(activeLiveIDs []string) (int64, error) {
+	databaseURL := os.Getenv("DATABASE_URL")
+	if databaseURL == "" {
+		return 0, fmt.Errorf("DATABASE_URL environment variable is required")
+	}
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, databaseURL)
+	if err != nil {
+		return 0, fmt.Errorf("failed to connect to database: %w", err)
+	}
+	defer conn.Close(ctx)
+	return MarkEndedLiveVideosProcessing(ctx, conn, activeLiveIDs)
 }

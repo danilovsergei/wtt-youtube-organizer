@@ -218,8 +218,14 @@ class MatchStartFinder:
         filename = f"match_{ts_str}_{p1_clean}_vs_{p2_clean}.jpg"
         output_path = os.path.join(self.output_dir, filename)
 
-        shutil.copy2(temp_path, output_path)
-        return output_path
+        if temp_path and os.path.exists(temp_path):
+            shutil.copy2(temp_path, output_path)
+            return output_path
+
+        # Deserialized prior samples have no temp_path; re-extract on demand if reachable.
+        if self.processor.extract_image(self.video_path, timestamp, output_path):
+            return output_path
+        return ""
 
     def _binary_search_match_start(self, start_ts: float, end_ts: float,
                                    end_result: ScoreResult = None,
@@ -344,6 +350,199 @@ class MatchStartFinder:
 
         return game_starts
 
+    def _analyze_coarse_samples(
+        self,
+        coarse_samples: List[Tuple[float, ScoreResult, str, str]],
+        skip_already_found_in_binary_search: bool = False,
+    ) -> None:
+        """Run Phase 1.5 highlight filtering and Phase 2 match-start binary search."""
+        print(f"\n=== Phase 1.5: Filtering Highlight Reels & False Positives ===")
+        matchup_counts = []
+        for _, result, _, _ in coarse_samples:
+            if not result.success:
+                continue
+            found = False
+            for m in matchup_counts:
+                if (is_similar(result.player1, m['p1']) and is_similar(result.player2, m['p2'])) or \
+                   (is_similar(result.player1, m['p2']) and is_similar(result.player2, m['p1'])):
+                    m['count'] += 1
+                    found = True
+                    break
+            if not found:
+                matchup_counts.append({'p1': result.player1, 'p2': result.player2, 'count': 1})
+
+        valid_matchups = []
+        for m in matchup_counts:
+            # We require a match to be seen at least 3 times (~9 minutes of broadcast time)
+            # to be considered a real match rather than a highlight or extended analysis graphic.
+            if m['count'] >= 3:
+                valid_matchups.append(m)
+                print(f"  Valid Matchup: {m['p1']} vs {m['p2']} (seen {m['count']} times)")
+            else:
+                print(f"  Filtered Highlight/Ad: {m['p1']} vs {m['p2']} (seen {m['count']} times)")
+
+        def is_valid_matchup(result):
+            if not result.success:
+                return False
+            for m in valid_matchups:
+                if (is_similar(result.player1, m['p1']) and is_similar(result.player2, m['p2'])) or \
+                   (is_similar(result.player1, m['p2']) and is_similar(result.player2, m['p1'])):
+                    return True
+            return False
+
+        for i in range(len(coarse_samples)):
+            result = coarse_samples[i][1]
+            if result.success and not is_valid_matchup(result):
+                # Treat highlight reels and false positives as 'No Score' commercial breaks
+                result.success = False
+
+        def promote_sample(sample_ts: float, sample_res: ScoreResult, sample_img: str, msg_prefix: str) -> None:
+            candidate = MatchStart(
+                timestamp_seconds=sample_ts,
+                timestamp_formatted=format_timestamp(sample_ts),
+                player1=sample_res.player1,
+                player2=sample_res.player2,
+                image_path=sample_img,
+            )
+            if not self._is_duplicate(candidate):
+                print(f"{msg_prefix} ({format_timestamp(sample_ts)})")
+                candidate.image_path = self._save_match_image(
+                    sample_img, sample_ts, sample_res.player1, sample_res.player2
+                )
+                self.found_matches.append(candidate)
+
+        # Promote exact 0:0 coarse samples only AFTER Phase 1.5 filters one-off highlights
+        for actual_ts, result, image_path, _ in coarse_samples:
+            if result.success and result.is_match_start():
+                promote_sample(actual_ts, result, image_path, "    → Found match start at")
+
+        # If the stream/DVR starts mid-match with a valid matchup already visible at coarse_samples[0]
+        # (and corroborated by at least one of the next 1-2 coarse samples so pre-match promos are ignored),
+        # record the earliest available point so Phase 2 doesn't latch onto a later set break.
+        if coarse_samples:
+            first_ts, first_result, first_image, _ = coarse_samples[0]
+            if first_result.success:
+                has_continuity = any(
+                    s[1].success and (
+                        (is_similar(first_result.player1, s[1].player1) and is_similar(first_result.player2, s[1].player2)) or
+                        (is_similar(first_result.player1, s[1].player2) and is_similar(first_result.player2, s[1].player1))
+                    )
+                    for s in coarse_samples[1:3]
+                )
+                if has_continuity:
+                    promote_sample(first_ts, first_result, first_image, "    → Match already in progress at stream start")
+
+        # Phase 2: Find transitions and binary search
+        phase2_start = time.time()
+        print(f"\n=== Phase 2: Binary Search for Match Starts ===")
+        print(f"Started at: {datetime.now().strftime('%H:%M:%S')}")
+
+        def should_skip_candidate(result: ScoreResult, approx_ts: float) -> bool:
+            if not skip_already_found_in_binary_search:
+                return False
+            probe = MatchStart(
+                timestamp_seconds=approx_ts,
+                timestamp_formatted=format_timestamp(approx_ts),
+                player1=result.player1,
+                player2=result.player2,
+                image_path="",
+            )
+            return self._is_duplicate(probe)
+
+        for i in range(1, len(coarse_samples)):
+            prev_ts, prev_result, _, _ = coarse_samples[i - 1]
+            curr_ts, curr_result, curr_image, _ = coarse_samples[i]
+
+            # Detect transition: no score → score visible
+            if not prev_result.success and curr_result.success:
+                no_score_start = prev_ts
+                for j in range(i - 2, -1, -1):
+                    if not coarse_samples[j][1].success:
+                        no_score_start = coarse_samples[j][0]
+                    else:
+                        break
+
+                last_success_ts = 0
+                for j in range(i - 1, -1, -1):
+                    if coarse_samples[j][1].success:
+                        last_success_ts = coarse_samples[j][0]
+                        break
+
+                gap_duration = curr_ts - last_success_ts
+                if gap_duration < MIN_BREAK_DURATION:
+                    print(f"\n  Skipping short gap at {format_timestamp(prev_ts)} "
+                          f"({gap_duration:.0f}s < {MIN_BREAK_DURATION}s)")
+                    continue
+
+                if should_skip_candidate(curr_result, curr_ts):
+                    continue
+
+                print(f"\nTransition detected between "
+                      f"{format_timestamp(no_score_start)} and "
+                      f"{format_timestamp(curr_ts)} "
+                      f"(break: {gap_duration:.0f}s)")
+
+                match_start = self._binary_search_match_start(
+                    no_score_start, curr_ts,
+                    end_result=curr_result, end_image=curr_image)
+                if match_start and not self._is_duplicate(match_start):
+                    saved_path = self._save_match_image(
+                        match_start.image_path, match_start.timestamp_seconds,
+                        match_start.player1, match_start.player2)
+                    match_start.image_path = saved_path
+                    self.found_matches.append(match_start)
+                    print(
+                        f"  → Confirmed match start at "
+                        f"{match_start.timestamp_formatted}")
+
+            # Detect player change (different match, same visibility)
+            elif (prev_result.success and curr_result.success and
+                  self._players_changed(prev_result, curr_result)):
+                if should_skip_candidate(curr_result, curr_ts):
+                    continue
+
+                print(f"\nPlayer change detected between "
+                      f"{format_timestamp(prev_ts)} and "
+                      f"{format_timestamp(curr_ts)}")
+
+                match_start = self._binary_search_match_start(
+                    prev_ts, curr_ts,
+                    end_result=curr_result, end_image=curr_image)
+                if match_start and not self._is_duplicate(match_start):
+                    saved_path = self._save_match_image(
+                        match_start.image_path, match_start.timestamp_seconds,
+                        match_start.player1, match_start.player2)
+                    match_start.image_path = saved_path
+                    self.found_matches.append(match_start)
+                    print(
+                        f"  → Confirmed match start at "
+                        f"{match_start.timestamp_formatted}")
+
+            # Detect score reset (set count decreased = new match)
+            elif (prev_result.success and curr_result.success and
+                  self._score_reset_detected(prev_result, curr_result)):
+                if should_skip_candidate(curr_result, curr_ts):
+                    continue
+
+                print(f"\nScore reset detected between {format_timestamp(prev_ts)} "
+                      f"and {format_timestamp(curr_ts)}")
+
+                match_start = self._binary_search_match_start(
+                    prev_ts, curr_ts,
+                    end_result=curr_result, end_image=curr_image)
+                if match_start and not self._is_duplicate(match_start):
+                    saved_path = self._save_match_image(
+                        match_start.image_path, match_start.timestamp_seconds,
+                        match_start.player1, match_start.player2)
+                    match_start.image_path = saved_path
+                    self.found_matches.append(match_start)
+                    print(
+                        f"  → Confirmed match start at {match_start.timestamp_formatted}")
+
+        self.found_matches.sort(key=lambda m: m.timestamp_seconds)
+        phase2_duration = time.time() - phase2_start
+        print(f"Phase 2 completed in {phase2_duration:.1f} seconds")
+
     def find_match_starts(self) -> List[MatchStart]:
         """
         Main method to find all match starts in the video.
@@ -369,234 +568,51 @@ class MatchStartFinder:
         phase1_start = time.time()
         print(f"\n=== Phase 1: Coarse Scan ===")
         print(f"Started at: {datetime.now().strftime('%H:%M:%S')}")
-        # coarse_samples: (ts, result, image_path, cropped)
-        coarse_samples: List[
-            Tuple[float, ScoreResult, str, str]
-        ] = []
+        coarse_samples: List[Tuple[float, ScoreResult, str, str]] = []
 
         timestamp = 0
         while timestamp < duration:
             ts_fmt = format_timestamp(timestamp)
-            print(
-                f"  Sampling at {ts_fmt}...",
-                end=" ")
-            result, image_path, cropped_path, actual_ts = (
-                self._analyze_with_retry(timestamp))
+            print(f"  Sampling at {ts_fmt}...", end=" ")
+            result, image_path, cropped_path, actual_ts = self._analyze_with_retry(timestamp)
 
             if result.success:
                 img_info = ""
                 if cropped_path:
-                    # Always print the full absolute path so the user can easily inspect it manually
-                    import os
                     full_path = os.path.abspath(cropped_path)
                     img_info = f", {full_path}"
                 print(
                     f"Score: {result.player1} "
                     f"{result.set1}:{result.set2} "
                     f"{result.player2}, "
-                    f"Game: {result.game1}:"
-                    f"{result.game2}"
-                    f"{img_info}")
+                    f"Game: {result.game1}:{result.game2}{img_info}")
 
-                # Check for OCR name variance
                 if coarse_samples:
-                    prev = coarse_samples[-1]
-                    prev_result = prev[1]
+                    prev_result = coarse_samples[-1][1]
                     if prev_result.success:
                         check_ocr_name_variance(
-                            prev_result.player1,
-                            result.player1,
-                            format_timestamp(actual_ts),
-                            cropped_path)
+                            prev_result.player1, result.player1,
+                            format_timestamp(actual_ts), cropped_path)
                         check_ocr_name_variance(
-                            prev_result.player2,
-                            result.player2,
-                            format_timestamp(actual_ts),
-                            cropped_path)
-
-                # Check if this is already a match start
-                if result.is_match_start():
-                    candidate = MatchStart(
-                        timestamp_seconds=actual_ts,
-                        timestamp_formatted=format_timestamp(
-                            actual_ts),
-                        player1=result.player1,
-                        player2=result.player2,
-                        image_path=image_path
-                    )
-                    if not self._is_duplicate(candidate):
-                        print(
-                            f"    → Found match start at "
-                            f"{format_timestamp(actual_ts)}")
-                        saved_path = self._save_match_image(
-                            image_path, actual_ts,
-                            result.player1,
-                            result.player2)
-                        candidate.image_path = saved_path
-                        self.found_matches.append(candidate)
-                    else:
-                        print(
-                            f"    → Duplicate match start "
-                            f"at "
-                            f"{format_timestamp(actual_ts)}"
-                            f" (same player pair), "
-                            f"skipping")
+                            prev_result.player2, result.player2,
+                            format_timestamp(actual_ts), cropped_path)
             else:
                 print(f"No score: {result.error}")
 
-            coarse_samples.append(
-                (actual_ts, result, image_path,
-                 cropped_path))
+            coarse_samples.append((actual_ts, result, image_path, cropped_path))
             timestamp += COARSE_INTERVAL_SECONDS
 
         phase1_duration = time.time() - phase1_start
         print(f"Phase 1 completed in {phase1_duration:.1f} seconds")
 
-        print(f"\n=== Phase 1.5: Filtering Highlight Reels & False Positives ===")
-        matchup_counts = []
-        for _, result, _, _ in coarse_samples:
-            if not result.success:
-                continue
-            found = False
-            for m in matchup_counts:
-                if (is_similar(result.player1, m['p1']) and is_similar(result.player2, m['p2'])) or \
-                   (is_similar(result.player1, m['p2']) and is_similar(result.player2, m['p1'])):
-                    m['count'] += 1
-                    found = True
-                    break
-            if not found:
-                matchup_counts.append({'p1': result.player1, 'p2': result.player2, 'count': 1})
-        
-        valid_matchups = []
-        for m in matchup_counts:
-            # We require a match to be seen at least 3 times (~9 minutes of broadcast time) 
-            # to be considered a real match rather than a highlight or extended analysis graphic.
-            if m['count'] >= 3:
-                valid_matchups.append(m)
-                print(f"  Valid Matchup: {m['p1']} vs {m['p2']} (seen {m['count']} times)")
-            else:
-                print(f"  Filtered Highlight/Ad: {m['p1']} vs {m['p2']} (seen {m['count']} times)")
-
-        def is_valid_matchup(result):
-            if not result.success: return False
-            for m in valid_matchups:
-                if (is_similar(result.player1, m['p1']) and is_similar(result.player2, m['p2'])) or \
-                   (is_similar(result.player1, m['p2']) and is_similar(result.player2, m['p1'])):
-                    return True
-            return False
-
-        for i in range(len(coarse_samples)):
-            result = coarse_samples[i][1]
-            if result.success and not is_valid_matchup(result):
-                # Treat highlight reels and false positives as 'No Score' commercial breaks
-                result.success = False
-
-        # Phase 2: Find transitions and binary search
-        phase2_start = time.time()
-        print(f"\n=== Phase 2: Binary Search for Match Starts ===")
-        print(f"Started at: {datetime.now().strftime('%H:%M:%S')}")
-
-        for i in range(1, len(coarse_samples)):
-            prev_ts, prev_result, _, _ = (
-                coarse_samples[i - 1])
-            curr_ts, curr_result, curr_image, _ = (
-                coarse_samples[i])
-
-            # Detect transition: no score → score visible
-            # Only consider it a real match break if gap >= MIN_BREAK_DURATION
-            # or if we have consecutive no-score samples before this
-            if not prev_result.success and curr_result.success:
-                # Calculate duration of no-score period
-                no_score_start = prev_ts
-                for j in range(i - 2, -1, -1):
-                    if not coarse_samples[j][1].success:
-                        no_score_start = coarse_samples[j][0]
-                    else:
-                        break
-                        
-                # Find the actual last successful frame to calculate the true gap duration
-                last_success_ts = 0
-                for j in range(i - 1, -1, -1):
-                    if coarse_samples[j][1].success:
-                        last_success_ts = coarse_samples[j][0]
-                        break
-                        
-                gap_duration = curr_ts - last_success_ts
-
-                if gap_duration < MIN_BREAK_DURATION:
-                    print(f"\n  Skipping short gap at {format_timestamp(prev_ts)} "
-                          f"({gap_duration:.0f}s < {MIN_BREAK_DURATION}s)")
-                    continue
-
-                print(f"\nTransition detected between "
-                      f"{format_timestamp(no_score_start)} and "
-                      f"{format_timestamp(curr_ts)} "
-                      f"(break: {gap_duration:.0f}s)")
-
-                match_start = self._binary_search_match_start(
-                    no_score_start, curr_ts,
-                    end_result=curr_result, end_image=curr_image)
-                if match_start and not self._is_duplicate(match_start):
-                    saved_path = self._save_match_image(
-                        match_start.image_path, match_start.timestamp_seconds,
-                        match_start.player1, match_start.player2)
-                    match_start.image_path = saved_path
-                    self.found_matches.append(match_start)
-                    print(
-                        f"  → Confirmed match start at "
-                        f"{match_start.timestamp_formatted}")
-
-            # Detect player change (different match, same visibility)
-            elif (prev_result.success and curr_result.success and
-                  self._players_changed(prev_result, curr_result)):
-                print(f"\nPlayer change detected between "
-                      f"{format_timestamp(prev_ts)} and "
-                      f"{format_timestamp(curr_ts)}")
-
-                match_start = self._binary_search_match_start(
-                    prev_ts, curr_ts,
-                    end_result=curr_result, end_image=curr_image)
-                if match_start and not self._is_duplicate(match_start):
-                    saved_path = self._save_match_image(
-                        match_start.image_path, match_start.timestamp_seconds,
-                        match_start.player1, match_start.player2)
-                    match_start.image_path = saved_path
-                    self.found_matches.append(match_start)
-                    print(
-                        f"  → Confirmed match start at "
-                        f"{match_start.timestamp_formatted}")
-
-            # Detect score reset (set count decreased = new match)
-            elif (prev_result.success and curr_result.success and
-                  self._score_reset_detected(prev_result, curr_result)):
-                print(f"\nScore reset detected between {format_timestamp(prev_ts)} "
-                      f"and {format_timestamp(curr_ts)}")
-
-                match_start = self._binary_search_match_start(
-                    prev_ts, curr_ts,
-                    end_result=curr_result, end_image=curr_image)
-                if match_start and not self._is_duplicate(match_start):
-                    saved_path = self._save_match_image(
-                        match_start.image_path, match_start.timestamp_seconds,
-                        match_start.player1, match_start.player2)
-                    match_start.image_path = saved_path
-                    self.found_matches.append(match_start)
-                    print(
-                        f"  → Confirmed match start at {match_start.timestamp_formatted}")
-
-        # Sort matches by timestamp
-        self.found_matches.sort(key=lambda m: m.timestamp_seconds)
-
-        phase2_duration = time.time() - phase2_start
-        print(f"Phase 2 completed in {phase2_duration:.1f} seconds")
+        self._analyze_coarse_samples(coarse_samples, skip_already_found_in_binary_search=False)
 
         # Collect all unique player pairs seen during coarse scan
-        seen_pairs: List[Tuple[str, str, str]] = []  # (p1, p2, timestamp)
+        seen_pairs: List[Tuple[str, str, str]] = []
         for ts, result, _, _ in coarse_samples:
             if not result.success:
                 continue
             p1, p2 = result.player1, result.player2
-            # Check if this pair is already seen (using is_similar)
             already_seen = False
             for sp1, sp2, _ in seen_pairs:
                 if ((is_similar(p1, sp1) and is_similar(p2, sp2)) or
@@ -606,7 +622,6 @@ class MatchStartFinder:
             if not already_seen:
                 seen_pairs.append((p1, p2, format_timestamp(ts)))
 
-        # Check for skipped matches: pairs seen but not in found_matches
         for sp1, sp2, first_seen_ts in seen_pairs:
             found = False
             for m in self.found_matches:
@@ -622,11 +637,56 @@ class MatchStartFinder:
         total_duration = time.time() - total_start_time
         print("\n=== Summary ===")
         print(f"Phase 1 (Coarse Scan): {phase1_duration:.1f} seconds")
-        print(f"Phase 2 (Binary Search): {phase2_duration:.1f} seconds")
         print(f"Total time: {total_duration:.1f} seconds")
         print(f"Match starts found: {len(self.found_matches)}")
 
         return self.found_matches
+
+    def find_match_starts_incremental(
+        self,
+        prior_coarse_samples: List[Tuple[float, ScoreResult, str, str]],
+        prior_found_matches: List[MatchStart],
+        start_ts: float,
+        end_ts: float,
+    ) -> Tuple[List[MatchStart], List[Tuple[float, ScoreResult, str, str]], float]:
+        """Incrementally sample [start_ts, end_ts], merge with prior state, and detect newly confirmed matches."""
+        import copy
+
+        self.found_matches = list(prior_found_matches)
+        raw_coarse_samples: List[Tuple[float, ScoreResult, str, str]] = list(prior_coarse_samples)
+        last_sampled_ts = raw_coarse_samples[-1][0] if raw_coarse_samples else -COARSE_INTERVAL_SECONDS
+
+        if start_ts <= end_ts:
+            if not self.processor.initialize_scoreboard_model():
+                raise RuntimeError("Failed to initialize score extractor (model weights missing or corrupt)")
+
+            phase1_start = time.time()
+            print(f"\n=== Incremental Coarse Scan ({format_timestamp(start_ts)} .. {format_timestamp(end_ts)}) ===")
+            timestamp = start_ts
+            while timestamp <= end_ts:
+                ts_fmt = format_timestamp(timestamp)
+                print(f"  Sampling at {ts_fmt}...", end=" ")
+                result, image_path, cropped_path, actual_ts = self._analyze_with_retry(timestamp)
+                if result.success:
+                    print(
+                        f"Score: {result.player1} "
+                        f"{result.set1}:{result.set2} "
+                        f"{result.player2}, "
+                        f"Game: {result.game1}:{result.game2}")
+                else:
+                    print(f"No score: {result.error}")
+
+                raw_coarse_samples.append((actual_ts, result, image_path, cropped_path))
+                last_sampled_ts = timestamp
+                timestamp += COARSE_INTERVAL_SECONDS
+            print(f"Incremental Phase 1 completed in {time.time() - phase1_start:.1f}s")
+
+        # Run Phase 1.5 + Phase 2 on shallow copies so ongoing matches (<3 samples) keep raw scores in persisted state
+        algo_samples = [
+            (ts, copy.copy(res), img, crop) for (ts, res, img, crop) in raw_coarse_samples
+        ]
+        self._analyze_coarse_samples(algo_samples, skip_already_found_in_binary_search=True)
+        return self.found_matches, raw_coarse_samples, last_sampled_ts
 
     def _is_duplicate(self, match: MatchStart) -> bool:
         """Check if match start already found (within MIN_BREAK_DURATION or same player pair)."""
@@ -765,7 +825,26 @@ def main():
                              'without running match detection')
     parser.add_argument('--cookies_file', type=str, default=None,
                         help='Path to a Netscape HTTP Cookie File for yt-dlp')
+    parser.add_argument('--discover_live_streams', action='store_true',
+                        help='Discover currently active live streams on @WTTGlobal/streams and exit')
+    parser.add_argument('--live_video', type=str, default=None,
+                        help='YouTube live stream URL or video ID to scan incrementally')
+    parser.add_argument('--live_state_dir', type=str, default=None,
+                        help='Directory storing incremental live stream state JSON files')
     args = parser.parse_args()
+
+    # Handle --discover_live_streams without initializing GPU weights
+    if args.discover_live_streams:
+        from live_stream_scanner import discover_live_streams
+        streams = discover_live_streams(cookies_file=args.cookies_file)
+        print(f"Discovered {len(streams)} active live stream(s)")
+        if args.output_json_file:
+            with open(args.output_json_file, 'w') as f:
+                json.dump(streams, f, indent=2)
+            print(f"Live streams JSON written to: {args.output_json_file}")
+        else:
+            print(json.dumps(streams, indent=2))
+        sys.exit(0)
 
     # Determine backend
     backend = args.backend or get_default_backend()
@@ -787,6 +866,60 @@ def main():
     crop_dir = args.crop_output_dir if args.crop_output_dir else (os.path.join(args.output, "cropped_frames") if args.keep_cropped else None)
     if crop_dir:
         os.makedirs(crop_dir, exist_ok=True)
+
+    # Handle --live_video (incremental HLS live stream scanning)
+    if args.live_video:
+        from live_stream_scanner import LiveHlsVideoProcessor, run_incremental_live_scan
+        live_vid = extract_video_id(args.live_video)
+        live_url = args.live_video if "http" in args.live_video else f"https://www.youtube.com/watch?v={live_vid}"
+        state_dir = args.live_state_dir or os.path.join(args.output, "live_state")
+        if crop_dir and args.crop_output_dir:
+            crop_dir = os.path.join(args.crop_output_dir, live_vid)
+            os.makedirs(crop_dir, exist_ok=True)
+
+        state_file = os.path.join(state_dir, f"{live_vid}.json")
+        prior_earliest = None
+        if os.path.exists(state_file):
+            try:
+                with open(state_file, "r") as sf:
+                    prior_earliest = json.load(sf).get("earliest_sq")
+            except Exception:
+                pass
+
+        live_proc = LiveHlsVideoProcessor(backend=backend, device=device, cropped_dir=crop_dir)
+        try:
+            still_live = live_proc.resolve_live_stream(
+                live_url, cookies_file=args.cookies_file, prior_earliest_sq=prior_earliest
+            )
+            if not still_live:
+                print(f"Stream {live_vid} is no longer live (status={live_proc.live_status}).")
+                res = {
+                    "video_id": live_vid,
+                    "video_title": live_proc.video_title,
+                    "upload_date": live_proc.upload_date,
+                    "is_live": False,
+                    "live_status": live_proc.live_status or "was_live",
+                    "matches": [],
+                }
+            else:
+                res = run_incremental_live_scan(
+                    video_id=live_proc.video_id,
+                    video_title=live_proc.video_title,
+                    upload_date=live_proc.upload_date,
+                    processor=live_proc,
+                    state_dir=state_dir,
+                    output_dir=args.output,
+                    head_sq=live_proc.head_sq,
+                    earliest_sq=live_proc.earliest_sq,
+                    seg_duration=live_proc.seg_duration,
+                )
+            if args.output_json_file:
+                with open(args.output_json_file, "w") as f:
+                    json.dump(res, f, indent=2)
+                print(f"Live JSON output written to: {args.output_json_file}")
+            sys.exit(0)
+        finally:
+            live_proc.cleanup_segments()
     if args.test_golden_dataset:
         print(f"Running in HERMETIC MODE using golden dataset: {args.test_golden_dataset}")
         processor = TestWttVideoProcessor(args.test_golden_dataset)
