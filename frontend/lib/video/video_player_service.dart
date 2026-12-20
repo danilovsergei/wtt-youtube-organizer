@@ -8,6 +8,8 @@ abstract class VideoPlayerWidget extends StatefulWidget {
   final String imageUrl;
   final int offsetSeconds;
   final int? matchDurationSeconds;
+  final bool isLive;
+  final int? startSq;
   final void Function() onDoubleTap;
   final bool autoPlay;
   final void Function(Duration position)? onSeek;
@@ -20,6 +22,8 @@ abstract class VideoPlayerWidget extends StatefulWidget {
     required this.imageUrl,
     required this.offsetSeconds,
     this.matchDurationSeconds,
+    this.isLive = false,
+    this.startSq,
     required this.onDoubleTap,
     this.autoPlay = true,
     this.onSeek,
@@ -33,6 +37,8 @@ abstract class VideoPlayerWidget extends StatefulWidget {
     required String imageUrl,
     required int offsetSeconds,
     int? matchDurationSeconds,
+    bool isLive = false,
+    int? startSq,
     required void Function() onDoubleTap,
     bool autoPlay = true,
     void Function(Duration position)? onSeek,
@@ -45,6 +51,8 @@ abstract class VideoPlayerWidget extends StatefulWidget {
       imageUrl: imageUrl,
       offsetSeconds: offsetSeconds,
       matchDurationSeconds: matchDurationSeconds,
+      isLive: isLive,
+      startSq: startSq,
       onDoubleTap: onDoubleTap,
       autoPlay: autoPlay,
       onSeek: onSeek,

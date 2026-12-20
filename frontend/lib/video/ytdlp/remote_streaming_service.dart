@@ -1,5 +1,3 @@
-import 'dart:io';
-import 'ytdlp_models.dart';
 import 'ytdlp_service.dart';
 import '../../services/proxy_discovery_service.dart';
 
@@ -22,24 +20,22 @@ class RemoteStreamingService implements YtDlpService {
       : discoveryService = discoveryService ?? ProxyDiscoveryService.instance;
 
   @override
-  Future<VideoStreamMetadata> getVideoStreamMetadata(String youtubeId) async {
-    // 1. Check if streaming server is already verified and active
-    if (await discoveryService.isProxyActiveAndAvailable()) {
-      return await discoveryService.resolveFromProxy(youtubeId);
+  Future<VideoStreamMetadata> getVideoStreamMetadata(String youtubeId) =>
+      getVideoStreamMetadataForMatch(youtubeId);
+
+  Future<VideoStreamMetadata> getVideoStreamMetadataForMatch(String youtubeId, {int? startSq}) async {
+    final status = await discoveryService.ensureBestServer();
+    if (status == StreamingServerAvailability.connectedLan) {
+      return await discoveryService.resolveFromProxy(youtubeId, startSq: startSq);
+    }
+    if (status == StreamingServerAvailability.connectedLocalhost) {
+      return await discoveryService.resolveViaStreamProxy(
+        youtubeId,
+        hostOverride: '127.0.0.1:${discoveryService.effectiveLocalPort}',
+        startSq: startSq,
+      );
     }
 
-    // 2. Scan and auto-discover on LAN
-    await discoveryService.discoverServer();
-    if (await discoveryService.isProxyActiveAndAvailable()) {
-      return await discoveryService.resolveFromProxy(youtubeId);
-    }
-
-    // 3. Check if local phone companion server (127.0.0.1:8080) is running
-    if (await discoveryService.isLocalhostServerRunning()) {
-      return await discoveryService.resolveViaStreamProxy(youtubeId, hostOverride: '127.0.0.1:8080');
-    }
-
-    // 4. No server reachable -> throw dedicated exception for UI overlay
     throw const StreamingServerUnavailableException(
       'WTT Streaming Server is not running or not detected on your network.',
     );

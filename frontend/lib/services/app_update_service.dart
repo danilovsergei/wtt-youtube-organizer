@@ -58,6 +58,14 @@ class UpdateInfo {
   });
 }
 
+enum UpdateReleaseTrack {
+  github,
+  localDevelopment;
+
+  String get storageValue =>
+      this == UpdateReleaseTrack.localDevelopment ? 'local' : 'github';
+}
+
 class AppUpdateService {
   static final AppUpdateService instance = AppUpdateService._();
   static const bool isPlayStoreBuild = bool.fromEnvironment('IS_PLAY_STORE', defaultValue: false);
@@ -70,11 +78,131 @@ class AppUpdateService {
   static const String releasesPageUrl =
       'https://github.com/danilovsergei/wtt-youtube-organizer/releases/latest';
 
+  static const MethodChannel _settingsChannel = MethodChannel('wtt/settings');
+
   @visibleForTesting
   bool? isFlatpakOverride;
 
   @visibleForTesting
+  Map<String, dynamic>? deviceUpdateTargetOverride;
+
+  @visibleForTesting
   http.Client? customHttpClient;
+
+  static bool _isGitHubHost(String host) =>
+      host == 'github.com' || host.endsWith('.github.com');
+
+  static bool _isGitHubUrl(String rawUrl) {
+    final uri = Uri.tryParse(rawUrl.trim());
+    return uri != null && _isGitHubHost(uri.host);
+  }
+
+  static bool _isStandardProxyUpdatesUrl(String url) {
+    final uri = Uri.tryParse(url);
+    return uri != null && uri.path == '/api/updates/latest' && uri.query.isEmpty;
+  }
+
+  /// Derives the LAN update feed URL from the discovered proxy host/port.
+  /// Loopback hosts on Android refer to the on-phone companion app, which does
+  /// not host workstation APKs, so this returns null for loopback on Android.
+  static String? deduceLocalDevelopmentUrl({
+    String? proxyHost,
+    int proxyPort = 8080,
+    bool? isAndroid,
+  }) {
+    final host = proxyHost?.trim() ?? '';
+    if (host.isEmpty) return null;
+    final android = isAndroid ?? (!kIsWeb && Platform.isAndroid);
+    final lowerHost = host.toLowerCase();
+    final unbracketedHost = (lowerHost.startsWith('[') && lowerHost.endsWith(']'))
+        ? lowerHost.substring(1, lowerHost.length - 1)
+        : lowerHost;
+    if (android &&
+        (unbracketedHost == '127.0.0.1' ||
+            unbracketedHost == 'localhost' ||
+            unbracketedHost == '::1')) {
+      return null;
+    }
+    final port = proxyPort > 0 ? proxyPort : 8080;
+    final formattedHost = host.contains(':') && !host.startsWith('[') ? '[$host]' : host;
+    return 'http://$formattedHost:$port/api/updates/latest';
+  }
+
+  static UpdateReleaseTrack resolveInitialReleaseTrack({
+    String? savedTrack,
+    String? savedUrl,
+  }) {
+    final normalizedTrack = savedTrack?.trim().toLowerCase();
+    if (normalizedTrack == UpdateReleaseTrack.localDevelopment.storageValue) {
+      return UpdateReleaseTrack.localDevelopment;
+    }
+    if (normalizedTrack == UpdateReleaseTrack.github.storageValue) {
+      return UpdateReleaseTrack.github;
+    }
+    final trimmedUrl = savedUrl?.trim() ?? '';
+    if (trimmedUrl.isEmpty || _isGitHubUrl(trimmedUrl)) {
+      return UpdateReleaseTrack.github;
+    }
+    return UpdateReleaseTrack.localDevelopment;
+  }
+
+  static String resolveInitialFeedUrl({
+    required UpdateReleaseTrack track,
+    String? savedTrack,
+    String? savedUrl,
+    String? deducedLocalUrl,
+  }) {
+    final trimmedSaved = savedUrl?.trim() ?? '';
+    if (track == UpdateReleaseTrack.github) {
+      if (trimmedSaved.isEmpty) return defaultReleaseUrl;
+      final hasExplicitGithubTrack =
+          savedTrack?.trim().toLowerCase() == UpdateReleaseTrack.github.storageValue;
+      return (hasExplicitGithubTrack || _isGitHubUrl(trimmedSaved))
+          ? trimmedSaved
+          : defaultReleaseUrl;
+    }
+
+    final trimmedDeduced = deducedLocalUrl?.trim() ?? '';
+    if (trimmedSaved.isEmpty || _isGitHubUrl(trimmedSaved)) {
+      return trimmedDeduced;
+    }
+    // Migrate legacy pre-track proxy URLs onto the active proxy IP when DHCP changes,
+    // while preserving explicit user overrides saved under the 'local' track.
+    final isLegacyTrack = (savedTrack?.trim().isEmpty ?? true);
+    if (isLegacyTrack && trimmedDeduced.isNotEmpty && _isStandardProxyUpdatesUrl(trimmedSaved)) {
+      return trimmedDeduced;
+    }
+    return trimmedSaved;
+  }
+
+  /// Appends `target=tv` (on Android TV) and `abi=<primaryAbi>` to non-GitHub update feed URLs
+  /// so the local update server serves a compatible APK by default without overriding explicit params.
+  Uri buildUpdateCheckUri(String rawUrl, {bool isTv = false, String? abi}) {
+    final uri = Uri.parse(rawUrl);
+    if (_isGitHubHost(uri.host)) return uri;
+
+    final params = Map<String, String>.from(uri.queryParameters);
+    if (isTv && !params.containsKey('target')) {
+      params['target'] = 'tv';
+    }
+    final trimmedAbi = abi?.trim();
+    if (trimmedAbi != null && trimmedAbi.isNotEmpty && !params.containsKey('abi')) {
+      params['abi'] = trimmedAbi;
+    }
+    return params.isEmpty ? uri : uri.replace(queryParameters: params);
+  }
+
+  Future<Map<String, dynamic>> _getDeviceUpdateTarget() async {
+    if (deviceUpdateTargetOverride != null) return deviceUpdateTargetOverride!;
+    if (kIsWeb || !Platform.isAndroid) return const {};
+    try {
+      final res = await _settingsChannel.invokeMethod<dynamic>('getDeviceUpdateTarget');
+      if (res is Map) {
+        return Map<String, dynamic>.from(res);
+      }
+    } catch (_) {}
+    return const {};
+  }
 
   bool get isFlatpak {
     if (isFlatpakOverride != null) return isFlatpakOverride!;
@@ -96,16 +224,34 @@ class AppUpdateService {
   Future<UpdateInfo> checkForUpdates({http.Client? client, String? customUrl}) async {
     final currentDetails = await getVersionDetails();
     final updateUrl = customUrl ?? await SettingsService.instance.loadUpdateTrackUrl();
+    final deviceTarget = await _getDeviceUpdateTarget();
 
     final httpClient = client ?? customHttpClient ?? http.Client();
     try {
-      final uri = Uri.parse(updateUrl);
+      final uri = buildUpdateCheckUri(
+        updateUrl,
+        isTv: deviceTarget['isTv'] == true,
+        abi: deviceTarget['abi']?.toString(),
+      );
       final resp = await httpClient.get(uri, headers: {
         'Accept': 'application/vnd.github.v3+json',
         'User-Agent': 'WTT-Organizer-App',
       });
 
       if (resp.statusCode != 200) {
+        String? serverError;
+        try {
+          final decoded = jsonDecode(resp.body);
+          if (decoded is Map<String, dynamic>) {
+            final msg = decoded['error']?.toString().trim();
+            if (msg != null && msg.isNotEmpty) {
+              serverError = msg;
+            }
+          }
+        } catch (_) {}
+        if (serverError != null) {
+          throw Exception('Server returned HTTP ${resp.statusCode}: $serverError');
+        }
         throw Exception('Server returned HTTP ${resp.statusCode}');
       }
 
@@ -335,8 +481,7 @@ class AppUpdateService {
       onProgress(1.0, 'Starting Android package installer...');
 
       if (Platform.isAndroid) {
-        const channel = MethodChannel('wtt/settings');
-        final res = await channel.invokeMethod<String>('installApk', {'filePath': targetFile.path});
+        final res = await _settingsChannel.invokeMethod<String>('installApk', {'filePath': targetFile.path});
         if (res == 'NEEDS_PERMISSION') {
           onProgress(1.0, 'Please enable "Allow from this source" in Settings, then return and tap Update Player');
         } else {

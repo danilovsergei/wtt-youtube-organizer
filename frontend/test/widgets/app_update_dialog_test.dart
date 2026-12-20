@@ -6,6 +6,7 @@ import "package:flutter/material.dart";
 import "package:flutter_test/flutter_test.dart";
 import "package:flutter_app/main.dart";
 import "package:flutter_app/services/app_update_service.dart";
+import "package:flutter_app/services/proxy_discovery_service.dart";
 import "package:media_kit/media_kit.dart";
 import 'package:flutter_app/services/settings_service.dart';
 import 'dart:convert';
@@ -107,8 +108,17 @@ void main() {
     HttpOverrides.global = _TestHttpOverrides();
   });
 
+  late String testSettingsPath;
+
   setUp(() {
-    SettingsService.instance.customSettingsPath = '/tmp/test_settings_${DateTime.now().millisecondsSinceEpoch}.json';
+    testSettingsPath = '/tmp/test_settings_${DateTime.now().microsecondsSinceEpoch}.json';
+    SettingsService.instance.customSettingsPath = testSettingsPath;
+  });
+
+  tearDown(() {
+    SettingsService.instance.customSettingsPath = null;
+    final f = File(testSettingsPath);
+    if (f.existsSync()) f.deleteSync();
   });
 
   testWidgets('App Updates & Releases dialog opens from Quick Menu with configurable feed URL', (
@@ -459,4 +469,412 @@ void main() {
     final updatedCmd = tester.widget<SelectableText>(find.byKey(const Key('flatpak_install_command')));
     expect(updatedCmd.data, contains('releases/download/v2.1.0/wtt.flatpak'));
   });
+
+  testWidgets('Release Track selector deduces Local Dev URL from proxy and toggles back to GitHub', (
+    WidgetTester tester,
+  ) async {
+    tester.view.physicalSize = const Size(1920, 1080);
+    tester.view.devicePixelRatio = 1.0;
+    AppUpdateService.instance.isFlatpakOverride = false;
+    ProxyDiscoveryService.instance.setServerForTest(host: '192.168.31.49', port: 8080);
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+      AppUpdateService.instance.isFlatpakOverride = null;
+      AppUpdateService.instance.customHttpClient = null;
+      ProxyDiscoveryService.instance.resetForTest();
+    });
+
+    filterController.customDataFetcher = () async => [
+      {'id': 'tour_1', 'name': 'Test Tour', 'category': 'Senior', 'matches': []},
+    ];
+
+    await tester.pumpWidget(const WttApp());
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.contextMenu);
+    await tester.pump(const Duration(milliseconds: 300));
+
+    final updatesBtn = find.byKey(const Key('quick_menu_updates_button'));
+    await tester.ensureVisible(updatesBtn);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(updatesBtn);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+
+    final githubBtn = find.byKey(const Key('update_track_github_button'));
+    final localBtn = find.byKey(const Key('update_track_local_button'));
+    expect(githubBtn, findsOneWidget);
+    expect(localBtn, findsOneWidget);
+
+    await tester.tap(localBtn);
+    await tester.pump();
+
+    var urlField = tester.widget<TextField>(find.byKey(const Key('update_source_url_field')));
+    expect(urlField.controller?.text, equals('http://192.168.31.49:8080/api/updates/latest'));
+
+    await tester.tap(githubBtn);
+    await _drainPendingSaves(tester);
+
+    urlField = tester.widget<TextField>(find.byKey(const Key('update_source_url_field')));
+    expect(urlField.controller?.text, equals(AppUpdateService.defaultReleaseUrl));
+  });
+
+  testWidgets('Local Dev track leaves URL empty when no proxy is detected and surfaces error without network request', (
+    WidgetTester tester,
+  ) async {
+    tester.view.physicalSize = const Size(1920, 1080);
+    tester.view.devicePixelRatio = 1.0;
+    AppUpdateService.instance.isFlatpakOverride = false;
+    ProxyDiscoveryService.instance.resetForTest();
+    var httpCalled = false;
+    AppUpdateService.instance.customHttpClient = MockClient((request) async {
+      httpCalled = true;
+      return http.Response('{}', 200);
+    });
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+      AppUpdateService.instance.isFlatpakOverride = null;
+      AppUpdateService.instance.customHttpClient = null;
+      ProxyDiscoveryService.instance.resetForTest();
+    });
+
+    filterController.customDataFetcher = () async => [
+      {'id': 'tour_1', 'name': 'Test Tour', 'category': 'Senior', 'matches': []},
+    ];
+
+    await tester.pumpWidget(const WttApp());
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.contextMenu);
+    await tester.pump(const Duration(milliseconds: 300));
+
+    final updatesBtn = find.byKey(const Key('quick_menu_updates_button'));
+    await tester.ensureVisible(updatesBtn);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(updatesBtn);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+
+    await tester.tap(find.byKey(const Key('update_track_local_button')));
+    await _drainPendingSaves(tester);
+
+    final urlField = tester.widget<TextField>(find.byKey(const Key('update_source_url_field')));
+    expect(urlField.controller?.text, equals(''));
+    expect(find.textContaining('No local'), findsOneWidget);
+
+    await tester.tap(find.text('Check for Updates'));
+    await _drainPendingSaves(tester);
+    await tester.pump(const Duration(milliseconds: 200));
+
+    expect(httpCalled, isFalse);
+    expect(find.textContaining('No local development server found'), findsOneWidget);
+  });
+
+  testWidgets('Local Dev track allows custom URL override, queries it, persists track+URL, and restores on reopen', (
+    WidgetTester tester,
+  ) async {
+    tester.view.physicalSize = const Size(1920, 1080);
+    tester.view.devicePixelRatio = 1.0;
+    AppUpdateService.instance.isFlatpakOverride = false;
+    ProxyDiscoveryService.instance.resetForTest();
+    Uri? requestedUri;
+    AppUpdateService.instance.customHttpClient = MockClient((request) async {
+      requestedUri = request.url;
+      return http.Response(
+        jsonEncode({
+          'version': '1.0.0+1',
+          'version_name': '1.0.0',
+          'build_number': '1',
+          'download_url': 'http://10.0.0.5:8080/download/app.apk',
+        }),
+        200,
+      );
+    });
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+      AppUpdateService.instance.isFlatpakOverride = null;
+      AppUpdateService.instance.customHttpClient = null;
+      ProxyDiscoveryService.instance.resetForTest();
+    });
+
+    filterController.customDataFetcher = () async => [
+      {'id': 'tour_1', 'name': 'Test Tour', 'category': 'Senior', 'matches': []},
+    ];
+
+    await tester.pumpWidget(const WttApp());
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.contextMenu);
+    await tester.pump(const Duration(milliseconds: 300));
+
+    var updatesBtn = find.byKey(const Key('quick_menu_updates_button'));
+    await tester.ensureVisible(updatesBtn);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(updatesBtn);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+
+    await tester.tap(find.byKey(const Key('update_track_local_button')));
+    await _drainPendingSaves(tester);
+
+    const customLocalUrl = 'http://10.0.0.5:8080/custom/updates';
+    await tester.enterText(find.byKey(const Key('update_source_url_field')), customLocalUrl);
+    await tester.pump();
+
+    await tester.tap(find.text('Check for Updates'));
+    await _drainPendingSaves(tester);
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(requestedUri?.toString(), startsWith(customLocalUrl));
+    expect(find.text('Up to date'), findsOneWidget);
+    expect(await tester.runAsync(() => SettingsService.instance.loadUpdateTrack()), equals('local'));
+    expect(await tester.runAsync(() => SettingsService.instance.loadUpdateTrackUrl()), equals(customLocalUrl));
+
+    // Close and reopen dialog -> restores Local Dev track + custom URL
+    await tester.tap(find.text('Close'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.contextMenu);
+    await tester.pump(const Duration(milliseconds: 300));
+    updatesBtn = find.byKey(const Key('quick_menu_updates_button'));
+    await tester.ensureVisible(updatesBtn);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(updatesBtn);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+
+    final restoredField = tester.widget<TextField>(find.byKey(const Key('update_source_url_field')));
+    expect(restoredField.controller?.text, equals(customLocalUrl));
+    expect(find.textContaining('No local WTT proxy detected'), findsOneWidget);
+  });
+
+  testWidgets('Custom /api/updates/latest override survives reopen with active proxy, suffix button re-deduces, empty GitHub defaults cleanly, and invalid URL is rejected', (
+    WidgetTester tester,
+  ) async {
+    tester.view.physicalSize = const Size(1920, 1080);
+    tester.view.devicePixelRatio = 1.0;
+    AppUpdateService.instance.isFlatpakOverride = false;
+    ProxyDiscoveryService.instance.setServerForTest(host: '192.168.31.49', port: 8080);
+    final requestedUrls = <String>[];
+    AppUpdateService.instance.customHttpClient = MockClient((request) async {
+      requestedUrls.add(request.url.toString());
+      return http.Response(
+        jsonEncode({
+          'version': '1.0.0+1',
+          'version_name': '1.0.0',
+          'build_number': '1',
+          'download_url': 'http://10.0.0.5:8080/download/app.apk',
+        }),
+        200,
+      );
+    });
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+      AppUpdateService.instance.isFlatpakOverride = null;
+      AppUpdateService.instance.customHttpClient = null;
+      ProxyDiscoveryService.instance.resetForTest();
+    });
+
+    filterController.customDataFetcher = () async => [
+      {'id': 'tour_1', 'name': 'Test Tour', 'category': 'Senior', 'matches': []},
+    ];
+
+    await tester.pumpWidget(const WttApp());
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+
+    Future<void> openDialog() async {
+      await tester.sendKeyEvent(LogicalKeyboardKey.contextMenu);
+      await tester.pump(const Duration(milliseconds: 300));
+      final updatesBtn = find.byKey(const Key('quick_menu_updates_button'));
+      await tester.ensureVisible(updatesBtn);
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(updatesBtn);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+    }
+
+    await openDialog();
+    await tester.tap(find.byKey(const Key('update_track_local_button')));
+    await _drainPendingSaves(tester);
+
+    // 1. Invalid URL is rejected inline without hitting network
+    await tester.enterText(find.byKey(const Key('update_source_url_field')), 'not a valid url');
+    await tester.tap(find.text('Check for Updates'));
+    await _drainPendingSaves(tester);
+    expect(requestedUrls, isEmpty);
+    expect(find.textContaining('valid http:// or https://'), findsOneWidget);
+
+    // 2. Suffix icon re-deduces from proxy and clears prior error
+    await tester.tap(find.byKey(const Key('update_source_suffix_button')));
+    await tester.pump();
+    var field = tester.widget<TextField>(find.byKey(const Key('update_source_url_field')));
+    expect(field.controller?.text, equals('http://192.168.31.49:8080/api/updates/latest'));
+    expect(find.textContaining('valid http:// or https://'), findsNothing);
+
+    // 3. Enter manual override ending in /api/updates/latest -> survives reopen even while proxy is active
+    const manualStandardUrl = 'http://10.0.0.5:8080/api/updates/latest';
+    await tester.enterText(find.byKey(const Key('update_source_url_field')), manualStandardUrl);
+    await tester.tap(find.text('Check for Updates'));
+    await _drainPendingSaves(tester);
+    expect(requestedUrls.last, startsWith(manualStandardUrl));
+
+    await tester.tap(find.text('Close'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+
+    await openDialog();
+    field = tester.widget<TextField>(find.byKey(const Key('update_source_url_field')));
+    expect(field.controller?.text, equals(manualStandardUrl));
+
+    // 4. Switch to GitHub, clear field, tap Check for Updates -> defaults to defaultReleaseUrl (NOT stale local URL)
+    await tester.tap(find.byKey(const Key('update_track_github_button')));
+    await _drainPendingSaves(tester);
+    await tester.enterText(find.byKey(const Key('update_source_url_field')), '');
+    await tester.tap(find.text('Check for Updates'));
+    await _drainPendingSaves(tester);
+    expect(requestedUrls.last, equals(AppUpdateService.defaultReleaseUrl));
+  });
+
+  testWidgets('Cold-cache dialog opening hydrates persisted Local Dev track and URL from disk', (
+    WidgetTester tester,
+  ) async {
+    tester.view.physicalSize = const Size(1920, 1080);
+    tester.view.devicePixelRatio = 1.0;
+    AppUpdateService.instance.isFlatpakOverride = false;
+    ProxyDiscoveryService.instance.resetForTest();
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+      AppUpdateService.instance.isFlatpakOverride = null;
+      AppUpdateService.instance.customHttpClient = null;
+      ProxyDiscoveryService.instance.resetForTest();
+    });
+
+    const coldUrl = 'http://10.0.0.8:8080/custom-cold';
+    File(testSettingsPath).writeAsStringSync(jsonEncode({
+      'update_track': 'local',
+      'update_track_url': coldUrl,
+    }));
+
+    filterController.customDataFetcher = () async => [
+      {'id': 'tour_1', 'name': 'Test Tour', 'category': 'Senior', 'matches': []},
+    ];
+
+    await tester.pumpWidget(const WttApp());
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+
+    // Clear _cachedSettings so opening the dialog forces cold async hydration via _hydrateSavedSettings
+    SettingsService.instance.customSettingsPath = testSettingsPath;
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.contextMenu);
+    await tester.pump(const Duration(milliseconds: 300));
+    final updatesBtn = find.byKey(const Key('quick_menu_updates_button'));
+    await tester.ensureVisible(updatesBtn);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(updatesBtn);
+    for (int i = 0; i < 40; i++) {
+      await tester.pump();
+      if (find.textContaining('No local WTT proxy detected').evaluate().isNotEmpty) break;
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 25)));
+    }
+    await tester.pump(const Duration(milliseconds: 300));
+
+    final field = tester.widget<TextField>(find.byKey(const Key('update_source_url_field')));
+    expect(field.controller?.text, equals(coldUrl));
+    expect(find.textContaining('No local WTT proxy detected'), findsOneWidget);
+  });
+
+  testWidgets('In-flight check disables track, URL, and suffix controls and custom GitHub mirror persists across reopen', (
+    WidgetTester tester,
+  ) async {
+    tester.view.physicalSize = const Size(1920, 1080);
+    tester.view.devicePixelRatio = 1.0;
+    AppUpdateService.instance.isFlatpakOverride = false;
+    ProxyDiscoveryService.instance.resetForTest();
+    final responseCompleter = Completer<http.Response>();
+    AppUpdateService.instance.customHttpClient = MockClient((request) => responseCompleter.future);
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+      AppUpdateService.instance.isFlatpakOverride = null;
+      AppUpdateService.instance.customHttpClient = null;
+      ProxyDiscoveryService.instance.resetForTest();
+    });
+
+    filterController.customDataFetcher = () async => [
+      {'id': 'tour_1', 'name': 'Test Tour', 'category': 'Senior', 'matches': []},
+    ];
+
+    await tester.pumpWidget(const WttApp());
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+
+    Future<void> openDialog() async {
+      await tester.sendKeyEvent(LogicalKeyboardKey.contextMenu);
+      await tester.pump(const Duration(milliseconds: 300));
+      final updatesBtn = find.byKey(const Key('quick_menu_updates_button'));
+      await tester.ensureVisible(updatesBtn);
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(updatesBtn);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+    }
+
+    await openDialog();
+
+    const mirrorUrl = 'https://mirror.example.com/wtt/releases.json';
+    await tester.enterText(find.byKey(const Key('update_source_url_field')), mirrorUrl);
+    await tester.pump();
+
+    await tester.tap(find.text('Check for Updates'));
+    await tester.pump();
+
+    // Controls must be disabled while request is in flight
+    final checkingField = tester.widget<TextField>(find.byKey(const Key('update_source_url_field')));
+    expect(checkingField.enabled, isFalse);
+    final githubBtn = tester.widget<OutlinedButton>(find.byKey(const Key('update_track_github_button')));
+    final localBtn = tester.widget<OutlinedButton>(find.byKey(const Key('update_track_local_button')));
+    final suffixBtn = tester.widget<IconButton>(find.byKey(const Key('update_source_suffix_button')));
+    expect(githubBtn.onPressed, isNull);
+    expect(localBtn.onPressed, isNull);
+    expect(suffixBtn.onPressed, isNull);
+
+    responseCompleter.complete(
+      http.Response(
+        jsonEncode({'tag_name': 'v1.0.0', 'assets': []}),
+        200,
+      ),
+    );
+    await _drainPendingSaves(tester);
+    await tester.pump(const Duration(milliseconds: 200));
+
+    expect(find.text('Up to date'), findsOneWidget);
+
+    await tester.tap(find.text('Close'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+
+    await openDialog();
+    final restoredField = tester.widget<TextField>(find.byKey(const Key('update_source_url_field')));
+    expect(restoredField.controller?.text, equals(mirrorUrl));
+    expect(find.textContaining('Checks official GitHub Releases'), findsOneWidget);
+  });
+}
+
+Future<void> _drainPendingSaves(WidgetTester tester) async {
+  for (int i = 0; i < 80; i++) {
+    await tester.pump();
+    if (!SettingsService.instance.hasPendingSaves) return;
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 25)));
+  }
 }

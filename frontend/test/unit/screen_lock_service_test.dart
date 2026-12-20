@@ -88,5 +88,28 @@ void main() {
       // Must execute gracefully without crashing on headless or test environments
       await LinuxScreenInhibitor.simulateUserActivity();
     });
+
+    test('REGRESSION GUARD: DefaultScreenLockInhibitor with usePeriodicHeartbeat: false skips periodic heartbeat timer (Android binder traffic fix)', () async {
+      final androidInhibitor = DefaultScreenLockInhibitor(
+        usePeriodicHeartbeat: false,
+        heartbeatInterval: const Duration(milliseconds: 25),
+      );
+
+      await androidInhibitor.enable();
+      expect(androidInhibitor.isHeartbeatActive, isFalse);
+      await Future.delayed(const Duration(milliseconds: 90));
+      expect(androidInhibitor.heartbeatCount, 0);
+      await androidInhibitor.disable();
+      expect(androidInhibitor.isHeartbeatActive, isFalse);
+
+      final linuxInhibitor = DefaultScreenLockInhibitor(
+        usePeriodicHeartbeat: true,
+        heartbeatInterval: const Duration(milliseconds: 25),
+      );
+      await linuxInhibitor.enable();
+      expect(linuxInhibitor.isHeartbeatActive, isTrue);
+      await linuxInhibitor.disable();
+      expect(linuxInhibitor.isHeartbeatActive, isFalse);
+    });
   });
 }

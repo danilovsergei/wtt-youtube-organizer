@@ -1,6 +1,8 @@
 package com.example.native_surface_view
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -10,6 +12,7 @@ import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.platform.PlatformView
 import io.flutter.plugin.platform.PlatformViewFactory
 import io.flutter.plugin.common.StandardMessageCodec
+import java.util.concurrent.atomic.AtomicBoolean
 
 class NativeSurfacePlatformView(
     context: Context,
@@ -25,7 +28,9 @@ class NativeSurfacePlatformView(
         holder.addCallback(this@NativeSurfacePlatformView)
     }
     private val channel = MethodChannel(messenger, "wtt_native_surface_" + id)
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var widRef: Long = 0
+    private val pendingReleases = mutableSetOf<Runnable>()
 
     init {
         channel.setMethodCallHandler { call, result ->
@@ -43,6 +48,7 @@ class NativeSurfacePlatformView(
 
     override fun surfaceCreated(holder: SurfaceHolder) {
         try {
+            cleanupRef()
             val helperClass = Class.forName("com.alexmercerind.mediakitandroidhelper.MediaKitAndroidHelper")
             val newRefMethod = helperClass.getDeclaredMethod("newGlobalObjectRef", Any::class.java)
             newRefMethod.isAccessible = true
@@ -60,26 +66,69 @@ class NativeSurfacePlatformView(
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
-        Log.i(TAG, "Surface destroyed! widRef=" + widRef)
-        channel.invokeMethod("onSurfaceDestroyed", null)
-        cleanupRef()
+        val refToRelease = widRef
+        widRef = 0L
+        Log.i(TAG, "Surface destroyed! widRef=" + refToRelease)
+        if (refToRelease == 0L) {
+            try {
+                channel.invokeMethod("onSurfaceDestroyed", null)
+            } catch (_: Exception) {}
+            return
+        }
+
+        val released = AtomicBoolean(false)
+        lateinit var fallback: Runnable
+        lateinit var releaseOnce: () -> Unit
+        releaseOnce = {
+            if (released.compareAndSet(false, true)) {
+                pendingReleases.remove(fallback)
+                mainHandler.removeCallbacks(fallback)
+                deleteGlobalRef(refToRelease)
+            }
+        }
+
+        fallback = Runnable { releaseOnce() }
+        pendingReleases.add(fallback)
+        mainHandler.postDelayed(fallback, 500)
+
+        try {
+            channel.invokeMethod("onSurfaceDestroyed", null, object : MethodChannel.Result {
+                override fun success(result: Any?) = releaseOnce()
+                override fun error(errorCode: String, errorMessage: String?, errorDetails: Any?) = releaseOnce()
+                override fun notImplemented() = releaseOnce()
+            })
+        } catch (_: Exception) {
+            releaseOnce()
+        }
     }
 
-    private fun cleanupRef() {
-        if (widRef != 0L) {
+    private fun deleteGlobalRef(ref: Long) {
+        if (ref != 0L) {
             try {
                 val helperClass = Class.forName("com.alexmercerind.mediakitandroidhelper.MediaKitAndroidHelper")
                 val delRefMethod = helperClass.getDeclaredMethod("deleteGlobalObjectRef", Long::class.javaPrimitiveType)
                 delRefMethod.isAccessible = true
-                delRefMethod.invoke(null, widRef)
+                delRefMethod.invoke(null, ref)
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to release native Surface wid", e)
             }
-            widRef = 0L
         }
     }
 
+    private fun cleanupRef() {
+        val ref = widRef
+        widRef = 0L
+        deleteGlobalRef(ref)
+    }
+
     override fun dispose() {
+        channel.setMethodCallHandler(null)
+        val toFlush = pendingReleases.toList()
+        pendingReleases.clear()
+        for (r in toFlush) {
+            mainHandler.removeCallbacks(r)
+            r.run()
+        }
         cleanupRef()
         surfaceView.holder.removeCallback(this)
     }

@@ -14,10 +14,15 @@ class SettingsService {
   @visibleForTesting
   String? get customSettingsPath => _customSettingsPath;
 
+  int _settingsEpoch = 0;
+
   @visibleForTesting
   set customSettingsPath(String? path) {
     _customSettingsPath = path;
     _cachedSettings = null;
+    _pendingSave = null;
+    _inFlightSaves = 0;
+    _settingsEpoch++;
   }
 
   Future<String> getFilesDirPath() async {
@@ -85,36 +90,48 @@ class SettingsService {
     return null;
   }
 
+  static const String _defaultUpdateTrackUrl =
+      'https://api.github.com/repos/danilovsergei/wtt-youtube-organizer/releases/latest';
+
   Map<String, dynamic>? _cachedSettings;
 
   Future<Map<String, dynamic>> _readSettingsJson() async {
     if (kIsWeb) return {};
     if (_cachedSettings != null) return Map<String, dynamic>.from(_cachedSettings!);
+    final epoch = _settingsEpoch;
+
+    Map<String, dynamic> finish(Map<String, dynamic> diskData) {
+      if (epoch == _settingsEpoch) {
+        _cachedSettings ??= diskData;
+        return Map<String, dynamic>.from(_cachedSettings!);
+      }
+      return Map<String, dynamic>.from(diskData);
+    }
+
     try {
       final file = await _getSettingsFile();
       if (file == null || !await file.exists()) {
-        _cachedSettings = {};
-        return Map<String, dynamic>.from(_cachedSettings!);
+        return finish({});
       }
       final content = await file.readAsString();
       if (content.trim().isEmpty) {
-        _cachedSettings = {};
-        return Map<String, dynamic>.from(_cachedSettings!);
+        return finish({});
       }
-      _cachedSettings = jsonDecode(content) as Map<String, dynamic>;
-      return Map<String, dynamic>.from(_cachedSettings!);
+      final decoded = jsonDecode(content) as Map<String, dynamic>;
+      return finish(decoded);
     } catch (_) {
-      _cachedSettings = {};
-      return Map<String, dynamic>.from(_cachedSettings!);
+      return finish({});
     }
   }
 
-  Future<void> _writeSettingsJson(Map<String, dynamic> data) async {
+  Future<void> _writeSettingsJson(Map<String, dynamic> data, {int? expectedEpoch}) async {
+    if (expectedEpoch != null && expectedEpoch != _settingsEpoch) return;
     _cachedSettings = Map<String, dynamic>.from(data);
     if (kIsWeb) return;
     try {
       final file = await _getSettingsFile();
       if (file == null) return;
+      if (expectedEpoch != null && expectedEpoch != _settingsEpoch) return;
       if (!await file.parent.exists()) {
         await file.parent.create(recursive: true);
       }
@@ -142,49 +159,88 @@ class SettingsService {
   }
 
   Future<void>? _pendingSave;
+  int _inFlightSaves = 0;
 
-  Future<void> saveSelectedTournamentTypeNames(Set<String> typeNames) {
-    _pendingSave = (_pendingSave ?? Future.value()).then((_) => _doSaveTypes(typeNames));
-    return _pendingSave!;
+  @visibleForTesting
+  bool get hasPendingSaves => _inFlightSaves > 0;
+
+  @visibleForTesting
+  Future<void> enqueueJsonUpdateForTest(void Function(Map<String, dynamic> data) mutate) =>
+      _enqueueJsonUpdate(mutate);
+
+  Future<void> _enqueueJsonUpdate(void Function(Map<String, dynamic> data) mutate) {
+    final epoch = _settingsEpoch;
+    _inFlightSaves++;
+    final run = (_pendingSave ?? Future.value()).then((_) async {
+      try {
+        if (epoch != _settingsEpoch || kIsWeb) return;
+        final data = await _readSettingsJson();
+        if (epoch != _settingsEpoch) return;
+        mutate(data);
+        await _writeSettingsJson(data, expectedEpoch: epoch);
+      } catch (e) {
+        debugPrint('[SETTINGS] Save error: $e');
+      } finally {
+        if (epoch == _settingsEpoch && _inFlightSaves > 0) {
+          _inFlightSaves--;
+        }
+      }
+    });
+    _pendingSave = run;
+    return run;
   }
+
+  Future<void> saveSelectedTournamentTypeNames(Set<String> typeNames) =>
+      _enqueueJsonUpdate((data) {
+        data['selected_tournament_types'] = typeNames.toList();
+      });
 
   Future<void> saveUserSupabaseConfig({
     required String? url,
     required String? anonKey,
     String? projectRef,
-  }) {
-    _pendingSave = (_pendingSave ?? Future.value()).then((_) => _doSaveConfig(url, anonKey, projectRef));
-    return _pendingSave!;
-  }
+  }) =>
+      _enqueueJsonUpdate((data) {
+        if (url != null) {
+          data['user_supabase_url'] = url;
+        } else {
+          data.remove('user_supabase_url');
+        }
+        if (anonKey != null) {
+          data['user_supabase_anon_key'] = anonKey;
+        } else {
+          data.remove('user_supabase_anon_key');
+        }
+        if (projectRef != null) {
+          data['user_supabase_project_ref'] = projectRef;
+        } else {
+          data.remove('user_supabase_project_ref');
+        }
+      });
 
   Future<int> loadPlaybackLoadingTimeoutSeconds() async {
     final data = await _readSettingsJson();
     return (data['playback_loading_timeout_seconds'] as num?)?.toInt() ?? 15;
   }
 
-  Future<void> savePlaybackLoadingTimeoutSeconds(int seconds) {
-    _pendingSave = (_pendingSave ?? Future.value()).then((_) => _doSaveLoadingTimeout(seconds));
-    return _pendingSave!;
-  }
-
-  Future<void> _doSaveLoadingTimeout(int seconds) async {
-    if (kIsWeb) return;
-    try {
-      final data = await _readSettingsJson();
-      data['playback_loading_timeout_seconds'] = seconds;
-      await _writeSettingsJson(data);
-    } catch (_) {}
-  }
+  Future<void> savePlaybackLoadingTimeoutSeconds(int seconds) =>
+      _enqueueJsonUpdate((data) {
+        data['playback_loading_timeout_seconds'] = seconds;
+      });
 
   Future<String?> loadKeepaliveRegisteredUrl() async {
     final data = await _readSettingsJson();
     return data['keepalive_registered_url'] as String?;
   }
 
-  Future<void> saveKeepaliveRegisteredUrl(String? url) {
-    _pendingSave = (_pendingSave ?? Future.value()).then((_) => _doSaveKeepalive(url));
-    return _pendingSave!;
-  }
+  Future<void> saveKeepaliveRegisteredUrl(String? url) =>
+      _enqueueJsonUpdate((data) {
+        if (url != null) {
+          data['keepalive_registered_url'] = url;
+        } else {
+          data.remove('keepalive_registered_url');
+        }
+      });
 
   Future<List<Map<String, dynamic>>> loadLinkedDevices() async {
     final data = await _readSettingsJson();
@@ -202,109 +258,41 @@ class SettingsService {
     required String name,
     required String role,
     String? status,
-  }) {
-    _pendingSave = (_pendingSave ?? Future.value()).then((_) => _doSaveLinkedDevice(name, role, status));
-    return _pendingSave!;
-  }
-
-  Future<void> removeLinkedDevice(String name) {
-    _pendingSave = (_pendingSave ?? Future.value()).then((_) => _doRemoveLinkedDevice(name));
-    return _pendingSave!;
-  }
-
-  Future<void> _doSaveTypes(Set<String> typeNames) async {
-    if (kIsWeb) return;
-    try {
-      final data = await _readSettingsJson();
-      data['selected_tournament_types'] = typeNames.toList();
-      await _writeSettingsJson(data);
-    } catch (_) {}
-  }
-
-  Future<void> _doSaveConfig(String? url, String? anonKey, String? projectRef) async {
-    if (kIsWeb) return;
-    try {
-      final data = await _readSettingsJson();
-      if (url != null) {
-        data['user_supabase_url'] = url;
-      } else {
-        data.remove('user_supabase_url');
-      }
-      if (anonKey != null) {
-        data['user_supabase_anon_key'] = anonKey;
-      } else {
-        data.remove('user_supabase_anon_key');
-      }
-      if (projectRef != null) {
-        data['user_supabase_project_ref'] = projectRef;
-      } else {
-        data.remove('user_supabase_project_ref');
-      }
-
-      await _writeSettingsJson(data);
-    } catch (_) {}
-  }
-
-  Future<void> _doSaveKeepalive(String? url) async {
-    if (kIsWeb) return;
-    try {
-      final data = await _readSettingsJson();
-      if (url != null) {
-        data['keepalive_registered_url'] = url;
-      } else {
-        data.remove('keepalive_registered_url');
-      }
-
-      await _writeSettingsJson(data);
-    } catch (_) {}
-  }
-
-  Future<void> _doSaveLinkedDevice(String name, String role, String? status) async {
-    if (kIsWeb) return;
-    try {
-      final data = await _readSettingsJson();
-      final list = (data['linked_devices'] as List<dynamic>?)?.map((e) => Map<String, dynamic>.from(e as Map)).toList() ?? [];
-      list.removeWhere((d) => d['name'] == name);
-      list.insert(0, {
-        'name': name,
-        'role': role,
-        'status': status ?? 'Active',
-        'linked_at': DateTime.now().toIso8601String(),
+  }) =>
+      _enqueueJsonUpdate((data) {
+        final list = (data['linked_devices'] as List<dynamic>?)
+                ?.map((e) => Map<String, dynamic>.from(e as Map))
+                .toList() ??
+            [];
+        list.removeWhere((d) => d['name'] == name);
+        list.insert(0, {
+          'name': name,
+          'role': role,
+          'status': status ?? 'Active',
+          'linked_at': DateTime.now().toIso8601String(),
+        });
+        data['linked_devices'] = list;
       });
-      data['linked_devices'] = list;
-      await _writeSettingsJson(data);
-    } catch (_) {}
-  }
 
-  Future<void> _doRemoveLinkedDevice(String name) async {
-    if (kIsWeb) return;
-    try {
-      final data = await _readSettingsJson();
-      final list = (data['linked_devices'] as List<dynamic>?)?.map((e) => Map<String, dynamic>.from(e as Map)).toList() ?? [];
-      list.removeWhere((d) => d['name'] == name);
-      data['linked_devices'] = list;
-      await _writeSettingsJson(data);
-    } catch (_) {}
-  }
+  Future<void> removeLinkedDevice(String name) =>
+      _enqueueJsonUpdate((data) {
+        final list = (data['linked_devices'] as List<dynamic>?)
+                ?.map((e) => Map<String, dynamic>.from(e as Map))
+                .toList() ??
+            [];
+        list.removeWhere((d) => d['name'] == name);
+        data['linked_devices'] = list;
+      });
 
   Future<bool> loadStreamProxyEnabled() async {
     final data = await _readSettingsJson();
     return (data['stream_proxy_enabled'] as bool?) ?? true;
   }
 
-  Future<void> saveStreamProxyEnabled(bool enabled) {
-    _pendingSave = (_pendingSave ?? Future.value()).then((_) => _doSaveStreamProxyEnabled(enabled));
-    return _pendingSave!;
-  }
-
-  Future<void> _doSaveStreamProxyEnabled(bool enabled) async {
-    if (kIsWeb) return;
-    try {
-      final data = await _readSettingsJson();
-      data['stream_proxy_enabled'] = enabled;
-      await _writeSettingsJson(data);
-    } catch (_) {}
-  }
+  Future<void> saveStreamProxyEnabled(bool enabled) =>
+      _enqueueJsonUpdate((data) {
+        data['stream_proxy_enabled'] = enabled;
+      });
 
   Future<String?> loadStreamProxyHost() async {
     final data = await _readSettingsJson();
@@ -325,36 +313,21 @@ class SettingsService {
     required String host,
     required int port,
     String? instanceId,
-  }) {
-    _pendingSave = (_pendingSave ?? Future.value()).then(
-      (_) => _doSaveStreamProxyConfig(host: host, port: port, instanceId: instanceId),
-    );
-    return _pendingSave!;
-  }
-
-  Future<void> _doSaveStreamProxyConfig({
-    required String host,
-    required int port,
-    String? instanceId,
-  }) async {
-    if (kIsWeb) return;
-    try {
-      final data = await _readSettingsJson();
-      data['stream_proxy_host'] = host;
-      data['stream_proxy_port'] = port;
-      if (instanceId != null) {
-        data['stream_proxy_instance_id'] = instanceId;
-      }
-      await _writeSettingsJson(data);
-    } catch (_) {}
-  }
+  }) =>
+      _enqueueJsonUpdate((data) {
+        data['stream_proxy_host'] = host;
+        data['stream_proxy_port'] = port;
+        if (instanceId != null) {
+          data['stream_proxy_instance_id'] = instanceId;
+        }
+      });
 
   String getSynchronousUpdateTrackUrl() {
     final url = (_cachedSettings?['update_track_url'] as String?)?.trim();
     if (url != null && url.isNotEmpty) {
       return url;
     }
-    return 'https://api.github.com/repos/danilovsergei/wtt-youtube-organizer/releases/latest';
+    return _defaultUpdateTrackUrl;
   }
 
   Future<String> loadUpdateTrackUrl() async {
@@ -363,17 +336,42 @@ class SettingsService {
     if (url != null && url.isNotEmpty) {
       return url;
     }
-    return 'https://api.github.com/repos/danilovsergei/wtt-youtube-organizer/releases/latest';
+    return _defaultUpdateTrackUrl;
   }
 
-  Future<void> saveUpdateTrackUrl(String url) {
-    _pendingSave = (_pendingSave ?? Future.value()).then((_) => _doSaveUpdateTrackUrl(url));
-    return _pendingSave!;
+  Future<void> saveUpdateTrackUrl(String url) =>
+      _enqueueJsonUpdate((data) {
+        data['update_track_url'] = url.trim();
+      });
+
+  String? getSynchronousUpdateTrack() {
+    final track = (_cachedSettings?['update_track'] as String?)?.trim();
+    return (track != null && track.isNotEmpty) ? track : null;
   }
 
-  Future<void> _doSaveUpdateTrackUrl(String url) async {
+  Future<String?> loadUpdateTrack() async {
     final data = await _readSettingsJson();
-    data['update_track_url'] = url.trim();
-    await _writeSettingsJson(data);
+    final track = (data['update_track'] as String?)?.trim();
+    return (track != null && track.isNotEmpty) ? track : null;
   }
+
+  Future<void> saveUpdateTrack(String track) =>
+      _enqueueJsonUpdate((data) {
+        data['update_track'] = track.trim();
+      });
+
+  /// Atomically persists both release track and optional feed URL override in a single disk write.
+  Future<void> saveUpdatePreferences({
+    required String track,
+    String? url,
+    bool clearUrl = false,
+  }) =>
+      _enqueueJsonUpdate((data) {
+        data['update_track'] = track.trim();
+        if (clearUrl) {
+          data.remove('update_track_url');
+        } else if (url != null && url.trim().isNotEmpty) {
+          data['update_track_url'] = url.trim();
+        }
+      });
 }

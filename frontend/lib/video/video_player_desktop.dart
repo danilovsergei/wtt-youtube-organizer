@@ -11,6 +11,8 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'screen_inhibitor.dart';
 import 'video_player_service.dart';
+import 'playback_failure_guard.dart';
+import 'player_lifecycle_coordinator.dart';
 import 'ytdlp/ytdlp_service.dart';
 import '../services/playback_progress_service.dart';
 import '../services/settings_service.dart';
@@ -95,6 +97,44 @@ void _logPlayer(String message) {
   }
 }
 
+int? computeEffectiveStartSq({
+  required bool isLive,
+  required int? startSq,
+  required int offsetSeconds,
+}) {
+  if (!isLive) return null;
+  if (startSq != null && startSq >= 0) return startSq;
+  if (offsetSeconds > 0) return offsetSeconds ~/ 5;
+  return null;
+}
+
+bool isVirtualDvrPlaylistUrl(String streamUrl) {
+  return streamUrl.contains('/hls/') && streamUrl.contains('start_sq=');
+}
+
+bool isProxyOrManifestStreamUrl(String url) {
+  return url.contains('/stream/') ||
+      url.contains('/hls/') ||
+      url.contains('/dash_hls/') ||
+      url.contains('manifest.googlevideo.com');
+}
+
+String computeDemuxerLavfOptions(String streamUrl) {
+  return isVirtualDvrPlaylistUrl(streamUrl) ? 'live_start_index=0' : '';
+}
+
+int computeStreamOpenStartSeconds({
+  required String streamUrl,
+  required int matchOffsetSeconds,
+  required int resumeOffsetSeconds,
+}) {
+  if (isVirtualDvrPlaylistUrl(streamUrl)) {
+    final delta = resumeOffsetSeconds - matchOffsetSeconds;
+    return delta > 0 ? delta : 0;
+  }
+  return resumeOffsetSeconds;
+}
+
 VideoPlayerWidget createVideoPlayer({
   Key? key,
   ValueNotifier<bool>? resizingNotifier,
@@ -103,6 +143,8 @@ VideoPlayerWidget createVideoPlayer({
   required String imageUrl,
   required int offsetSeconds,
   int? matchDurationSeconds,
+  bool isLive = false,
+  int? startSq,
   required void Function() onDoubleTap,
   bool autoPlay = true,
   void Function(Duration position)? onSeek,
@@ -115,6 +157,8 @@ VideoPlayerWidget createVideoPlayer({
     imageUrl: imageUrl,
     offsetSeconds: offsetSeconds,
     matchDurationSeconds: matchDurationSeconds,
+    isLive: isLive,
+    startSq: startSq,
     onDoubleTap: onDoubleTap,
     autoPlay: autoPlay,
     onSeek: onSeek,
@@ -132,6 +176,8 @@ class _DesktopVideoPlayerWidget extends VideoPlayerWidget {
     required super.imageUrl,
     required super.offsetSeconds,
     super.matchDurationSeconds,
+    super.isLive = false,
+    super.startSq,
     required super.onDoubleTap,
     super.autoPlay = true,
     super.onSeek,
@@ -145,6 +191,8 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
   late final Player _player;
   Timer? _progressSaveTimer;
 
+  bool get _isVirtualDvrPlaylist => isVirtualDvrPlaylistUrl(_selectedStream?.url ?? '');
+
   Duration get _effectiveDuration {
     if (widget.matchDurationSeconds != null && widget.matchDurationSeconds! > 0) {
       return Duration(seconds: widget.matchDurationSeconds!);
@@ -153,6 +201,7 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
   }
 
   Duration get _matchOffset {
+    if (_isVirtualDvrPlaylist) return Duration.zero;
     return Duration(seconds: widget.offsetSeconds);
   }
   final FocusNode _videoPlayerFocusNode = FocusNode(debugLabel: 'tv_video_root');
@@ -174,9 +223,12 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
   Timer? _syncDebugTimer;
   Timer? _failsafeTimer;
   int _retry403Count = 0;
-  int? _nativeSurfaceWid;
-  int _surfaceWidth = 1920;
-  int _surfaceHeight = 1080;
+  int _loadGeneration = 0;
+  int? _activeStreamLoadGen;
+  DateTime? _lastHttp403LogAt;
+  String? _openFailureError;
+  bool _isRetrying403 = false;
+  Completer<void>? _activeOpenFailureCompleter;
   int _seekStreak = 0;
   DateTime? _lastSeekTime;
   bool _lastSeekForward = true;
@@ -186,33 +238,48 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
   Timer? _seekCommitTimer;
   int _cumulativeSeekSeconds = 0;
   final Stopwatch _loadSw = Stopwatch();
+  late final PlayerLifecycleCoordinator _lifecycleCoordinator;
 
-  void _handleNativeSurfaceChanged(int width, int height) {
-    _surfaceWidth = width;
-    _surfaceHeight = height;
-    // ZERO FFI calls on surface resize! vo_gpu handles window dimensions automatically.
-    // FFI calls here deadlock the UI thread on the MPV render lock and cause Android TV ANRs.
-  }
-
-  Future<void> _applyNativeSurfaceWid(int wid) async {
-    try {
-      final nativePlayer = _player.platform as dynamic;
-      await nativePlayer.setProperty('android-surface-size', '${_surfaceWidth}x$_surfaceHeight');
-      await nativePlayer.setProperty('wid', wid.toString());
-      await nativePlayer.setProperty('vo', 'gpu');
-      await nativePlayer.setProperty('hwdec', 'auto');
-      await nativePlayer.setProperty('hwdec-codecs', 'all');
-      await nativePlayer.setProperty('vid', 'auto');
-      _logPlayer('[NATIVE_SURFACE] Applied wid=$wid with size=${_surfaceWidth}x$_surfaceHeight');
-    } catch (e) {
-      _logPlayer('[NATIVE_SURFACE] Error applying wid: $e');
+  void _startPeriodicTimers() {
+    final isHeadlessTest =
+        WidgetsBinding.instance.runtimeType.toString().contains('Automated');
+    if (!isHeadlessTest && !(_progressSaveTimer?.isActive ?? false)) {
+      _progressSaveTimer =
+          Timer.periodic(const Duration(seconds: 5), (_) => _saveCurrentProgress());
+    }
+    if (!(_syncDebugTimer?.isActive ?? false)) {
+      _syncDebugTimer = Timer.periodic(const Duration(seconds: 1), (_) async {
+        if (!PlayerLifecycleCoordinator.shouldLogPlaybackClock(
+          isPlaying: _player.state.playing,
+          isLoading: _isLoadingVideo,
+          isBuffering: _player.state.buffering,
+        )) {
+          return;
+        }
+        String cacheInfo = '';
+        if (!Platform.isAndroid) {
+          try {
+            final np = _player.platform as dynamic;
+            final pausedForCache = await np.getProperty('paused-for-cache');
+            final cacheDuration = await np.getProperty('demuxer-cache-duration');
+            if (!mounted) return;
+            if (pausedForCache == 'yes' || _player.state.buffering) {
+              cacheInfo =
+                  ', [CACHE_STALL] paused-for-cache=$pausedForCache, cache-secs=${cacheDuration}s';
+            }
+          } catch (_) {}
+        }
+        _logPlayer(
+            '[PLAY_CLOCK] pos=${_player.state.position.inSeconds}s / ${_player.state.duration.inSeconds}s, play=${_player.state.playing}, buf=${_player.state.buffering}$cacheInfo');
+      });
     }
   }
 
-  void _handleNativeSurfaceCreated(int wid) async {
-    _nativeSurfaceWid = wid;
-    _logPlayer('[NATIVE_SURFACE] Native SurfaceView created! wid=$wid');
-    await _applyNativeSurfaceWid(wid);
+  void _stopPeriodicTimers() {
+    _progressSaveTimer?.cancel();
+    _progressSaveTimer = null;
+    _syncDebugTimer?.cancel();
+    _syncDebugTimer = null;
   }
 
 
@@ -225,8 +292,8 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
     }
   }
 
-  void _handlePlayButtonFocusChange() {
-    if (filterController.playButtonFocusNode.hasFocus) {
+  void _onControlFocusChanged(FocusNode node) {
+    if (node.hasFocus) {
       if (mounted && !_showTvControls) {
         setState(() => _showTvControls = true);
       }
@@ -236,14 +303,22 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
     }
   }
 
-  void _handleProgressBarFocusChange() {
-    if (filterController.progressBarFocusNode.hasFocus) {
-      if (mounted && !_showTvControls) {
-        setState(() => _showTvControls = true);
-      }
-      if (_player.state.playing) {
-        _resetControlsTimer(seconds: 3);
-      }
+  void _handlePlayButtonFocusChange() =>
+      _onControlFocusChanged(filterController.playButtonFocusNode);
+
+  void _handleFullscreenButtonFocusChange() =>
+      _onControlFocusChanged(filterController.fullscreenButtonFocusNode);
+
+  void _handleProgressBarFocusChange() =>
+      _onControlFocusChanged(filterController.progressBarFocusNode);
+
+  void _handleFullscreenStateChange() {
+    if (isFullscreenNotifier.value && mounted) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && isFullscreenNotifier.value) {
+          _videoPlayerFocusNode.requestFocus();
+        }
+      });
     }
   }
 
@@ -326,7 +401,12 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
     if (_player.state.playing) {
       _tvControlsTimer = Timer(Duration(seconds: seconds), () {
         if (mounted && _player.state.playing && !_isDraggingProgress) {
-          _videoPlayerFocusNode.requestFocus();
+          final hasPlayerOverlayFocus = filterController.playButtonFocusNode.hasFocus ||
+              filterController.fullscreenButtonFocusNode.hasFocus ||
+              filterController.progressBarFocusNode.hasFocus;
+          if (hasPlayerOverlayFocus) {
+            _videoPlayerFocusNode.requestFocus();
+          }
           setState(() => _showTvControls = false);
         }
       });
@@ -338,7 +418,7 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
       _logPlayer('Ignoring play/pause toggle because video is still initializing/loading');
       return;
     }
-    if (!_hasStarted && widget.youtubeId != null) {
+    if ((!_hasStarted || _selectedStream == null) && widget.youtubeId != null) {
       _hasStarted = true;
       setState(() {
         _isLoadingVideo = true;
@@ -375,24 +455,62 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    final isHeadlessTest = WidgetsBinding.instance.runtimeType.toString().contains('Automated');
-    if (!isHeadlessTest) {
-      _progressSaveTimer = Timer.periodic(const Duration(seconds: 5), (_) => _saveCurrentProgress());
-    }
     _player = Player(
       configuration: const PlayerConfiguration(
         logLevel: MPVLogLevel.v,
         bufferSize: 16 * 1024 * 1024,
       ),
     );
+    _lifecycleCoordinator = PlayerLifecycleCoordinator(
+      isAndroidProvider: () => Platform.isAndroid,
+      isPlayingProvider: () => mounted && _player.state.playing,
+      setProperty: (key, value) async {
+        if (!mounted) return;
+        try {
+          final np = _player.platform as dynamic;
+          await np.setProperty(key, value);
+        } catch (e) {
+          _logPlayer('[LIFECYCLE] setProperty($key=$value) ignored: $e');
+        }
+      },
+      pausePlayer: () async {
+        if (!mounted) return;
+        try {
+          await _player.pause();
+        } catch (_) {}
+      },
+      onSaveProgress: () {
+        if (mounted) _saveCurrentProgress();
+      },
+      onDisableScreenLock: () => ScreenLockService.disable(),
+      onStartTimers: () {
+        if (mounted) _startPeriodicTimers();
+      },
+      onStopTimers: _stopPeriodicTimers,
+      logger: _logPlayer,
+    );
     _player.stream.log.listen((event) {
       _logPlayer('[MPV] ${event.prefix}: ${event.text}');
+      if (PlaybackFailureGuard.isHttp403Log(event.prefix, event.text)) {
+        if (!_isLoadingVideo || _activeStreamLoadGen == _loadGeneration) {
+          _lastHttp403LogAt = DateTime.now();
+        }
+      }
+      if (event.text.contains('finished playback, loading failed') &&
+          _isLoadingVideo &&
+          _activeStreamLoadGen == _loadGeneration) {
+        _recordOpenFailure('Playback loading failed (${event.text.trim()})');
+      }
     });
     _player.stream.tracks.listen((tracks) {
       _logPlayer('[TRACKS] video=${tracks.video.map((t) => "${t.id}:${t.title}").toList()}, audio=${tracks.audio.map((t) => "${t.id}:${t.title}").toList()}');
     });
     _player.stream.position.listen((pos) {
-      if (_errorMessage != null && _player.state.playing && mounted) {
+      if (_errorMessage != null &&
+          _player.state.playing &&
+          _openFailureError == null &&
+          _player.state.duration > Duration.zero &&
+          mounted) {
         setState(() => _errorMessage = null);
       }
     });
@@ -407,10 +525,33 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
       if (_player.state.playing && _player.state.position > Duration.zero) {
         return;
       }
+      // Ignore late failure events from a superseded stream while the next match is still fetching metadata
+      if (_isLoadingVideo && _activeStreamLoadGen != _loadGeneration) {
+        return;
+      }
 
-      // Check for HTTP 403 Forbidden on stream playback and trigger smart auto-retry
-      if (errStr.contains('403') || errStr.toLowerCase().contains('forbidden')) {
-        _handle403ForbiddenRetry();
+      // Check for HTTP 403 Forbidden (or Failed to open correlated with recent 403 log) and trigger smart auto-retry
+      if (PlaybackFailureGuard.shouldTrigger403Retry(
+        error: errStr,
+        lastHttp403LogAt: _lastHttp403LogAt,
+        now: DateTime.now(),
+      )) {
+        _recordOpenFailure(errStr);
+        if (!_isRetrying403) {
+          _handle403ForbiddenRetry();
+        }
+        return;
+      }
+
+      if (PlaybackFailureGuard.isFatalOpenError(errStr) && _isLoadingVideo) {
+        _recordOpenFailure(errStr);
+        if (mounted && !_player.state.playing && !_isRetrying403) {
+          _failsafeTimer?.cancel();
+          setState(() {
+            _isLoadingVideo = false;
+            _errorMessage = errStr;
+          });
+        }
         return;
       }
 
@@ -422,20 +563,7 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
         });
       }
     });
-    _syncDebugTimer = Timer.periodic(const Duration(seconds: 1), (_) async {
-      String cacheInfo = '';
-      if (!Platform.isAndroid) {
-        try {
-          final np = _player.platform as dynamic;
-          final pausedForCache = await np.getProperty('paused-for-cache');
-          final cacheDuration = await np.getProperty('demuxer-cache-duration');
-          if (pausedForCache == 'yes' || _player.state.buffering) {
-            cacheInfo = ', [CACHE_STALL] paused-for-cache=$pausedForCache, cache-secs=${cacheDuration}s';
-          }
-        } catch (_) {}
-      }
-      _logPlayer('[PLAY_CLOCK] pos=${_player.state.position.inSeconds}s / ${_player.state.duration.inSeconds}s, play=${_player.state.playing}, buf=${_player.state.buffering}$cacheInfo');
-    });
+    _startPeriodicTimers();
     if (!Platform.isAndroid) {
       _controller = VideoController(
         _player,
@@ -446,7 +574,9 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
       if (mounted) {
         setState(() {
           if (isPlaying) {
-            _errorMessage = null;
+            if (_openFailureError == null && _player.state.duration > Duration.zero) {
+              _errorMessage = null;
+            }
           } else {
             _showTvControls = true;
           }
@@ -459,7 +589,7 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
           filterController.focusPlayButton();
         }
       }
-      if (isPlaying) {
+      if (isPlaying && !_lifecycleCoordinator.isBackgrounded) {
         ScreenLockService.enable();
       } else {
         ScreenLockService.disable();
@@ -468,7 +598,9 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
 
     filterController.showControlsTrigger.addListener(_handleShowControlsTrigger);
     filterController.playButtonFocusNode.addListener(_handlePlayButtonFocusChange);
+    filterController.fullscreenButtonFocusNode.addListener(_handleFullscreenButtonFocusChange);
     filterController.progressBarFocusNode.addListener(_handleProgressBarFocusChange);
+    isFullscreenNotifier.addListener(_handleFullscreenStateChange);
 
     if (widget.youtubeId != null && widget.autoPlay) {
       _hasStarted = true;
@@ -482,11 +614,7 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
     super.didUpdateWidget(oldWidget);
     final matchChanged = widget.matchId != oldWidget.matchId;
     if (matchChanged) {
-      _saveCurrentProgress(
-        oldMatchId: oldWidget.matchId,
-        oldOffsetSeconds: oldWidget.offsetSeconds,
-        oldDurationSeconds: oldWidget.matchDurationSeconds,
-      );
+      _saveCurrentProgress(oldWidget);
     }
     final autoPlayTriggered = !oldWidget.autoPlay && widget.autoPlay;
 
@@ -504,26 +632,26 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.inactive ||
-        state == AppLifecycleState.detached) {
-      _saveCurrentProgress();
-    }
+    unawaited(_lifecycleCoordinator.onAppLifecycleStateChanged(state));
   }
 
-  void _saveCurrentProgress({String? oldMatchId, int? oldOffsetSeconds, int? oldDurationSeconds}) {
-    final mId = oldMatchId ?? widget.matchId;
-    final defOffset = oldOffsetSeconds ?? widget.offsetSeconds;
-    final dur = oldDurationSeconds ?? widget.matchDurationSeconds;
+  void _saveCurrentProgress([_DesktopVideoPlayerWidget? sourceWidget]) {
+    if (_isLoadingVideo || !_hasStarted) return;
+    final target = sourceWidget ?? widget;
+    final mId = target.matchId;
+    final defOffset = target.offsetSeconds;
+    final dur = target.matchDurationSeconds;
+    final ytId = target.youtubeId;
     if (mId == null || mId.isEmpty) return;
-    final currentPos = _player.state.position.inSeconds;
+    final rawPos = _player.state.position.inSeconds;
+    final currentPos = _isVirtualDvrPlaylist ? (defOffset + rawPos) : rawPos;
     if (currentPos >= defOffset) {
       PlaybackProgressService.instance.saveProgress(
         matchId: mId,
         positionSeconds: currentPos,
         defaultOffsetSeconds: defOffset,
         matchDurationSeconds: dur,
-        youtubeId: widget.youtubeId,
+        youtubeId: ytId,
       );
     }
   }
@@ -531,19 +659,21 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
   @override
   void dispose() {
     _saveCurrentProgress();
-    _progressSaveTimer?.cancel();
+    _stopPeriodicTimers();
     WidgetsBinding.instance.removeObserver(this);
     filterController.showControlsTrigger.removeListener(_handleShowControlsTrigger);
     filterController.playButtonFocusNode.removeListener(_handlePlayButtonFocusChange);
+    filterController.fullscreenButtonFocusNode.removeListener(_handleFullscreenButtonFocusChange);
     filterController.progressBarFocusNode.removeListener(_handleProgressBarFocusChange);
+    isFullscreenNotifier.removeListener(_handleFullscreenStateChange);
     _seekCommitTimer?.cancel();
     _videoPlayerFocusNode.dispose();
     _durationSub?.cancel();
     _playingSub?.cancel();
     _singleClickTimer?.cancel();
     _tvControlsTimer?.cancel();
-    _syncDebugTimer?.cancel();
     _failsafeTimer?.cancel();
+    _lifecycleCoordinator.dispose();
     ScreenLockService.disable();
     try {
       _player.stop();
@@ -552,8 +682,112 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
     super.dispose();
   }
 
+  void _recordOpenFailure(String reason) {
+    _openFailureError ??= reason;
+    if (_activeOpenFailureCompleter != null && !_activeOpenFailureCompleter!.isCompleted) {
+      _activeOpenFailureCompleter!.complete();
+    }
+  }
+
+  Future<bool> _abortIfLoadInvalidated(int loadGen) async {
+    if (!mounted || loadGen != _loadGeneration || _isRetrying403) {
+      return true;
+    }
+    if (_openFailureError != null) {
+      final err = _openFailureError!;
+      _failsafeTimer?.cancel();
+      try {
+        await _player.stop();
+      } catch (_) {}
+      if (mounted && loadGen == _loadGeneration && !_isRetrying403) {
+        setState(() {
+          _isLoadingVideo = false;
+          _errorMessage = err;
+        });
+      }
+      return true;
+    }
+    return false;
+  }
+
+  void _restoreAudioVolumeNonBlocking() {
+    try {
+      _player.setVolume(100).catchError((_) {});
+    } catch (_) {}
+  }
+
+  /// Stops loading cleanly when the app enters the background mid-load
+  /// (even if resumed before a wait completes), restoring audio volume while paused
+  /// so playback is neither permanently muted nor falsely flagged as failed.
+  Future<bool> _abortLoadIfBackgrounded({
+    required int loadGen,
+    required int startBgEpoch,
+    bool pause = false,
+    bool resetStarted = false,
+    String logMessage = '[LIFECYCLE] Aborted playback load finalization because app entered background',
+  }) async {
+    if (!_lifecycleCoordinator.isBackgrounded &&
+        _lifecycleCoordinator.backgroundEpoch == startBgEpoch) {
+      return false;
+    }
+    _failsafeTimer?.cancel();
+    if (pause) {
+      try {
+        await _player.pause();
+      } catch (_) {}
+    }
+    _restoreAudioVolumeNonBlocking();
+    if (mounted && loadGen == _loadGeneration) {
+      setState(() {
+        _isLoadingVideo = false;
+        if (resetStarted) _hasStarted = false;
+      });
+    }
+    _logPlayer(logMessage);
+    return true;
+  }
+
+  Future<void> _waitPositionOrFailure(
+    Duration timeout,
+    Completer<void> failureCompleter,
+    bool Function(Duration pos) predicate,
+  ) async {
+    final done = Completer<void>();
+    late final StreamSubscription<Duration> sub;
+    sub = _player.stream.position.listen(
+      (pos) {
+        if (!done.isCompleted && predicate(pos)) {
+          done.complete();
+        }
+      },
+      onDone: () {
+        if (!done.isCompleted) done.complete();
+      },
+    );
+    failureCompleter.future.then((_) {
+      if (!done.isCompleted) done.complete();
+    });
+    try {
+      await done.future.timeout(timeout);
+    } finally {
+      await sub.cancel();
+    }
+  }
+
+  YtStreamInfo? _selectFallback720Stream(List<YtStreamInfo> streams) {
+    if (streams.length <= 1) return null;
+    return streams.firstWhere(
+      (s) => s.height <= 720,
+      orElse: () => streams.last,
+    );
+  }
+
   Future<void> _handle403ForbiddenRetry() async {
     if (_retry403Count >= 2) {
+      _loadGeneration++;
+      _activeStreamLoadGen = null;
+      _isRetrying403 = false;
+      _failsafeTimer?.cancel();
       _logPlayer('❌ [403_RETRY] Maximum retry count reached for 403 error.');
       if (mounted) {
         setState(() {
@@ -566,89 +800,166 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
     }
 
     _retry403Count++;
+    _isRetrying403 = true;
+    final int retryGen = ++_loadGeneration;
+    _activeStreamLoadGen = null;
+    _failsafeTimer?.cancel();
     _logPlayer('🔄 [403_RETRY] HTTP 403 detected! Attempting automatic recovery (attempt $_retry403Count)...');
 
-    // Scenario A: If home proxy is active and available on current network,
-    // switch to proxy-relayed streaming (/stream/$id?itag=...) to match server's IPv4!
-    if (await ProxyDiscoveryService.instance.isProxyActiveAndAvailable()) {
-      try {
-        _logPlayer('🔄 [403_RETRY] Home proxy is available on LAN! Switching stream to local proxy relay...');
-        final proxyMetadata = await ProxyDiscoveryService.instance.resolveViaStreamProxy(widget.youtubeId!);
-        if (proxyMetadata.videoStreams.isNotEmpty) {
-          _logPlayer('✅ [403_RETRY] Successfully obtained proxy stream URLs! Restarting playback...');
-          if (mounted) {
-            _startPlaybackWithMetadata(proxyMetadata, widget.offsetSeconds);
+    try {
+      final failingUrl = _selectedStream?.url ?? '';
+      final isAlreadyProxyResolved = isProxyOrManifestStreamUrl(failingUrl);
+      final effectiveStartSq = computeEffectiveStartSq(
+        isLive: widget.isLive,
+        startSq: widget.startSq,
+        offsetSeconds: widget.offsetSeconds,
+      );
+
+      // Scenario A: If home proxy is active and available on current network,
+      // switch to proxy-relayed streaming (/stream/$id?itag=...) or refresh cached HLS URLs.
+      if (await ProxyDiscoveryService.instance.isProxyActiveAndAvailable()) {
+        if (!mounted || retryGen != _loadGeneration) return;
+        try {
+          if (isAlreadyProxyResolved && _retry403Count == 1) {
+            await Future.delayed(const Duration(seconds: 1));
+            if (!mounted || retryGen != _loadGeneration) return;
+          }
+          _logPlayer('🔄 [403_RETRY] Home proxy is available on LAN! Requesting ${isAlreadyProxyResolved ? "fresh " : ""}proxy stream URLs...');
+          final proxyMetadata = await ProxyDiscoveryService.instance.resolveViaStreamProxy(
+            widget.youtubeId!,
+            forceRefresh: isAlreadyProxyResolved,
+            startSq: effectiveStartSq,
+          );
+          if (!mounted || retryGen != _loadGeneration) return;
+          if (proxyMetadata.videoStreams.isNotEmpty) {
+            final fallbackStream = (isAlreadyProxyResolved && _retry403Count >= 2)
+                ? _selectFallback720Stream(proxyMetadata.videoStreams)
+                : null;
+            _logPlayer('✅ [403_RETRY] Successfully obtained proxy stream URLs! Restarting playback (${fallbackStream?.height ?? proxyMetadata.videoStreams.first.height}p)...');
+            _isRetrying403 = false;
+            _startPlaybackWithMetadata(proxyMetadata, widget.offsetSeconds, fallbackStream);
             return;
           }
+        } catch (proxyErr) {
+          _logPlayer('⚠️ [403_RETRY] Failed to get proxy stream URLs: $proxyErr');
         }
-      } catch (proxyErr) {
-        _logPlayer('⚠️ [403_RETRY] Failed to get proxy stream URLs: $proxyErr');
       }
-    }
 
-    // Scenario B: Away from home, or proxy stream relay failed:
-    // Invalidate cached stream URLs and force re-extraction with format fallback (e.g. 720p/H.264)!
-    try {
-      _logPlayer('🔄 [403_RETRY] Away from home or proxy unavailable. Forcing fresh extraction with format fallback...');
-      final freshMetadata = await YtDlpService.instance.getVideoStreamMetadata(widget.youtubeId!);
-      if (freshMetadata.videoStreams.isNotEmpty && mounted) {
-        YtStreamInfo? fallbackStream;
-        if (freshMetadata.videoStreams.length > 1) {
-          fallbackStream = freshMetadata.videoStreams.firstWhere(
-            (s) => s.height <= 720,
-            orElse: () => freshMetadata.videoStreams.last,
-          );
+      if (!mounted || retryGen != _loadGeneration) return;
+
+      // Scenario B: Away from home, or proxy stream relay failed:
+      // Invalidate cached stream URLs and force re-extraction with format fallback (e.g. 720p/H.264)!
+      try {
+        _logPlayer('🔄 [403_RETRY] Away from home or proxy unavailable. Forcing fresh extraction with format fallback...');
+        final freshMetadata = await YtDlpService.instance.getVideoStreamMetadataForMatch(
+          widget.youtubeId!,
+          startSq: effectiveStartSq,
+        );
+        if (!mounted || retryGen != _loadGeneration) return;
+        if (freshMetadata.videoStreams.isNotEmpty) {
+          final fallbackStream = _selectFallback720Stream(freshMetadata.videoStreams);
+          _logPlayer('✅ [403_RETRY] Obtained fresh stream metadata! Selected: ${fallbackStream?.height ?? freshMetadata.videoStreams.first.height}p');
+          _isRetrying403 = false;
+          _startPlaybackWithMetadata(freshMetadata, widget.offsetSeconds, fallbackStream);
+          return;
         }
-        _logPlayer('✅ [403_RETRY] Obtained fresh stream metadata! Selected: ${fallbackStream?.height ?? freshMetadata.videoStreams.first.height}p');
-        _startPlaybackWithMetadata(freshMetadata, widget.offsetSeconds, fallbackStream);
-        return;
+      } catch (e) {
+        _logPlayer('❌ [403_RETRY] Fresh extraction failed: $e');
       }
-    } catch (e) {
-      _logPlayer('❌ [403_RETRY] Fresh extraction failed: $e');
-    }
 
-    if (mounted) {
-      setState(() {
-        _isLoadingVideo = false;
-        _errorMessage = 'Playback failed (HTTP 403 Forbidden).\n\n'
-            'YouTube rejected the stream URL. Tap "Retry Playback" below to reopen the video.';
-      });
+      if (mounted && retryGen == _loadGeneration) {
+        setState(() {
+          _isLoadingVideo = false;
+          _errorMessage = 'Playback failed (HTTP 403 Forbidden).\n\n'
+              'YouTube rejected the stream URL. Tap "Retry Playback" below to reopen the video.';
+        });
+      }
+    } finally {
+      if (retryGen == _loadGeneration) {
+        _isRetrying403 = false;
+      }
     }
   }
 
-  void _loadVideo(String youtubeId, int startSeconds, [YtStreamInfo? specificStream]) async {
+  void _loadVideo(
+    String youtubeId,
+    int startSeconds, [
+    YtStreamInfo? specificStream,
+    int? explicitResumeSeconds,
+  ]) async {
+    final int videoLoadGen = ++_loadGeneration;
+    _isRetrying403 = false;
+    _selectedStream = null;
+    _activeStreamLoadGen = null;
+    _openFailureError = null;
+    _lastHttp403LogAt = null;
+    _activeOpenFailureCompleter = null;
+    _failsafeTimer?.cancel();
     _loadSw.reset();
     _loadSw.start();
     _errorMessage = null;
     _retry403Count = 0;
     _logPlayer('⏱️ [PLAY_TIMING +${_loadSw.elapsedMilliseconds}ms] _loadVideo START: yt=$youtubeId, offset=${startSeconds}s, specific=${specificStream?.height}p');
     
+    final int startBgEpoch = _lifecycleCoordinator.backgroundEpoch;
     final isHeadless = WidgetsBinding.instance.runtimeType.toString().contains('Automated');
     if (!isHeadless) {
       try {
         await _player.setVolume(0);
         await _player.stop();
       } catch (_) {}
+      if (!mounted || videoLoadGen != _loadGeneration) return;
     }
     try {
-      final metadata = await YtDlpService.instance.getVideoStreamMetadata(youtubeId);
+      final effectiveStartSq = computeEffectiveStartSq(
+        isLive: widget.isLive,
+        startSq: widget.startSq,
+        offsetSeconds: widget.offsetSeconds,
+      );
+      final metadata = await YtDlpService.instance.getVideoStreamMetadataForMatch(
+        youtubeId,
+        startSq: effectiveStartSq,
+      );
+      if (!mounted || videoLoadGen != _loadGeneration) return;
+      if (await _abortLoadIfBackgrounded(
+        loadGen: videoLoadGen,
+        startBgEpoch: startBgEpoch,
+        resetStarted: true,
+        logMessage: '[LIFECYCLE] Aborted metadata load because app entered background',
+      )) {
+        return;
+      }
       _logPlayer('⏱️ [PLAY_TIMING +${_loadSw.elapsedMilliseconds}ms] Metadata received: streams=${metadata.videoStreams.length}, audioUrl=${metadata.audioUrl != null}');
       if (metadata.videoStreams.isEmpty) {
         _logPlayer('No video streams extracted for $youtubeId');
+        _restoreAudioVolumeNonBlocking();
         if (mounted) setState(() => _isLoadingVideo = false);
         return;
       }
 
-      _startPlaybackWithMetadata(metadata, startSeconds, specificStream);
+      _startPlaybackWithMetadata(
+        metadata,
+        startSeconds,
+        specificStream,
+        explicitResumeSeconds,
+        startBgEpoch,
+      );
     } catch (e, stack) {
+      if (!mounted || videoLoadGen != _loadGeneration) return;
       _logPlayer('EXCEPTION in _loadVideo: $e\n$stack');
+      _restoreAudioVolumeNonBlocking();
       if (mounted) {
         final errStr = e.toString();
         if (e is StreamingServerUnavailableException ||
             errStr.contains('StreamingServer') ||
             errStr.contains('Streaming Server')) {
-          final serverStatus = await ProxyDiscoveryService.instance.checkServerStatus();
-          if (mounted) {
+          final currentAvailability = ProxyDiscoveryService.instance.availability;
+          final serverStatus =
+              (currentAvailability == StreamingServerAvailability.installedNotRunning ||
+                      currentAvailability == StreamingServerAvailability.notInstalled)
+                  ? currentAvailability
+                  : await ProxyDiscoveryService.instance.checkServerStatus();
+          if (mounted && videoLoadGen == _loadGeneration) {
             setState(() {
               _isLoadingVideo = false;
               _isServerUnavailable = true;
@@ -666,7 +977,19 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
     }
   }
 
-  void _startPlaybackWithMetadata(VideoStreamMetadata metadata, int startSeconds, [YtStreamInfo? specificStream]) async {
+  void _startPlaybackWithMetadata(
+    VideoStreamMetadata metadata,
+    int startSeconds, [
+    YtStreamInfo? specificStream,
+    int? explicitResumeSeconds,
+    int? startBgEpoch,
+  ]) async {
+    final int initialBgEpoch = startBgEpoch ?? _lifecycleCoordinator.backgroundEpoch;
+    final int loadGen = ++_loadGeneration;
+    _openFailureError = null;
+    _lastHttp403LogAt = null;
+    final openFailureCompleter = Completer<void>();
+    _activeOpenFailureCompleter = openFailureCompleter;
     try {
       if (mounted) {
         setState(() {
@@ -706,7 +1029,6 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
       }
 
       try {
-        final nativePlayer = _player.platform as dynamic;
         // Release tournament card image bitmaps to free 60MB+ RAM before video playback
         PaintingBinding.instance.imageCache.clear();
         PaintingBinding.instance.imageCache.clearLiveImages();
@@ -723,10 +1045,18 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
           await nativePlayer.setProperty('demuxer-readahead-secs', '20');
           await nativePlayer.setProperty('stream-lavf-o', 'reconnect=1,reconnect_delay_max=5');
         }
-
-
       } catch (e) {
         _logPlayer('Could not set pre-open properties: $e');
+      }
+
+      try {
+        final lavfOpts = computeDemuxerLavfOptions(_selectedStream!.url);
+        await nativePlayer.setProperty('demuxer-lavf-o', lavfOpts);
+        if (lavfOpts.isNotEmpty) {
+          _logPlayer('[LIVE_DVR] Set MPV demuxer-lavf-o=$lavfOpts for virtual DVR playlist');
+        }
+      } catch (e) {
+        _logPlayer('Could not set MPV demuxer-lavf-o: $e');
       }
 
       // 1. Mute audio while buffering so no sound leaks under loading overlay
@@ -743,17 +1073,28 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
       });
 
       // 2. Check if user previously watched this match and calculate resume offset BEFORE opening!
-      final resumeOffset = await PlaybackProgressService.instance.getResumePosition(
-        matchId: widget.matchId,
-        defaultOffsetSeconds: startSeconds,
-        matchDurationSeconds: widget.matchDurationSeconds,
-        youtubeId: widget.youtubeId,
+      final savedResumeOffset = explicitResumeSeconds ??
+          await PlaybackProgressService.instance.getResumePosition(
+            matchId: widget.matchId,
+            defaultOffsetSeconds: startSeconds,
+            matchDurationSeconds: widget.matchDurationSeconds,
+            youtubeId: widget.youtubeId,
+          );
+      final resumeOffset = computeStreamOpenStartSeconds(
+        streamUrl: _selectedStream!.url,
+        matchOffsetSeconds: startSeconds,
+        resumeOffsetSeconds: savedResumeOffset,
       );
 
       _logPlayer('⏱️ [PLAY_TIMING +${_loadSw.elapsedMilliseconds}ms] Calling _player.open with native start=${resumeOffset}s (res=${_selectedStream?.height}p)...');
-      if (Platform.isAndroid && _nativeSurfaceWid != null) {
-        await _applyNativeSurfaceWid(_nativeSurfaceWid!);
+      if (Platform.isAndroid) {
+        await _lifecycleCoordinator.ensureSurfaceAttached();
       }
+      if (!mounted || loadGen != _loadGeneration) {
+        await tracksSub.cancel();
+        return;
+      }
+      _activeStreamLoadGen = loadGen;
 
       // Pass start parameter directly to Media so MPV initializes playback natively at resume offset!
       await _player.open(
@@ -772,9 +1113,13 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
 
       // Failsafe timer: Ensure loading overlay NEVER gets permanently stuck on screen
       final timeoutSeconds = await SettingsService.instance.loadPlaybackLoadingTimeoutSeconds();
+      if (await _abortIfLoadInvalidated(loadGen)) {
+        await tracksSub.cancel();
+        return;
+      }
       _failsafeTimer?.cancel();
       _failsafeTimer = Timer(Duration(seconds: timeoutSeconds), () {
-        if (mounted && _isLoadingVideo && !_player.state.playing) {
+        if (mounted && loadGen == _loadGeneration && _isLoadingVideo && !_player.state.playing) {
           _logPlayer('[FAILSAFE] Playback loading timed out after ${timeoutSeconds}s');
           try { _player.setVolume(100); } catch (_) {}
           setState(() {
@@ -791,13 +1136,17 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
       // 3. Track readiness confirmation (3.5s max timeout to accommodate HLS master playlist parsing)
       _logPlayer('Waiting for MPV video track readiness...');
       try {
-        await newTracksCompleter.future.timeout(const Duration(milliseconds: 3500));
-        _logPlayer('Video track confirmed ready in MPV core!');
+        await Future.any([newTracksCompleter.future, openFailureCompleter.future])
+            .timeout(const Duration(milliseconds: 3500));
+        if (_openFailureError == null) {
+          _logPlayer('Video track confirmed ready in MPV core!');
+        }
       } catch (e) {
         _logPlayer('Video track wait fast-fallback: $e');
       } finally {
         await tracksSub.cancel();
       }
+      if (await _abortIfLoadInvalidated(loadGen)) return;
 
       // 4. Always attach external audio track (YouTube adaptive HD streams, including HLS 312, are video-only!)
       if (_audioUrl != null && _audioUrl!.isNotEmpty) {
@@ -829,6 +1178,15 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
         }
       }
 
+      if (await _abortIfLoadInvalidated(loadGen)) return;
+      if (await _abortLoadIfBackgrounded(
+        loadGen: loadGen,
+        startBgEpoch: initialBgEpoch,
+        logMessage: '[LIFECYCLE] Skipped auto-play because app entered background mid-load',
+      )) {
+        return;
+      }
+
       // 6. Resume synchronized playback
       try {
         await _player.play();
@@ -839,20 +1197,36 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
       if (resumeOffset > 0) {
         final minTargetMs = (resumeOffset > 2 ? resumeOffset - 2 : 0) * 1000;
         try {
-          await _player.stream.position
-              .firstWhere((p) => p.inMilliseconds >= minTargetMs)
-              .timeout(Duration(seconds: Platform.isAndroid ? 5 : 3));
-          _logPlayer('⏱️ [PLAY_TIMING +${_loadSw.elapsedMilliseconds}ms] Target offset reached! pos=${_player.state.position.inMilliseconds}ms');
+          await _waitPositionOrFailure(
+            Duration(seconds: Platform.isAndroid ? 5 : 3),
+            openFailureCompleter,
+            (p) => p.inMilliseconds >= minTargetMs,
+          );
+          if (_openFailureError == null) {
+            _logPlayer('⏱️ [PLAY_TIMING +${_loadSw.elapsedMilliseconds}ms] Target offset reached! pos=${_player.state.position.inMilliseconds}ms');
+          }
         } catch (e) {
           _logPlayer('⚠️ [PLAY_TIMING +${_loadSw.elapsedMilliseconds}ms] Target offset wait fallback: $e (pos=${_player.state.position.inMilliseconds}ms)');
         }
       } else {
         try {
-          await _player.stream.position
-              .firstWhere((p) => p.inMilliseconds > 50)
-              .timeout(Duration(seconds: Platform.isAndroid ? 5 : 3));
-          _logPlayer('⏱️ [PLAY_TIMING +${_loadSw.elapsedMilliseconds}ms] Initial zero-offset frame decoded! pos=${_player.state.position.inMilliseconds}ms');
+          await _waitPositionOrFailure(
+            Duration(seconds: Platform.isAndroid ? 5 : 3),
+            openFailureCompleter,
+            (p) => p.inMilliseconds > 50,
+          );
+          if (_openFailureError == null) {
+            _logPlayer('⏱️ [PLAY_TIMING +${_loadSw.elapsedMilliseconds}ms] Initial zero-offset frame decoded! pos=${_player.state.position.inMilliseconds}ms');
+          }
         } catch (_) {}
+      }
+      if (await _abortIfLoadInvalidated(loadGen)) return;
+      if (await _abortLoadIfBackgrounded(
+        loadGen: loadGen,
+        startBgEpoch: initialBgEpoch,
+        pause: true,
+      )) {
+        return;
       }
 
       // 7. KEEP LOADING SHIELD AND SPINNER VISIBLE UNTIL ACTIVE MOTION CONFIRMED!
@@ -865,19 +1239,55 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
 
       int motionConfirmedMs = firstFrameMs;
       try {
-        await _player.stream.position.firstWhere((p) {
-          final advanced = p.inMilliseconds >= startPosMs + 150;
-          final isPlayingAndNotBuffering = _player.state.playing && !_player.state.buffering;
-          return advanced && isPlayingAndNotBuffering;
-        }).timeout(const Duration(seconds: 8));
+        await _waitPositionOrFailure(
+          const Duration(seconds: 8),
+          openFailureCompleter,
+          (p) {
+            final advanced = p.inMilliseconds >= startPosMs + 150;
+            final isPlayingAndNotBuffering = _player.state.playing && !_player.state.buffering;
+            return advanced && isPlayingAndNotBuffering;
+          },
+        );
 
         motionConfirmedMs = _loadSw.elapsedMilliseconds;
         final currentPosMs = _player.state.position.inMilliseconds;
         final freezeGapMs = motionConfirmedMs - firstFrameMs;
-        _logPlayer('🎬 [PLAY_TIMING +${motionConfirmedMs}ms] Active playback motion confirmed! (pos: ${startPosMs}ms -> ${currentPosMs}ms, first-frame-stall-gap: ${freezeGapMs}ms, buf=${_player.state.buffering})');
+        if (_openFailureError == null) {
+          _logPlayer('🎬 [PLAY_TIMING +${motionConfirmedMs}ms] Active playback motion confirmed! (pos: ${startPosMs}ms -> ${currentPosMs}ms, first-frame-stall-gap: ${freezeGapMs}ms, buf=${_player.state.buffering})');
+        }
       } catch (e) {
         motionConfirmedMs = _loadSw.elapsedMilliseconds;
         _logPlayer('⚠️ [PLAY_TIMING +${motionConfirmedMs}ms] Motion confirmation timeout ($e, pos=${_player.state.position.inMilliseconds}ms)');
+      }
+      if (await _abortIfLoadInvalidated(loadGen)) return;
+      if (await _abortLoadIfBackgrounded(
+        loadGen: loadGen,
+        startBgEpoch: initialBgEpoch,
+        pause: true,
+      )) {
+        return;
+      }
+
+      final hasVideoTrack = _player.state.tracks.video.any((v) => v.id != 'no' && v.id != 'auto') ||
+          _player.state.width != null;
+      if (PlaybackFailureGuard.didLoadFailWithoutPlayback(
+        hadOpenFailure: _openFailureError != null,
+        duration: _player.state.duration,
+        position: _player.state.position,
+        hasVideoTrack: hasVideoTrack,
+      )) {
+        _failsafeTimer?.cancel();
+        try {
+          await _player.stop();
+        } catch (_) {}
+        if (mounted && loadGen == _loadGeneration && !_isRetrying403) {
+          setState(() {
+            _isLoadingVideo = false;
+            _errorMessage = _openFailureError ??
+                'Playback failed to start (stream loaded with 0s duration).\n\nTap "Retry Playback" below to reopen the video.';
+          });
+        }
+        return;
       }
 
       // Reveal video to user ONLY once it is actively playing in smooth motion!
@@ -896,11 +1306,18 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
       final revealMs = _loadSw.elapsedMilliseconds;
       _logPlayer('✨ [PLAY_TIMING +${revealMs}ms] Dismissed loading shield! Revealed video to user (Total load-to-motion: ${revealMs}ms)');
 
+      if (await _abortLoadIfBackgrounded(
+        loadGen: loadGen,
+        startBgEpoch: initialBgEpoch,
+        pause: true,
+      )) {
+        return;
+      }
+
       // Unmute audio non-blockingly
-      try {
-        _player.setVolume(100);
-      } catch (_) {}
+      _restoreAudioVolumeNonBlocking();
     } catch (e, stack) {
+      if (loadGen != _loadGeneration) return;
       _logPlayer('EXCEPTION in _loadVideo: $e\n$stack');
       if (mounted) {
         setState(() {
@@ -918,8 +1335,16 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
   void _changeQuality(YtStreamInfo stream) {
     if (widget.youtubeId != null) {
       final currentPosition = _player.state.position.inSeconds;
+      final resumeStreamSeconds = _isVirtualDvrPlaylist
+          ? (widget.offsetSeconds + currentPosition)
+          : currentPosition;
       if (mounted) setState(() => _isLoadingVideo = true);
-      _loadVideo(widget.youtubeId!, currentPosition, stream);
+      _loadVideo(
+        widget.youtubeId!,
+        widget.offsetSeconds,
+        stream,
+        resumeStreamSeconds,
+      );
     }
   }
 
@@ -1014,7 +1439,8 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
           if (isDown || isRepeat) {
             // DOWN: Focus progress bar (discrete only)
             if (isDown && event.logicalKey == LogicalKeyboardKey.arrowDown) {
-              if (filterController.playButtonFocusNode.hasFocus) {
+              if (filterController.playButtonFocusNode.hasFocus ||
+                  filterController.fullscreenButtonFocusNode.hasFocus) {
                 filterController.focusProgressBar();
                 return KeyEventResult.handled;
               } else if (!filterController.progressBarFocusNode.hasFocus) {
@@ -1025,7 +1451,8 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
             }
             // UP: Focus play/resume button (discrete only)
             if (isDown && event.logicalKey == LogicalKeyboardKey.arrowUp) {
-              if (filterController.progressBarFocusNode.hasFocus) {
+              if (filterController.progressBarFocusNode.hasFocus ||
+                  filterController.fullscreenButtonFocusNode.hasFocus) {
                 filterController.focusPlayButton();
                 return KeyEventResult.handled;
               } else if (!filterController.playButtonFocusNode.hasFocus) {
@@ -1048,15 +1475,26 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
               return KeyEventResult.handled;
             }
             if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
-              if (isDown && filterController.playButtonFocusNode.hasFocus) {
-                filterController.focusCurrentMatch();
+              if (filterController.fullscreenButtonFocusNode.hasFocus) {
+                if (isDown) filterController.focusPlayButton();
+                return KeyEventResult.handled;
+              }
+              if (filterController.playButtonFocusNode.hasFocus) {
+                if (isDown) filterController.focusCurrentMatch();
                 return KeyEventResult.handled;
               }
               _performProgressiveSeek(forward: false);
               return KeyEventResult.handled;
             }
             if (event.logicalKey == LogicalKeyboardKey.arrowRight) {
-              if (isDown && filterController.playButtonFocusNode.hasFocus) {
+              // Suppress seek fall-through when overlay buttons have focus (including fullscreen where onRight is null)
+              if (filterController.playButtonFocusNode.hasFocus) {
+                if (isDown && !isFullscreenNotifier.value) {
+                  filterController.focusFullscreenButton();
+                }
+                return KeyEventResult.handled;
+              }
+              if (filterController.fullscreenButtonFocusNode.hasFocus) {
                 return KeyEventResult.handled;
               }
               _performProgressiveSeek(forward: true);
@@ -1143,12 +1581,9 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
                         ? NativeSurfaceView(
                             player: _player,
                             controls: NoVideoControls,
-                            onSurfaceCreated: _handleNativeSurfaceCreated,
-                            onSurfaceChanged: _handleNativeSurfaceChanged,
-                            onSurfaceDestroyed: () {
-                              _logPlayer('[NATIVE_SURFACE] Surface destroyed');
-                              _nativeSurfaceWid = null;
-                            },
+                            onSurfaceCreated: _lifecycleCoordinator.onSurfaceCreated,
+                            onSurfaceChanged: _lifecycleCoordinator.onSurfaceChanged,
+                            onSurfaceDestroyed: _lifecycleCoordinator.onSurfaceDestroyed,
                           )
                         : Video(controller: _controller!, controls: NoVideoControls),
                   ),
@@ -1298,137 +1733,159 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
             if (!_isLoadingVideo && _errorMessage == null && (_showTvControls || !_player.state.playing)) ...[
               Builder(
                 builder: (context) {
+                  final isCompact = MediaQuery.sizeOf(context).width < 600;
                   final h = _player.state.height ?? _selectedStream?.height ?? 1080;
                   final decoderText = Platform.isAndroid ? "HW: mediacodec" : "HW: auto";
                   final pipelineText = Platform.isAndroid ? "vo: gpu (AImageReader)" : "vo: gpu";
 
                   return Positioned(
-                    top: 24,
-                    right: 32,
-                    child: Container(
-                      key: const Key("player_diagnostics_badge"),
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-                      decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.78),
-                        borderRadius: BorderRadius.circular(20),
-                        border: Border.all(
-                          color: const Color(0xFF00E676).withValues(alpha: 0.5),
-                          width: 1.5,
-                        ),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.6),
-                            blurRadius: 10,
+                    top: isCompact ? 8 : 20,
+                    left: isCompact ? 12 : 24,
+                    right: isCompact ? 12 : 24,
+                    child: Align(
+                      alignment: Alignment.topRight,
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerRight,
+                        child: Container(
+                          key: const Key("player_diagnostics_badge"),
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.78),
+                            borderRadius: BorderRadius.circular(20),
+                            border: Border.all(
+                              color: const Color(0xFF00E676).withValues(alpha: 0.5),
+                              width: 1.5,
+                            ),
+                            boxShadow: [
+                              BoxShadow(
+                                color: Colors.black.withValues(alpha: 0.6),
+                                blurRadius: 10,
+                              ),
+                            ],
                           ),
-                        ],
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Container(
-                            width: 8,
-                            height: 8,
-                            decoration: const BoxDecoration(
-                              shape: BoxShape.circle,
-                              color: Color(0xFF00E676),
-                              boxShadow: [
-                                BoxShadow(
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                width: 8,
+                                height: 8,
+                                decoration: const BoxDecoration(
+                                  shape: BoxShape.circle,
                                   color: Color(0xFF00E676),
-                                  blurRadius: 6,
-                                  spreadRadius: 1,
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: Color(0xFF00E676),
+                                      blurRadius: 6,
+                                      spreadRadius: 1,
+                                    ),
+                                  ],
                                 ),
-                              ],
-                            ),
+                              ),
+                              const SizedBox(width: 8),
+                              Text(
+                                "${h}p",
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 12,
+                                  fontFamily: "monospace",
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Text("•", style: TextStyle(color: Colors.grey[500], fontSize: 12)),
+                              const SizedBox(width: 6),
+                              const Text(
+                                "H264",
+                                style: TextStyle(
+                                  color: Colors.white70,
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 12,
+                                  fontFamily: "monospace",
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Text("•", style: TextStyle(color: Colors.grey[500], fontSize: 12)),
+                              const SizedBox(width: 6),
+                              Text(
+                                decoderText,
+                                style: const TextStyle(
+                                  color: Color(0xFF00E676),
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 12,
+                                  fontFamily: "monospace",
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Text("•", style: TextStyle(color: Colors.grey[500], fontSize: 12)),
+                              const SizedBox(width: 6),
+                              Text(
+                                pipelineText,
+                                style: TextStyle(
+                                  color: Colors.grey[300],
+                                  fontSize: 12,
+                                  fontFamily: "monospace",
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Text("•", style: TextStyle(color: Colors.grey[500], fontSize: 12)),
+                              const SizedBox(width: 6),
+                              Text(
+                                "0 drops",
+                                style: TextStyle(
+                                  color: Colors.grey[400],
+                                  fontSize: 12,
+                                  fontFamily: "monospace",
+                                ),
+                              ),
+                            ],
                           ),
-                          const SizedBox(width: 8),
-                          Text(
-                            "${h}p",
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontWeight: FontWeight.bold,
-                              fontSize: 12,
-                              fontFamily: "monospace",
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          Text("•", style: TextStyle(color: Colors.grey[500], fontSize: 12)),
-                          const SizedBox(width: 6),
-                          const Text(
-                            "H264",
-                            style: TextStyle(
-                              color: Colors.white70,
-                              fontWeight: FontWeight.bold,
-                              fontSize: 12,
-                              fontFamily: "monospace",
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          Text("•", style: TextStyle(color: Colors.grey[500], fontSize: 12)),
-                          const SizedBox(width: 6),
-                          Text(
-                            decoderText,
-                            style: const TextStyle(
-                              color: Color(0xFF00E676),
-                              fontWeight: FontWeight.bold,
-                              fontSize: 12,
-                              fontFamily: "monospace",
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          Text("•", style: TextStyle(color: Colors.grey[500], fontSize: 12)),
-                          const SizedBox(width: 6),
-                          Text(
-                            pipelineText,
-                            style: TextStyle(
-                              color: Colors.grey[300],
-                              fontSize: 12,
-                              fontFamily: "monospace",
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          Text("•", style: TextStyle(color: Colors.grey[500], fontSize: 12)),
-                          const SizedBox(width: 6),
-                          Text(
-                            "0 drops",
-                            style: TextStyle(
-                              color: Colors.grey[400],
-                              fontSize: 12,
-                              fontFamily: "monospace",
-                            ),
-                          ),
-                        ],
+                        ),
                       ),
                     ),
                   );
                 },
               ),
               Center(
-                child: TvFocusable(
-                  key: const Key('tv_play_pause_button'),
-                  focusNode: filterController.playButtonFocusNode,
-                  onLeft: () => filterController.focusCurrentMatch(),
-                  onDown: () => filterController.focusProgressBar(),
-                  borderRadius: BorderRadius.circular(100),
-                  normalBackgroundColor: Colors.black.withValues(alpha: 0.65),
-                  normalBorderColor: Colors.white24,
-                  focusedBackgroundColor: const Color(0xFF0D7FF2),
-                  focusedBorderColor: Colors.white,
-                  focusedBorderWidth: 3.5,
-                  scaleFactor: 1.15,
-                  padding: const EdgeInsets.all(18),
-                  onTap: _toggleTvPlayback,
-                  child: StreamBuilder<bool>(
-                    stream: _player.stream.playing,
-                    initialData: _player.state.playing,
-                    builder: (context, snapshot) {
-                      final isPlaying = snapshot.data ?? false;
-                      return Icon(
-                        isPlaying ? Icons.pause : Icons.play_arrow,
-                        color: Colors.white,
-                        size: 44,
-                      );
-                    },
-                  ),
+                child: Builder(
+                  builder: (context) {
+                    final isCompact = MediaQuery.sizeOf(context).width < 600;
+                    return ValueListenableBuilder<bool>(
+                      valueListenable: isFullscreenNotifier,
+                      builder: (context, isFullscreen, _) {
+                        return TvFocusable(
+                          key: const Key('tv_play_pause_button'),
+                          focusNode: filterController.playButtonFocusNode,
+                          onLeft: () => filterController.focusCurrentMatch(),
+                          onRight: !isFullscreen
+                              ? () => filterController.focusFullscreenButton()
+                              : null,
+                          onDown: () => filterController.focusProgressBar(),
+                          borderRadius: BorderRadius.circular(100),
+                          normalBackgroundColor: Colors.black.withValues(alpha: 0.65),
+                          normalBorderColor: Colors.white24,
+                          focusedBackgroundColor: const Color(0xFF0D7FF2),
+                          focusedBorderColor: Colors.white,
+                          focusedBorderWidth: 3.5,
+                          scaleFactor: 1.15,
+                          padding: EdgeInsets.all(isCompact ? 10 : 18),
+                          onTap: _toggleTvPlayback,
+                          child: StreamBuilder<bool>(
+                            stream: _player.stream.playing,
+                            initialData: _player.state.playing,
+                            builder: (context, snapshot) {
+                              final isPlaying = snapshot.data ?? false;
+                              return Icon(
+                                isPlaying ? Icons.pause : Icons.play_arrow,
+                                color: Colors.white,
+                                size: isCompact ? 32 : 44,
+                              );
+                            },
+                          ),
+                        );
+                      },
+                    );
+                  },
                 ),
               ),
 
@@ -1436,19 +1893,32 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
                 left: 0,
                 right: 0,
                 bottom: 0,
-                child: Container(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.bottomCenter,
-                      end: Alignment.topCenter,
-                      colors: [
-                        Colors.black.withValues(alpha: 0.85),
-                        Colors.transparent,
-                      ],
-                    ),
-                  ),
-                  padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 20),
-                  child: StreamBuilder<Duration>(
+                child: Builder(
+                  builder: (context) {
+                    final isCompact = MediaQuery.sizeOf(context).width < 600;
+                    return Container(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.bottomCenter,
+                          end: Alignment.topCenter,
+                          colors: [
+                            Colors.black.withValues(alpha: 0.85),
+                            Colors.transparent,
+                          ],
+                        ),
+                      ),
+                      padding: EdgeInsets.symmetric(
+                        horizontal: isCompact ? 12 : 32,
+                        vertical: isCompact ? 4 : 20,
+                      ),
+                      child: ValueListenableBuilder<bool>(
+                        valueListenable: isFullscreenNotifier,
+                        builder: (context, isFullscreen, _) {
+                          return Row(
+                            crossAxisAlignment: CrossAxisAlignment.center,
+                            children: [
+                              Expanded(
+                                child: StreamBuilder<Duration>(
                     stream: _player.stream.position,
                     initialData: _player.state.position,
                     builder: (context, posSnapshot) {
@@ -1522,15 +1992,34 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
                                     fontFamily: 'monospace',
                                   ),
                                 ),
-                                Text(
-                                  _formatDuration(totalDuration),
-                                  style: TextStyle(
-                                    color: Colors.grey[400],
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.bold,
-                                    fontFamily: 'monospace',
+                                if (widget.isLive && (widget.matchDurationSeconds == null || widget.matchDurationSeconds! <= 0))
+                                  Container(
+                                    key: const Key('player_live_badge'),
+                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFFE53935),
+                                      borderRadius: BorderRadius.circular(4),
+                                    ),
+                                    child: const Text(
+                                      'LIVE',
+                                      style: TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.bold,
+                                        letterSpacing: 0.6,
+                                      ),
+                                    ),
+                                  )
+                                else
+                                  Text(
+                                    _formatDuration(totalDuration),
+                                    style: TextStyle(
+                                      color: Colors.grey[400],
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.bold,
+                                      fontFamily: 'monospace',
+                                    ),
                                   ),
-                                ),
                               ],
                             ),
                             const SizedBox(height: 8),
@@ -1660,7 +2149,38 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
                       );
                     },
                   ),
-                ),
+                            ),
+                            if (!isFullscreen) ...[
+                              SizedBox(width: isCompact ? 8 : 12),
+                              TvFocusable(
+                                key: const Key('tv_fullscreen_button'),
+                                focusNode: filterController.fullscreenButtonFocusNode,
+                                onLeft: () => filterController.focusPlayButton(),
+                                onUp: () => filterController.focusPlayButton(),
+                                onDown: () => filterController.focusProgressBar(),
+                                borderRadius: BorderRadius.circular(10),
+                                normalBackgroundColor: Colors.black.withValues(alpha: 0.55),
+                                normalBorderColor: Colors.white24,
+                                focusedBackgroundColor: const Color(0xFF0D7FF2),
+                                focusedBorderColor: Colors.white,
+                                focusedBorderWidth: 2.5,
+                                scaleFactor: 1.08,
+                                padding: EdgeInsets.all(isCompact ? 8 : 12),
+                                onTap: () => filterController.enterFullscreen(),
+                                child: Icon(
+                                  Icons.fullscreen_rounded,
+                                  color: Colors.white,
+                                  size: isCompact ? 22 : 26,
+                                ),
+                              ),
+                            ],
+                          ],
+                        );
+                      },
+                    ),
+                  );
+                },
+              ),
               ),
             ],
           ],
@@ -1672,7 +2192,9 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
 
 
   Widget _buildServerSetupOverlay() {
+    final proxy = ProxyDiscoveryService.instance;
     final status = _serverAvailability ?? StreamingServerAvailability.notInstalled;
+    final proxyApkUrl = proxy.getProxyServerApkDownloadUrl();
 
     return Positioned.fill(
       child: Container(
@@ -1731,16 +2253,18 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
                     ],
                   ),
                   const SizedBox(height: 16),
-                  const Text(
-                    'To stream matches without bundled scrapers or platform bans, video resolution is handled by a companion WTT Streaming Server.',
-                    style: TextStyle(color: Color(0xFFCBD5E1), fontSize: 13, height: 1.4),
+                  Text(
+                    status == StreamingServerAvailability.installedNotRunning
+                        ? 'Your phone is away from home Wi-Fi and the local WTT Server companion app could not start automatically.'
+                        : 'A companion WTT Streaming Server is required for local streaming on mobile network away from home Wi-Fi.',
+                    style: const TextStyle(color: Color(0xFFCBD5E1), fontSize: 13, height: 1.4),
                   ),
                   const SizedBox(height: 20),
 
                   if (status == StreamingServerAvailability.installedNotRunning) ...[
                     ElevatedButton.icon(
                       icon: const Icon(Icons.rocket_launch_rounded, size: 20),
-                      label: const Text('Launch WTT Server on Phone'),
+                      label: const Text('Start WTT Server on Phone'),
                       style: ElevatedButton.styleFrom(
                         backgroundColor: const Color(0xFF0D7FF2),
                         foregroundColor: Colors.white,
@@ -1748,10 +2272,22 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                       ),
                       onPressed: () async {
-                        await ProxyDiscoveryService.instance.launchServerCompanionApp();
+                        final ensured = await proxy.ensureBestServer(allowAutoStartLocal: true);
+                        if ((ensured == StreamingServerAvailability.connectedLocalhost ||
+                                ensured == StreamingServerAvailability.connectedLan) &&
+                            mounted &&
+                            widget.youtubeId != null) {
+                          setState(() {
+                            _isServerUnavailable = false;
+                            _isLoadingVideo = true;
+                          });
+                          _loadVideo(widget.youtubeId!, widget.offsetSeconds);
+                          return;
+                        }
+                        await proxy.launchServerCompanionApp();
                         for (int i = 0; i < 10; i++) {
                           await Future.delayed(const Duration(milliseconds: 500));
-                          if (await ProxyDiscoveryService.instance.isLocalhostServerRunning()) {
+                          if (await proxy.isLocalhostServerRunning()) {
                             if (mounted && widget.youtubeId != null) {
                               setState(() {
                                 _isServerUnavailable = false;
@@ -1766,8 +2302,15 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
                     ),
                   ] else ...[
                     ElevatedButton.icon(
-                      icon: const Icon(Icons.download_rounded, size: 20),
-                      label: const Text('Install Companion Server (APK)'),
+                      icon: Icon(
+                        proxyApkUrl != null ? Icons.download_rounded : Icons.open_in_browser_rounded,
+                        size: 20,
+                      ),
+                      label: Text(
+                        proxyApkUrl != null
+                            ? 'Install Companion Server (Home Proxy)'
+                            : 'Install Companion Server (GitHub Releases)',
+                      ),
                       style: ElevatedButton.styleFrom(
                         backgroundColor: const Color(0xFF0D7FF2),
                         foregroundColor: Colors.white,
@@ -1775,8 +2318,9 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                       ),
                       onPressed: () async {
-                        final downloadUrl = ProxyDiscoveryService.instance.getServerDownloadUrl();
-                        await AppUpdateService.instance.launchDownload(downloadUrl);
+                        await AppUpdateService.instance.launchDownload(
+                          proxyApkUrl ?? proxy.getServerInstallGuideUrl(),
+                        );
                       },
                     ),
                   ],
@@ -1798,6 +2342,7 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
                           _isLoadingVideo = true;
                         });
                       }
+                      await proxy.ensureBestServer();
                       if (widget.youtubeId != null) {
                         _loadVideo(widget.youtubeId!, widget.offsetSeconds);
                       }
@@ -1807,13 +2352,13 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
                   const SizedBox(height: 10),
                   TextButton.icon(
                     icon: const Icon(Icons.menu_book_rounded, size: 16),
-                    label: const Text('View Architecture & Setup Guide on GitHub'),
+                    label: const Text('How to Install Local Server on Phone'),
                     style: TextButton.styleFrom(
                       foregroundColor: const Color(0xFF94A3B8),
                     ),
                     onPressed: () {
                       AppUpdateService.instance.launchDownload(
-                        'https://github.com/danilovsergei/wtt-youtube-organizer#streaming-server',
+                        proxy.getServerInstallGuideUrl(),
                       );
                     },
                   ),

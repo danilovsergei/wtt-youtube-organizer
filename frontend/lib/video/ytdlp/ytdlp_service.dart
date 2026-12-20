@@ -2,6 +2,8 @@ import 'dart:io';
 import 'ytdlp_models.dart';
 import 'remote_streaming_service.dart';
 import 'linux_ytdlp.dart';
+import 'proxy_aware_ytdlp.dart';
+import 'android_ytdlp.dart';
 
 export 'ytdlp_models.dart';
 export 'remote_streaming_service.dart';
@@ -22,4 +24,24 @@ abstract class YtDlpService {
   static YtDlpService instance = Platform.isAndroid
       ? RemoteStreamingService()
       : LinuxYtDlpService();
+}
+
+extension YtDlpServiceLiveExtension on YtDlpService {
+  /// Extracts stream metadata optionally anchored to a live DVR segment sequence [startSq].
+  Future<VideoStreamMetadata> getVideoStreamMetadataForMatch(String youtubeId, {int? startSq}) {
+    final self = this;
+    if (self is RemoteStreamingService) {
+      return self.getVideoStreamMetadataForMatch(youtubeId, startSq: startSq);
+    }
+    if (self is ProxyAwareYtDlpService) {
+      return self.getVideoStreamMetadataForMatch(youtubeId, startSq: startSq);
+    }
+    if (self is LinuxYtDlpService) {
+      return self.getVideoStreamMetadataForMatch(youtubeId, startSq: startSq);
+    }
+    if (self is AndroidYtDlpService) {
+      return self.getVideoStreamMetadataForMatch(youtubeId, startSq: startSq);
+    }
+    return getVideoStreamMetadata(youtubeId);
+  }
 }

@@ -12,18 +12,23 @@ abstract class ScreenLockInhibitor {
 class DefaultScreenLockInhibitor implements ScreenLockInhibitor {
   Timer? _heartbeatTimer;
   final Duration heartbeatInterval;
+  final bool usePeriodicHeartbeat;
   int heartbeatCount = 0;
 
   DefaultScreenLockInhibitor({
     this.heartbeatInterval = const Duration(seconds: 30),
-  });
+    bool? usePeriodicHeartbeat,
+  }) : usePeriodicHeartbeat =
+            usePeriodicHeartbeat ?? (!kIsWeb && Platform.isLinux);
 
   bool get isHeartbeatActive => _heartbeatTimer != null && _heartbeatTimer!.isActive;
 
   @override
   Future<void> enable() async {
     await _performInhibit();
-    _startHeartbeat();
+    if (usePeriodicHeartbeat) {
+      _startHeartbeat();
+    }
   }
 
   @override

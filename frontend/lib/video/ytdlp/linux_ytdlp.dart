@@ -28,11 +28,14 @@ class LinuxYtDlpService implements YtDlpService {
   }
 
   @override
-  Future<VideoStreamMetadata> getVideoStreamMetadata(String youtubeId) async {
+  Future<VideoStreamMetadata> getVideoStreamMetadata(String youtubeId) =>
+      getVideoStreamMetadataForMatch(youtubeId);
+
+  Future<VideoStreamMetadata> getVideoStreamMetadataForMatch(String youtubeId, {int? startSq}) async {
     // 1. If home stream proxy is active and verified on home LAN, resolve via proxy!
     if (await ProxyDiscoveryService.instance.isProxyActiveAndAvailable()) {
       try {
-        return await ProxyDiscoveryService.instance.resolveFromProxy(youtubeId);
+        return await ProxyDiscoveryService.instance.resolveFromProxy(youtubeId, startSq: startSq);
       } catch (e) {
         // Fallback silently to local yt-dlp
       }
@@ -129,10 +132,17 @@ class LinuxYtDlpService implements YtDlpService {
       !f['format_id'].toString().startsWith('sb')
     ).toList();
 
-    // Extract audio streams (filtering DRC if policy requests it)
+    // Extract audio streams (allowing live HLS audio playlists where acodec is 'none'/null, filtering DRC)
+    bool isPlayableAudio(Map<String, dynamic> f) {
+      if (f['vcodec'] != 'none') return false;
+      final fid = f['format_id']?.toString() ?? '';
+      final acodec = f['acodec']?.toString();
+      if (activePolicy.liveAudioItags.contains(fid)) return true;
+      return acodec != null && acodec != 'none';
+    }
+
     var audioFormats = playableFormats.where((f) {
-      final isAudio = f['acodec'] != 'none' && f['vcodec'] == 'none';
-      if (!isAudio) return false;
+      if (!isPlayableAudio(f)) return false;
       if (activePolicy.excludeDrc && f['format_id'].toString().contains('drc')) {
         return false;
       }
@@ -140,9 +150,7 @@ class LinuxYtDlpService implements YtDlpService {
     }).toList();
 
     if (audioFormats.isEmpty) {
-      audioFormats = playableFormats.where((f) =>
-        f['acodec'] != 'none' && f['vcodec'] == 'none'
-      ).toList();
+      audioFormats = playableFormats.where(isPlayableAudio).toList();
     }
 
     if (videoFormats.isEmpty) {
@@ -260,11 +268,13 @@ class LinuxYtDlpService implements YtDlpService {
       }
     }
 
+    final isLive = manifest['is_live'] == true || manifest['live_status'] == 'is_live';
     return VideoStreamMetadata(
       videoStreams: uniqueStreams,
       audioUrl: bestAudio,
       httpHeaders: mediaHeaders,
       rawManifest: manifest,
+      isLive: isLive,
     );
   }
 }

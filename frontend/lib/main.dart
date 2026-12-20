@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'services/settings_service.dart';
+import 'services/log_service.dart';
 import 'services/app_update_service.dart';
 import 'services/playback_progress_service.dart';
 import 'services/user_database_sync_service.dart';
@@ -9,6 +10,7 @@ import 'widgets/diagnostics_screen.dart';
 import 'widgets/cloud_sync_screen.dart';
 import 'widgets/linked_devices_screen.dart';
 import 'widgets/tv_focusable.dart';
+import 'widgets/tv_text_field_navigation_scope.dart';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -29,6 +31,10 @@ import 'package:window_manager/window_manager.dart';
 
 Future<void> main([List<String>? args]) async {
   WidgetsFlutterBinding.ensureInitialized();
+  if (!kIsWeb) {
+    await LogService.instance.initialize();
+  }
+  LogService.instance.installGlobalErrorHandlers();
   // Cap image cache to 15MB to prevent Android TV LowMemoryKiller (LMK) eviction
   PaintingBinding.instance.imageCache.maximumSizeBytes = 15 * 1024 * 1024;
   PaintingBinding.instance.imageCache.maximumSize = 30;
@@ -80,7 +86,24 @@ class WttApp extends StatefulWidget {
   State<WttApp> createState() => _WttAppState();
 }
 
-class _WttAppState extends State<WttApp> {
+class _WttAppState extends State<WttApp> with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    ProxyDiscoveryService.instance.onAppLifecycleStateChanged(state);
+  }
+
   @override
   void reassemble() {
     super.reassemble();
@@ -90,13 +113,16 @@ class _WttAppState extends State<WttApp> {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'WTT Organizer',
-      debugShowCheckedModeBanner: false,
-      theme: _buildTheme(Brightness.light),
-      darkTheme: _buildTheme(Brightness.dark),
-      themeMode: ThemeMode.dark, // Default to dark as per mock
-      home: const MainScreen(),
+    return TvTextFieldNavigationScope(
+      child: MaterialApp(
+        title: 'WTT Organizer',
+        debugShowCheckedModeBanner: false,
+        theme: _buildTheme(Brightness.light),
+        darkTheme: _buildTheme(Brightness.dark),
+        themeMode: ThemeMode.dark, // Default to dark as per mock
+        builder: TvTextFieldNavigationScope.wrapAppChild,
+        home: const MainScreen(),
+      ),
     );
   }
 
@@ -133,12 +159,33 @@ enum TournamentType {
   const TournamentType(this.label);
 }
 
+Widget _buildLivePillBadge(Key key) {
+  return Container(
+    key: key,
+    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+    decoration: BoxDecoration(
+      color: const Color(0xFFE53935),
+      borderRadius: BorderRadius.circular(4),
+    ),
+    child: const Text(
+      'LIVE',
+      style: TextStyle(
+        color: Colors.white,
+        fontSize: 9,
+        fontWeight: FontWeight.bold,
+        letterSpacing: 0.5,
+      ),
+    ),
+  );
+}
+
 class Tournament {
   final String id;
   final String name;
   final int year;
   final TournamentType type;
   final String location;
+  final bool hasLive;
 
   const Tournament({
     required this.id,
@@ -146,6 +193,7 @@ class Tournament {
     required this.year,
     required this.type,
     required this.location,
+    this.hasLive = false,
   });
 }
 
@@ -168,6 +216,8 @@ class Match {
   final int? durationSeconds;
   final int? session;
   final DateTime? effectiveTimestamp;
+  final bool isLive;
+  final int? startSq;
 
   const Match({
     required this.id,
@@ -188,6 +238,8 @@ class Match {
     this.durationSeconds,
     this.session,
     this.effectiveTimestamp,
+    this.isLive = false,
+    this.startSq,
   });
 
   String get durationFormatted {
@@ -306,14 +358,27 @@ class FilterController extends ChangeNotifier {
       final name = r['name'] as String? ?? r['tournament'] as String? ?? 'Unknown';
       final year = r['year'] as int? ?? DateTime.now().year;
       final key = '${name}_$year';
-      if (!list.any((t) => t.id == key)) {
+      final isRowLive = r['has_live'] == true || r['is_live'] == true;
+      final existingIdx = list.indexWhere((t) => t.id == key);
+      if (existingIdx < 0) {
         list.add(Tournament(
           id: key,
           name: name,
           year: year,
           type: _inferType(name),
           location: '',
+          hasLive: isRowLive,
         ));
+      } else if (isRowLive && !list[existingIdx].hasLive) {
+        final prev = list[existingIdx];
+        list[existingIdx] = Tournament(
+          id: prev.id,
+          name: prev.name,
+          year: prev.year,
+          type: prev.type,
+          location: prev.location,
+          hasLive: true,
+        );
       }
     }
     _allTournaments = list;
@@ -380,6 +445,8 @@ class FilterController extends ChangeNotifier {
           durationSeconds: durationSeconds,
           session: session,
           effectiveTimestamp: effectiveTimestamp,
+          isLive: row['is_live'] == true || row['live_status'] == 'is_live',
+          startSq: (row['start_sq'] as num?)?.toInt(),
         ));
       }
     }
@@ -396,6 +463,8 @@ class FilterController extends ChangeNotifier {
       final tYear = row['year'] as int? ?? DateTime.now().year;
       final tKey = '${tName}_$tYear';
 
+      final rowIsLive = row['is_live'] == true || row['live_status'] == 'is_live';
+      final tourneyHasLive = row['has_live'] == true || rowIsLive;
       if (!tournamentsMap.containsKey(tKey)) {
         tournamentsMap[tKey] = Tournament(
           id: tKey,
@@ -403,6 +472,17 @@ class FilterController extends ChangeNotifier {
           year: tYear,
           type: _inferType(tName),
           location: 'Unknown Location',
+          hasLive: tourneyHasLive,
+        );
+      } else if (tourneyHasLive && !tournamentsMap[tKey]!.hasLive) {
+        final prev = tournamentsMap[tKey]!;
+        tournamentsMap[tKey] = Tournament(
+          id: prev.id,
+          name: prev.name,
+          year: prev.year,
+          type: prev.type,
+          location: prev.location,
+          hasLive: true,
         );
       }
 
@@ -461,6 +541,8 @@ class FilterController extends ChangeNotifier {
         durationSeconds: durationSeconds,
         session: session,
         effectiveTimestamp: effectiveTimestamp,
+        isLive: rowIsLive,
+        startSq: (row['start_sq'] as num?)?.toInt(),
       ));
     }
 
@@ -583,7 +665,9 @@ class FilterController extends ChangeNotifier {
   int get selectionNonce => _selectionNonce;
   final FocusNode currentMatchFocusNode = FocusNode();
   final FocusNode playButtonFocusNode = FocusNode();
+  final FocusNode fullscreenButtonFocusNode = FocusNode();
   final FocusNode progressBarFocusNode = FocusNode();
+  final FocusNode returnFullscreenFocusNode = FocusNode();
 
   final ValueNotifier<int> showControlsTrigger = ValueNotifier<int>(0);
 
@@ -592,31 +676,37 @@ class FilterController extends ChangeNotifier {
     notifyListeners();
   }
 
+  void enterFullscreen() {
+    if (_hasUserSelectedMatch) {
+      isFullscreenNotifier.value = true;
+    }
+  }
+
   void focusCurrentMatch() {
-    currentMatchFocusNode.requestFocus();
-  }
-
-  void focusPlayButton() {
-    showControls(seconds: 5);
-    try {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        playButtonFocusNode.requestFocus();
-      });
-    } catch (_) {
-      playButtonFocusNode.requestFocus();
+    final matchCtx = currentMatchFocusNode.context;
+    if (matchCtx != null && matchCtx.mounted) {
+      currentMatchFocusNode.requestFocus();
+    } else if (returnFullscreenFocusNode.context?.mounted == true) {
+      returnFullscreenFocusNode.requestFocus();
     }
   }
 
-  void focusProgressBar() {
+  void _focusControlNode(FocusNode node) {
     showControls(seconds: 5);
     try {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        progressBarFocusNode.requestFocus();
+        node.requestFocus();
       });
     } catch (_) {
-      progressBarFocusNode.requestFocus();
+      node.requestFocus();
     }
   }
+
+  void focusPlayButton() => _focusControlNode(playButtonFocusNode);
+
+  void focusFullscreenButton() => _focusControlNode(fullscreenButtonFocusNode);
+
+  void focusProgressBar() => _focusControlNode(progressBarFocusNode);
 
   void selectMatch(Match match) {
     _hasUserSelectedMatch = true;
@@ -628,6 +718,9 @@ class FilterController extends ChangeNotifier {
     final groupKey = match.session != null ? '${match.day} - Round ${match.session}' : match.day;
     _safeExpandedDayKeys.add('${match.tournamentId}_$groupKey');
     _safeExpandedDayKeys.add('${match.tournamentId}_${match.day}');
+    if (match.stage.isNotEmpty) {
+      _safeExpandedDayKeys.add('${match.tournamentId}_${match.stage}');
+    }
     isFullscreenNotifier.value = true;
     notifyListeners();
   }
@@ -812,7 +905,10 @@ class FilterController extends ChangeNotifier {
       final year = row['year'] as int? ?? 2026;
       final tKey = '${tName}_$year';
 
-      if (!_allTournaments.any((t) => t.id == tKey)) {
+      final rowIsLive = row['is_live'] == true || row['live_status'] == 'is_live';
+      final tourneyHasLive = row['has_live'] == true || rowIsLive;
+      final existingIdx = _allTournaments.indexWhere((t) => t.id == tKey);
+      if (existingIdx < 0) {
         final tType = _inferType(tName);
         _allTournaments.add(Tournament(
           id: tKey,
@@ -820,7 +916,19 @@ class FilterController extends ChangeNotifier {
           year: year,
           type: tType,
           location: row['location'] as String? ?? '',
+          hasLive: tourneyHasLive,
         ));
+        hasNewData = true;
+      } else if (tourneyHasLive && !_allTournaments[existingIdx].hasLive) {
+        final prev = _allTournaments[existingIdx];
+        _allTournaments[existingIdx] = Tournament(
+          id: prev.id,
+          name: prev.name,
+          year: prev.year,
+          type: prev.type,
+          location: prev.location,
+          hasLive: true,
+        );
         hasNewData = true;
       }
 
@@ -862,6 +970,8 @@ class FilterController extends ChangeNotifier {
           durationSeconds: row['duration_seconds'] as int?,
           session: row['session'] as int?,
           effectiveTimestamp: effectiveTimestamp,
+          isLive: rowIsLive,
+          startSq: (row['start_sq'] as num?)?.toInt(),
         ));
         hasNewData = true;
       }
@@ -1304,15 +1414,21 @@ class _MainScreenState extends State<MainScreen> {
                                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                                 ),
                                 onPressed: () async {
+                                  final proxyUrl = proxy.getProxyServerApkDownloadUrl();
+                                  if (proxyUrl == null) {
+                                    await AppUpdateService.instance.launchDownload(
+                                      proxy.getServerInstallGuideUrl(),
+                                    );
+                                    return;
+                                  }
                                   setState(() {
                                     isInstallingServer = true;
                                     serverInstallProgress = 0.0;
                                     serverInstallStatus = 'Downloading Server APK...';
                                   });
                                   try {
-                                    final serverUrl = proxy.getServerDownloadUrl();
                                     await AppUpdateService.instance.downloadAndInstallUpdate(
-                                      serverUrl,
+                                      proxyUrl,
                                       targetApkName: 'wtt-server.apk',
                                       onProgress: (p, s) {
                                         setState(() {
@@ -1339,7 +1455,7 @@ class _MainScreenState extends State<MainScreen> {
                                 ),
                                 onPressed: () {
                                   AppUpdateService.instance.launchDownload(
-                                    'https://github.com/danilovsergei/wtt-youtube-organizer#streaming-server',
+                                    proxy.getServerInstallGuideUrl(),
                                   );
                                 },
                               ),
@@ -1418,7 +1534,10 @@ class _MainScreenState extends State<MainScreen> {
           );
         },
       ),
-    );
+    ).whenComplete(() {
+      hostController.dispose();
+      portController.dispose();
+    });
   }
 
   static Widget _buildInstalledVersionBanner(Future<AppVersionDetails> versionFuture) {
@@ -1457,458 +1576,11 @@ class _MainScreenState extends State<MainScreen> {
       return;
     }
 
-    final savedUrl = SettingsService.instance.getSynchronousUpdateTrackUrl();
-    final urlController = TextEditingController(text: savedUrl);
-    final versionFuture = AppUpdateService.instance.getVersionDetails();
-
     showDialog(
       context: context,
-      builder: (dialogCtx) {
-        bool isChecking = false;
-        bool isUpdatingPlayer = false;
-        double playerUpdateProgress = 0.0;
-        String playerUpdateStatus = '';
-        bool isUpdatingServer = false;
-        double serverUpdateProgress = 0.0;
-        String serverUpdateStatus = '';
-        UpdateInfo? updateInfo;
-        String? errorMessage;
-
-        return StatefulBuilder(
-          builder: (ctx, setDialogState) {
-            void performCheck() async {
-              setDialogState(() {
-                isChecking = true;
-                errorMessage = null;
-                updateInfo = null;
-              });
-
-              final enteredUrl = urlController.text.trim();
-              if (enteredUrl.isNotEmpty) {
-                await SettingsService.instance.saveUpdateTrackUrl(enteredUrl);
-              }
-
-              try {
-                final info = await AppUpdateService.instance.checkForUpdates(
-                  customUrl: enteredUrl.isNotEmpty ? enteredUrl : null,
-                );
-                setDialogState(() {
-                  isChecking = false;
-                  updateInfo = info;
-                });
-              } catch (e) {
-                setDialogState(() {
-                  isChecking = false;
-                  errorMessage = e.toString();
-                });
-              }
-            }
-
-            return AlertDialog(
-              backgroundColor: const Color(0xFF1E293B),
-              title: const Row(
-                children: [
-                  Icon(Icons.system_update_rounded, color: Color(0xFF0D7FF2)),
-                  SizedBox(width: 10),
-                  Text('App Updates & Releases', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
-                ],
-              ),
-              content: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    _buildInstalledVersionBanner(versionFuture),
-                    const Text(
-                      'Update Source Feed:',
-                      style: TextStyle(color: Colors.grey, fontSize: 13, fontWeight: FontWeight.bold),
-                    ),
-                    const SizedBox(height: 6),
-                    TextField(
-                      controller: urlController,
-                      style: const TextStyle(color: Colors.white, fontSize: 13),
-                      decoration: InputDecoration(
-                        filled: true,
-                        fillColor: const Color(0xFF0F172A),
-                        hintText: AppUpdateService.defaultReleaseUrl,
-                        hintStyle: TextStyle(color: Colors.grey[600], fontSize: 12),
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                        suffixIcon: IconButton(
-                          icon: const Icon(Icons.restore_rounded, size: 18, color: Colors.grey),
-                          tooltip: 'Reset to GitHub Stable Releases',
-                          onPressed: () {
-                            urlController.text = AppUpdateService.defaultReleaseUrl;
-                          },
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      'Default checks official GitHub Releases. To update from every build, enter a workflow artifacts feed URL.',
-                      style: TextStyle(color: Colors.grey[500], fontSize: 11),
-                    ),
-                    const SizedBox(height: 16),
-
-                    if (isChecking) ...[
-                      const Center(
-                        child: Padding(
-                          padding: EdgeInsets.all(16.0),
-                          child: CircularProgressIndicator(),
-                        ),
-                      ),
-                    ] else if (errorMessage != null) ...[
-                      Container(
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: Colors.red.withValues(alpha: 0.15),
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: Colors.red[400]!),
-                        ),
-                        child: Text(
-                          'Error checking updates:\n$errorMessage',
-                          style: TextStyle(color: Colors.red[300], fontSize: 12),
-                        ),
-                      ),
-                    ] else if (updateInfo != null) ...[
-                      // CARD 1: 📱 WTT Player App
-                      Container(
-                        margin: const EdgeInsets.only(bottom: 16),
-                        padding: const EdgeInsets.all(16),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF0F172A),
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(
-                            color: updateInfo!.hasUpdate
-                                ? const Color(0xFF0D7FF2)
-                                : const Color(0xFF22C55E).withValues(alpha: 0.4),
-                            width: 1.5,
-                          ),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            Row(
-                              children: [
-                                Icon(
-                                  updateInfo!.hasUpdate ? Icons.new_releases_rounded : Icons.check_circle_rounded,
-                                  color: updateInfo!.hasUpdate ? const Color(0xFF38BDF8) : const Color(0xFF4ADE80),
-                                  size: 20,
-                                ),
-                                const SizedBox(width: 8),
-                                const Expanded(
-                                  child: Text(
-                                    'WTT Player App',
-                                    style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white, fontSize: 15),
-                                  ),
-                                ),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                                  decoration: BoxDecoration(
-                                    color: (updateInfo!.hasUpdate ? const Color(0xFF0284C7) : const Color(0xFF16A34A)).withValues(alpha: 0.2),
-                                    borderRadius: BorderRadius.circular(12),
-                                  ),
-                                  child: Text(
-                                    updateInfo!.hasUpdate ? 'Update Available' : 'Up to date',
-                                    style: TextStyle(
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.bold,
-                                      color: updateInfo!.hasUpdate ? const Color(0xFF38BDF8) : const Color(0xFF4ADE80),
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 10),
-                            Text(
-                              'Installed: ${updateInfo!.currentVersionDetails.displayString}',
-                              style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 11, fontFamily: 'monospace'),
-                            ),
-                            if (updateInfo!.hasUpdate) ...[
-                              const SizedBox(height: 4),
-                              Text(
-                                'Latest: v${updateInfo!.latestVersion}',
-                                style: const TextStyle(color: Color(0xFF38BDF8), fontSize: 12, fontWeight: FontWeight.w600),
-                              ),
-                              const SizedBox(height: 12),
-                              if (isUpdatingPlayer) ...[
-                                Container(
-                                  padding: const EdgeInsets.all(10),
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xFF020617),
-                                    borderRadius: BorderRadius.circular(8),
-                                    border: Border.all(color: const Color(0xFF0D7FF2)),
-                                  ),
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                                    children: [
-                                      LinearProgressIndicator(
-                                        value: playerUpdateProgress > 0 ? playerUpdateProgress : null,
-                                        backgroundColor: const Color(0xFF1E293B),
-                                        valueColor: const AlwaysStoppedAnimation<Color>(Color(0xFF0D7FF2)),
-                                      ),
-                                      const SizedBox(height: 6),
-                                      Text(
-                                        playerUpdateStatus.isNotEmpty ? playerUpdateStatus : 'Updating Player App...',
-                                        textAlign: TextAlign.center,
-                                        style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ] else ...[
-                                SizedBox(
-                                  width: double.infinity,
-                                  child: ElevatedButton.icon(
-                                    icon: const Icon(Icons.system_update_rounded, size: 18),
-                                    label: const Text('Update Player App'),
-                                    style: ElevatedButton.styleFrom(
-                                      backgroundColor: const Color(0xFF0D7FF2),
-                                      foregroundColor: Colors.white,
-                                      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-                                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                                    ),
-                                    onPressed: () async {
-                                      setDialogState(() {
-                                        isUpdatingPlayer = true;
-                                        playerUpdateProgress = 0.0;
-                                        playerUpdateStatus = 'Starting player update...';
-                                      });
-                                      try {
-                                        await AppUpdateService.instance.downloadAndInstallUpdate(
-                                          updateInfo!.downloadUrl!,
-                                          onProgress: (p, s) {
-                                            setDialogState(() {
-                                              playerUpdateProgress = p;
-                                              playerUpdateStatus = s;
-                                            });
-                                          },
-                                        );
-                                      } catch (e) {
-                                        setDialogState(() {
-                                          isUpdatingPlayer = false;
-                                          errorMessage = 'Player update error: $e';
-                                        });
-                                      }
-                                    },
-                                  ),
-                                ),
-                              ],
-                            ],
-                          ],
-                        ),
-                      ),
-
-                      // CARD 2: 📡 WTT Streaming Server Companion
-                      FutureBuilder<AppVersionDetails?>(
-                        future: ProxyDiscoveryService.instance.getServerVersionDetails(),
-                        builder: (context, snapshot) {
-                          final serverDetails = snapshot.data;
-                          final bool isInstalled = serverDetails != null;
-
-                          bool hasServerUpdate = false;
-                          if (isInstalled && updateInfo!.serverBuildNumber != null) {
-                            final remoteNum = int.tryParse(updateInfo!.serverBuildNumber!);
-                            final localNum = int.tryParse(serverDetails.buildNumber);
-                            if (remoteNum != null && localNum != null) {
-                              hasServerUpdate = remoteNum > localNum;
-                            }
-                          } else if (!isInstalled && updateInfo!.serverApkDownloadUrl != null) {
-                            hasServerUpdate = true;
-                          }
-
-                          final serverLabel = isInstalled ? 'Update WTT Server' : 'Install WTT Server';
-
-                          return Container(
-                            padding: const EdgeInsets.all(16),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFF0F172A),
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(
-                                color: hasServerUpdate
-                                    ? const Color(0xFF0D7FF2)
-                                    : (isInstalled
-                                        ? const Color(0xFF22C55E).withValues(alpha: 0.4)
-                                        : const Color(0xFF334155)),
-                                width: 1.5,
-                              ),
-                            ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                Row(
-                                  children: [
-                                    Icon(
-                                      !isInstalled
-                                          ? Icons.dns_rounded
-                                          : (hasServerUpdate ? Icons.new_releases_rounded : Icons.check_circle_rounded),
-                                      color: !isInstalled
-                                          ? const Color(0xFF38BDF8)
-                                          : (hasServerUpdate ? const Color(0xFF38BDF8) : const Color(0xFF4ADE80)),
-                                      size: 20,
-                                    ),
-                                    const SizedBox(width: 8),
-                                    const Expanded(
-                                      child: Text(
-                                        'WTT Server Companion',
-                                        style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white, fontSize: 15),
-                                      ),
-                                    ),
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                                      decoration: BoxDecoration(
-                                        color: (!isInstalled
-                                                ? const Color(0xFFF59E0B)
-                                                : (hasServerUpdate ? const Color(0xFF0284C7) : const Color(0xFF16A34A)))
-                                            .withValues(alpha: 0.2),
-                                        borderRadius: BorderRadius.circular(12),
-                                      ),
-                                      child: Text(
-                                        !isInstalled
-                                            ? 'Not Installed'
-                                            : (hasServerUpdate ? 'Update Available' : 'Up to date'),
-                                        style: TextStyle(
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.bold,
-                                          color: !isInstalled
-                                              ? const Color(0xFFFBBF24)
-                                              : (hasServerUpdate ? const Color(0xFF38BDF8) : const Color(0xFF4ADE80)),
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                const SizedBox(height: 10),
-                                Text(
-                                  isInstalled
-                                      ? 'Installed: ${serverDetails.displayString}'
-                                      : 'Status: Not installed on this phone',
-                                  style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 11, fontFamily: 'monospace'),
-                                ),
-                                if (hasServerUpdate && updateInfo!.serverLatestVersion != null) ...[
-                                  const SizedBox(height: 4),
-                                  Text(
-                                    'Latest: ${updateInfo!.serverLatestVersion}',
-                                    style: const TextStyle(color: Color(0xFF38BDF8), fontSize: 12, fontWeight: FontWeight.w600),
-                                  ),
-                                ],
-                                const SizedBox(height: 6),
-                                const Text(
-                                  'Required for standalone stream extraction on phone when away from Home PC.',
-                                  style: TextStyle(color: Color(0xFF94A3B8), fontSize: 11, height: 1.3),
-                                ),
-                                if (updateInfo!.serverApkDownloadUrl != null && (hasServerUpdate || !isInstalled || isUpdatingServer)) ...[
-                                  const SizedBox(height: 12),
-                                  if (AppUpdateService.isPlayStoreBuild)
-                                    SizedBox(
-                                      width: double.infinity,
-                                      child: OutlinedButton.icon(
-                                        icon: const Icon(Icons.open_in_browser_rounded, size: 18),
-                                        label: Text('$serverLabel on GitHub'),
-                                        style: OutlinedButton.styleFrom(
-                                          foregroundColor: const Color(0xFF4FC3F7),
-                                          side: const BorderSide(color: Color(0xFF38BDF8)),
-                                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                                        ),
-                                        onPressed: () {
-                                          AppUpdateService.instance.launchDownload(
-                                            'https://github.com/danilovsergei/wtt-youtube-organizer/releases/latest',
-                                          );
-                                        },
-                                      ),
-                                    )
-                                  else if (isUpdatingServer)
-                                    Container(
-                                      padding: const EdgeInsets.all(10),
-                                      decoration: BoxDecoration(
-                                        color: const Color(0xFF020617),
-                                        borderRadius: BorderRadius.circular(8),
-                                        border: Border.all(color: const Color(0xFF38BDF8)),
-                                      ),
-                                      child: Column(
-                                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                                        children: [
-                                          LinearProgressIndicator(
-                                            value: serverUpdateProgress > 0 ? serverUpdateProgress : null,
-                                            backgroundColor: const Color(0xFF1E293B),
-                                            valueColor: const AlwaysStoppedAnimation<Color>(Color(0xFF38BDF8)),
-                                          ),
-                                          const SizedBox(height: 6),
-                                          Text(
-                                            serverUpdateStatus.isNotEmpty ? serverUpdateStatus : 'Updating WTT Server...',
-                                            textAlign: TextAlign.center,
-                                            style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
-                                          ),
-                                        ],
-                                      ),
-                                    )
-                                  else
-                                    SizedBox(
-                                      width: double.infinity,
-                                      child: OutlinedButton.icon(
-                                        icon: Icon(isInstalled ? Icons.system_update_rounded : Icons.download_rounded, size: 18),
-                                        label: Text(serverLabel),
-                                        style: OutlinedButton.styleFrom(
-                                          foregroundColor: const Color(0xFF4FC3F7),
-                                          side: const BorderSide(color: Color(0xFF38BDF8)),
-                                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                                        ),
-                                        onPressed: isUpdatingServer ? null : () async {
-                                          setDialogState(() {
-                                            isUpdatingServer = true;
-                                            serverUpdateProgress = 0.0;
-                                            serverUpdateStatus = 'Downloading $serverLabel APK...';
-                                          });
-                                          try {
-                                            await AppUpdateService.instance.downloadAndInstallUpdate(
-                                              updateInfo!.serverApkDownloadUrl!,
-                                              targetApkName: 'wtt-server.apk',
-                                              onProgress: (p, s) {
-                                                setDialogState(() {
-                                                  serverUpdateProgress = p;
-                                                  serverUpdateStatus = s;
-                                                });
-                                              },
-                                            );
-                                          } catch (e) {
-                                            setDialogState(() {
-                                              isUpdatingServer = false;
-                                              errorMessage = 'Server install error: $e';
-                                            });
-                                          }
-                                        },
-                                      ),
-                                    ),
-                                ],
-                              ],
-                            ),
-                          );
-                        },
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.of(dialogCtx).pop(),
-                  child: const Text('Close', style: TextStyle(color: Colors.grey)),
-                ),
-                ElevatedButton.icon(
-                  icon: const Icon(Icons.refresh_rounded, size: 18),
-                  label: const Text('Check for Updates'),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFF0D7FF2),
-                    foregroundColor: Colors.white,
-                  ),
-                  onPressed: isChecking ? null : performCheck,
-                ),
-              ],
-            );
-          },
-        );
-      },
+      builder: (_) => const _AppUpdatesDialog(
+        bannerBuilder: _buildInstalledVersionBanner,
+      ),
     );
   }
 
@@ -2148,7 +1820,7 @@ class _MainScreenState extends State<MainScreen> {
   }
 
   static void openTvQuickMenu(BuildContext context) {
-    unawaited(ProxyDiscoveryService.instance.verifyOnHomeNetwork());
+    unawaited(ProxyDiscoveryService.instance.ensureBestServer(allowAutoStartLocal: false));
     showModalBottomSheet(
       context: context,
       backgroundColor: const Color(0xFF1E293B),
@@ -2345,25 +2017,45 @@ class _MainScreenState extends State<MainScreen> {
                   builder: (context, _) {
                     final proxy = ProxyDiscoveryService.instance;
                     final isEnabled = proxy.isAutoDiscoveryEnabled;
-                    final isOnline = proxy.isVerifiedOnLAN;
+                    final availability = proxy.availability;
 
                     final Color statusColor;
                     final Widget statusIcon;
                     final String statusSubtitle;
 
                     if (!isEnabled) {
-                      statusColor = Colors.grey[500]!;
+                      statusColor = proxy.isLocalhostActive ? const Color(0xFF38BDF8) : Colors.grey[500]!;
                       statusIcon = Icon(Icons.wifi_tethering_off, color: Colors.grey[400], size: 20);
-                      statusSubtitle = 'Disabled (using local player)';
-                    } else if (isOnline) {
+                      statusSubtitle = proxy.isLocalhostActive
+                          ? 'On-Device Server (127.0.0.1:${proxy.effectiveLocalPort})'
+                          : 'Disabled';
+                    } else if (availability == StreamingServerAvailability.connectedLan || proxy.isVerifiedOnLAN) {
                       statusColor = const Color(0xFF10B981);
                       statusIcon = const Icon(Icons.wifi_tethering, color: Color(0xFF10B981), size: 20);
                       final host = proxy.serverHostname ?? proxy.serverHost ?? 'server';
                       statusSubtitle = 'Connected to $host (${proxy.serverHost}:${proxy.serverHttpPort})';
+                    } else if (availability == StreamingServerAvailability.connectedLocalhost) {
+                      statusColor = const Color(0xFF38BDF8);
+                      statusIcon = const Icon(Icons.phone_android_rounded, color: Color(0xFF38BDF8), size: 20);
+                      statusSubtitle = 'On-Device Server (127.0.0.1:${proxy.effectiveLocalPort})';
+                    } else if (availability == StreamingServerAvailability.startingLocalhost) {
+                      statusColor = const Color(0xFF38BDF8);
+                      statusIcon = const Icon(Icons.sync_rounded, color: Color(0xFF38BDF8), size: 20);
+                      statusSubtitle = 'Starting local streaming server...';
+                    } else if (availability == StreamingServerAvailability.checking) {
+                      statusColor = const Color(0xFF38BDF8);
+                      statusIcon = const Icon(Icons.sync_rounded, color: Color(0xFF38BDF8), size: 20);
+                      statusSubtitle = 'Checking streaming server...';
+                    } else if (availability == StreamingServerAvailability.installedNotRunning) {
+                      statusColor = const Color(0xFFF59E0B);
+                      statusIcon = const Icon(Icons.wifi_tethering_error_rounded, color: Color(0xFFF59E0B), size: 20);
+                      statusSubtitle = 'Away from home LAN • Local server stopped';
                     } else {
                       statusColor = const Color(0xFFF59E0B);
                       statusIcon = const Icon(Icons.wifi_tethering_error_rounded, color: Color(0xFFF59E0B), size: 20);
-                      statusSubtitle = 'Away from home LAN (using local player)';
+                      statusSubtitle = proxy.isAndroidPlatform
+                          ? 'Away from home LAN • Local server not installed'
+                          : 'Away from home LAN';
                     }
 
                     return TvFocusable(
@@ -2801,6 +2493,9 @@ class _MainScreenState extends State<MainScreen> {
       canPop: false,
       onPopInvokedWithResult: (didPop, result) {
         if (didPop) return;
+        if (TvTextFieldNavigationScope.exitFocusedTextField()) {
+          return;
+        }
         if (isFullscreenNotifier.value) {
           isFullscreenNotifier.value = false;
           WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -2819,7 +2514,10 @@ class _MainScreenState extends State<MainScreen> {
           const SingleActivator(LogicalKeyboardKey.f5): _triggerRefresh,
           const SingleActivator(LogicalKeyboardKey.keyR, control: true): _triggerRefresh,
           const SingleActivator(LogicalKeyboardKey.keyF): _handleFullscreenToggle,
-          const SingleActivator(LogicalKeyboardKey.escape): () {
+          const SingleActivator(LogicalKeyboardKey.escape, includeRepeats: false): () {
+            if (TvTextFieldNavigationScope.exitFocusedTextField()) {
+              return;
+            }
             if (isFullscreenNotifier.value) {
               isFullscreenNotifier.value = false;
               WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -3052,6 +2750,9 @@ class _SidebarState extends State<Sidebar> {
       builder: (context, _) {
         final selectedTournamentId = filterController.selectedTournamentId;
         final isDetailView = selectedTournamentId.isNotEmpty;
+        final VoidCallback? jumpRightToFullscreen = filterController.hasUserSelectedMatch
+            ? () => filterController.focusFullscreenButton()
+            : null;
 
         return Container(
           decoration: BoxDecoration(
@@ -3123,6 +2824,68 @@ class _SidebarState extends State<Sidebar> {
                   ],
                 ),
               ),
+              if (filterController.hasUserSelectedMatch)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+                  child: TvFocusable(
+                    key: const Key('sidebar_return_fullscreen_banner'),
+                    focusNode: filterController.returnFullscreenFocusNode,
+                    autoFocus: false,
+                    onRight: () => filterController.focusFullscreenButton(),
+                    borderRadius: BorderRadius.circular(8),
+                    normalBackgroundColor: const Color(0xFF13293D),
+                    normalBorderColor: const Color(0xFF0D7FF2).withValues(alpha: 0.6),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                    onTap: () {
+                      Scaffold.maybeOf(context)?.closeDrawer();
+                      filterController.enterFullscreen();
+                    },
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.play_circle_filled,
+                          color: Color(0xFF0D7FF2),
+                          size: 20,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Text(
+                                'NOW PLAYING • FULLSCREEN',
+                                style: TextStyle(
+                                  color: Color(0xFF64B5F6),
+                                  fontSize: 9,
+                                  fontWeight: FontWeight.bold,
+                                  letterSpacing: 0.7,
+                                ),
+                              ),
+                              const SizedBox(height: 1),
+                              Text(
+                                filterController.selectedMatch.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        const Icon(
+                          Icons.fullscreen_rounded,
+                          color: Colors.white,
+                          size: 20,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
               Expanded(
                 child: SingleChildScrollView(
                   controller: _scrollController,
@@ -3168,6 +2931,13 @@ class _SidebarState extends State<Sidebar> {
                               borderRadius: BorderRadius.circular(8),
                               borderSide: const BorderSide(
                                 color: Color(0xFF223649),
+                              ),
+                            ),
+                            focusedBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(8),
+                              borderSide: const BorderSide(
+                                color: Color(0xFF0D7FF2),
+                                width: 2,
                               ),
                             ),
                             contentPadding: const EdgeInsets.symmetric(
@@ -3312,6 +3082,7 @@ class _SidebarState extends State<Sidebar> {
                             // Quick Menu Button
                             TvFocusable(
                               onTap: () => _MainScreenState.openTvQuickMenu(context),
+                              onRight: jumpRightToFullscreen,
                               borderRadius: BorderRadius.circular(8),
                               child: Container(
                                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
@@ -3539,6 +3310,7 @@ class _SidebarState extends State<Sidebar> {
                                 final tournament = entry.value;
                                 return TvFocusable(
                                   autoFocus: index == 0,
+                                  onRight: jumpRightToFullscreen,
                                   margin: const EdgeInsets.only(bottom: 6),
                                   padding: const EdgeInsets.symmetric(
                                     vertical: 12,
@@ -3563,6 +3335,11 @@ class _SidebarState extends State<Sidebar> {
                                           ),
                                         ),
                                       ),
+                                      if (tournament.hasLive) ...[
+                                        const SizedBox(width: 6),
+                                        _buildLivePillBadge(Key('tournament_live_badge_${tournament.id}')),
+                                      ],
+                                      const SizedBox(width: 4),
                                       const Icon(
                                         Icons.chevron_right,
                                         size: 16,
@@ -3688,6 +3465,7 @@ class _SidebarState extends State<Sidebar> {
                                 children: [
                                   TvFocusable(
                                     margin: const EdgeInsets.only(bottom: 8),
+                                    onRight: jumpRightToFullscreen,
                                     padding: const EdgeInsets.symmetric(
                                       vertical: 8,
                                       horizontal: 8,
@@ -3706,12 +3484,15 @@ class _SidebarState extends State<Sidebar> {
                                           color: Color(0xFF0D7FF2),
                                         ),
                                         SizedBox(width: 8),
-                                        Text(
-                                          'Back to Tournaments',
-                                          style: TextStyle(
-                                            color: Color(0xFF0D7FF2),
-                                            fontSize: 12,
-                                            fontWeight: FontWeight.bold,
+                                        Flexible(
+                                          child: Text(
+                                            'Back to Tournaments',
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              color: Color(0xFF0D7FF2),
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.bold,
+                                            ),
                                           ),
                                         ),
                                       ],
@@ -3753,6 +3534,7 @@ class _SidebarState extends State<Sidebar> {
                                             children: [
                                               TvFocusable(
                                                 autoFocus: dayIndex == 0,
+                                                onRight: jumpRightToFullscreen,
                                                 margin: const EdgeInsets.only(bottom: 4),
                                                 padding: const EdgeInsets.symmetric(
                                                   vertical: 8,
@@ -3810,7 +3592,9 @@ class _SidebarState extends State<Sidebar> {
                                                       );
                                                       return TvFocusable(
                                                         focusNode: isMatchSelected ? filterController.currentMatchFocusNode : null,
-                                                        onRight: isMatchSelected ? () => filterController.focusPlayButton() : null,
+                                                        onRight: isMatchSelected
+                                                            ? () => filterController.focusPlayButton()
+                                                            : jumpRightToFullscreen,
                                                         margin: const EdgeInsets.only(bottom: 4),
                                                         padding: const EdgeInsets.symmetric(
                                                           vertical: 8,
@@ -3835,7 +3619,9 @@ class _SidebarState extends State<Sidebar> {
                                                               Row(
                                                                 children: [
                                                                   Icon(
-                                                                    Icons.play_circle_outline,
+                                                                    (isMatchSelected && filterController.hasUserSelectedMatch)
+                                                                        ? Icons.play_circle_filled
+                                                                        : Icons.play_circle_outline,
                                                                     size: 16,
                                                                     color: isMatchSelected
                                                                         ? const Color(0xFF0D7FF2)
@@ -3859,6 +3645,40 @@ class _SidebarState extends State<Sidebar> {
                                                                               .ellipsis,
                                                                     ),
                                                                   ),
+                                                                  if (match.isLive) ...[
+                                                                    const SizedBox(width: 6),
+                                                                    _buildLivePillBadge(Key('match_live_badge_${match.id}')),
+                                                                  ],
+                                                                  if (isMatchSelected && filterController.hasUserSelectedMatch) ...[
+                                                                    const SizedBox(width: 6),
+                                                                    Container(
+                                                                      key: Key('match_playing_badge_${match.id}'),
+                                                                      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                                                                      decoration: BoxDecoration(
+                                                                        color: const Color(0xFF0D7FF2).withValues(alpha: 0.22),
+                                                                        borderRadius: BorderRadius.circular(4),
+                                                                        border: Border.all(
+                                                                          color: const Color(0xFF64B5F6).withValues(alpha: 0.6),
+                                                                          width: 0.8,
+                                                                        ),
+                                                                      ),
+                                                                      child: const Row(
+                                                                        mainAxisSize: MainAxisSize.min,
+                                                                        children: [
+                                                                          Icon(Icons.graphic_eq_rounded, size: 11, color: Color(0xFF64B5F6)),
+                                                                          SizedBox(width: 3),
+                                                                          Text(
+                                                                            'Playing',
+                                                                            style: TextStyle(
+                                                                              fontSize: 10,
+                                                                              fontWeight: FontWeight.bold,
+                                                                              color: Color(0xFF64B5F6),
+                                                                            ),
+                                                                          ),
+                                                                        ],
+                                                                      ),
+                                                                    ),
+                                                                  ],
                                                                   if (progressRatio != null) ...[
                                                                     const SizedBox(width: 6),
                                                                     Container(
@@ -4212,8 +4032,12 @@ class _VideoHeroState extends State<VideoHero> {
             listenable: ProxyDiscoveryService.instance,
             builder: (context, _) {
               final proxy = ProxyDiscoveryService.instance;
-              final bool isProxyOff = !proxy.isAutoDiscoveryEnabled;
-              final bool isAndroidWithoutServer = Platform.isAndroid && !proxy.isVerifiedOnLAN;
+              final bool isProxyOff = !proxy.isAutoDiscoveryEnabled && !proxy.isLocalhostActive;
+              final bool isAndroidWithoutServer =
+                  proxy.isAndroidPlatform && !proxy.hasActiveStreamingServer;
+              final availability = proxy.availability;
+              final bool isBusyStartingOrChecking =
+                  proxy.isStartingLocalServer || proxy.isCheckingServer;
 
               if (isProxyOff || isAndroidWithoutServer) {
                 return AspectRatio(
@@ -4241,17 +4065,33 @@ class _VideoHeroState extends State<VideoHero> {
                                 color: (isProxyOff ? const Color(0xFFF59E0B) : const Color(0xFF0D7FF2)).withValues(alpha: 0.15),
                                 shape: BoxShape.circle,
                               ),
-                              child: Icon(
-                                isProxyOff ? Icons.wifi_off_rounded : Icons.dns_rounded,
-                                size: 40,
-                                color: isProxyOff ? const Color(0xFFFBBF24) : const Color(0xFF38BDF8),
-                              ),
+                              child: isBusyStartingOrChecking
+                                  ? const SizedBox(
+                                      width: 36,
+                                      height: 36,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 3,
+                                        color: Color(0xFF38BDF8),
+                                      ),
+                                    )
+                                  : Icon(
+                                      isProxyOff ? Icons.wifi_off_rounded : Icons.dns_rounded,
+                                      size: 40,
+                                      color: isProxyOff ? const Color(0xFFFBBF24) : const Color(0xFF38BDF8),
+                                    ),
                             ),
                             const SizedBox(height: 14),
                             Text(
                               isProxyOff
                                   ? 'Streaming Proxy Disabled'
-                                  : 'Streaming Server Required',
+                                  : proxy.isCheckingServer
+                                      ? 'Checking Streaming Server...'
+                                      : proxy.isStartingLocalServer
+                                          ? 'Starting Local Streaming Server...'
+                                          : availability == StreamingServerAvailability.installedNotRunning
+                                              ? 'Local Streaming Server Stopped'
+                                              : 'Streaming Server Required',
+                              textAlign: TextAlign.center,
                               style: const TextStyle(
                                 color: Colors.white,
                                 fontSize: 17,
@@ -4263,7 +4103,13 @@ class _VideoHeroState extends State<VideoHero> {
                             Text(
                               isProxyOff
                                   ? 'Matches cannot play while Home Streaming Proxy is disabled.'
-                                  : 'Connect to your home Wi-Fi with your PC running, or start WTT Server on phone.',
+                                  : proxy.isCheckingServer
+                                      ? 'Detecting Home LAN proxy or on-device streaming server...'
+                                      : proxy.isStartingLocalServer
+                                          ? 'Away from home Wi-Fi — starting the WTT Server companion app on your phone...'
+                                          : availability == StreamingServerAvailability.installedNotRunning
+                                              ? 'Away from home Wi-Fi. Start your installed phone server or retry home Wi-Fi detection.'
+                                              : 'A companion streaming server is required for local playback on mobile network.',
                               textAlign: TextAlign.center,
                               style: const TextStyle(
                                 color: Color(0xFF94A3B8),
@@ -4285,20 +4131,70 @@ class _VideoHeroState extends State<VideoHero> {
                                   ProxyDiscoveryService.instance.setAutoDiscoveryEnabled(true);
                                 },
                               ),
-                            ] else ...[
-                              ElevatedButton.icon(
-                                icon: const Icon(Icons.wifi_find_rounded, size: 18),
-                                label: const Text('Retry Home Wi-Fi Detection'),
-                                style: ElevatedButton.styleFrom(
-                                  backgroundColor: const Color(0xFF0D7FF2),
-                                  foregroundColor: Colors.white,
-                                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                            ] else if (!isBusyStartingOrChecking) ...[
+                              if (availability == StreamingServerAvailability.installedNotRunning) ...[
+                                ElevatedButton.icon(
+                                  icon: const Icon(Icons.rocket_launch_rounded, size: 18),
+                                  label: const Text('Start Local Server'),
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: const Color(0xFF0D7FF2),
+                                    foregroundColor: Colors.white,
+                                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                                  ),
+                                  onPressed: () async {
+                                    final nextStatus = await ProxyDiscoveryService.instance
+                                        .ensureBestServer(allowAutoStartLocal: true);
+                                    if (nextStatus == StreamingServerAvailability.installedNotRunning) {
+                                      await ProxyDiscoveryService.instance.launchServerCompanionApp();
+                                    }
+                                  },
                                 ),
-                                onPressed: () {
-                                  ProxyDiscoveryService.instance.verifyOnHomeNetwork();
-                                },
-                              ),
+                                const SizedBox(height: 10),
+                                OutlinedButton.icon(
+                                  icon: const Icon(Icons.wifi_find_rounded, size: 18),
+                                  label: const Text('Retry Home Wi-Fi Detection'),
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: const Color(0xFF38BDF8),
+                                    side: const BorderSide(color: Color(0xFF0284C7)),
+                                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                                  ),
+                                  onPressed: () {
+                                    ProxyDiscoveryService.instance.ensureBestServer();
+                                  },
+                                ),
+                              ] else ...[
+                                ElevatedButton.icon(
+                                  icon: const Icon(Icons.open_in_browser_rounded, size: 18),
+                                  label: const Text('Install Companion Server (GitHub Releases)'),
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: const Color(0xFF0D7FF2),
+                                    foregroundColor: Colors.white,
+                                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                                  ),
+                                  onPressed: () {
+                                    AppUpdateService.instance.launchDownload(
+                                      proxy.getServerInstallGuideUrl(),
+                                    );
+                                  },
+                                ),
+                                const SizedBox(height: 10),
+                                OutlinedButton.icon(
+                                  icon: const Icon(Icons.wifi_find_rounded, size: 18),
+                                  label: const Text('Retry Home Wi-Fi Detection'),
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: const Color(0xFF38BDF8),
+                                    side: const BorderSide(color: Color(0xFF0284C7)),
+                                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                                  ),
+                                  onPressed: () {
+                                    ProxyDiscoveryService.instance.ensureBestServer();
+                                  },
+                                ),
+                              ],
                             ],
                           ],
                         ),
@@ -4372,6 +4268,8 @@ class _VideoHeroState extends State<VideoHero> {
           imageUrl: match.imageUrl,
           offsetSeconds: match.offsetSeconds ?? 0,
           matchDurationSeconds: match.durationSeconds,
+          isLive: match.isLive,
+          startSq: match.startSq,
           onDoubleTap: _handleFullscreenToggle,
           autoPlay: true,
         );
@@ -4652,6 +4550,743 @@ class MobileBottomNav extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _AppUpdatesDialog extends StatefulWidget {
+  final Widget Function(Future<AppVersionDetails> versionFuture) bannerBuilder;
+
+  const _AppUpdatesDialog({required this.bannerBuilder});
+
+  @override
+  State<_AppUpdatesDialog> createState() => _AppUpdatesDialogState();
+}
+
+class _AppUpdatesDialogState extends State<_AppUpdatesDialog> {
+  late UpdateReleaseTrack _selectedTrack;
+  late final TextEditingController _urlController;
+  late final Future<AppVersionDetails> _versionFuture;
+
+  bool _isChecking = false;
+  bool _isUpdatingPlayer = false;
+  double _playerUpdateProgress = 0.0;
+  String _playerUpdateStatus = '';
+  bool _isUpdatingServer = false;
+  double _serverUpdateProgress = 0.0;
+  String _serverUpdateStatus = '';
+  UpdateInfo? _updateInfo;
+  String? _errorMessage;
+  bool _userModifiedInputs = false;
+
+  String? _currentDeducedLocalUrl() => AppUpdateService.deduceLocalDevelopmentUrl(
+        proxyHost: ProxyDiscoveryService.instance.serverHost,
+        proxyPort: ProxyDiscoveryService.instance.serverHttpPort,
+      );
+
+  @override
+  void initState() {
+    super.initState();
+    final savedTrack = SettingsService.instance.getSynchronousUpdateTrack();
+    final savedUrl = SettingsService.instance.getSynchronousUpdateTrackUrl();
+    _selectedTrack = AppUpdateService.resolveInitialReleaseTrack(
+      savedTrack: savedTrack,
+      savedUrl: savedUrl,
+    );
+    _urlController = TextEditingController(
+      text: AppUpdateService.resolveInitialFeedUrl(
+        track: _selectedTrack,
+        savedTrack: savedTrack,
+        savedUrl: savedUrl,
+        deducedLocalUrl: _currentDeducedLocalUrl(),
+      ),
+    );
+    _versionFuture = AppUpdateService.instance.getVersionDetails();
+    _hydrateSavedSettings();
+  }
+
+  Future<void> _hydrateSavedSettings() async {
+    final diskTrack = await SettingsService.instance.loadUpdateTrack();
+    final diskUrl = await SettingsService.instance.loadUpdateTrackUrl();
+    if (!mounted || _userModifiedInputs) return;
+    final resolvedTrack = AppUpdateService.resolveInitialReleaseTrack(
+      savedTrack: diskTrack,
+      savedUrl: diskUrl,
+    );
+    final resolvedUrl = AppUpdateService.resolveInitialFeedUrl(
+      track: resolvedTrack,
+      savedTrack: diskTrack,
+      savedUrl: diskUrl,
+      deducedLocalUrl: _currentDeducedLocalUrl(),
+    );
+    if (resolvedTrack == _selectedTrack && resolvedUrl == _urlController.text) return;
+    setState(() {
+      _selectedTrack = resolvedTrack;
+      _urlController.text = resolvedUrl;
+    });
+  }
+
+  @override
+  void dispose() {
+    _urlController.dispose();
+    super.dispose();
+  }
+
+  void _selectTrack(UpdateReleaseTrack track) {
+    _userModifiedInputs = true;
+    final isLocal = track == UpdateReleaseTrack.localDevelopment;
+    setState(() {
+      _selectedTrack = track;
+      _errorMessage = null;
+      _updateInfo = null;
+      _urlController.text =
+          isLocal ? (_currentDeducedLocalUrl() ?? '') : AppUpdateService.defaultReleaseUrl;
+    });
+    SettingsService.instance.saveUpdatePreferences(
+      track: track.storageValue,
+      clearUrl: true,
+    );
+  }
+
+  Future<void> _performCheck() async {
+    _userModifiedInputs = true;
+    var effectiveUrl = _urlController.text.trim();
+
+    if (effectiveUrl.isEmpty && _selectedTrack == UpdateReleaseTrack.localDevelopment) {
+      setState(() {
+        _isChecking = false;
+        _updateInfo = null;
+        _errorMessage =
+            'No local development server found. Connect your WTT Streaming Server or enter a feed URL above.';
+      });
+      await SettingsService.instance.saveUpdateTrack(
+        UpdateReleaseTrack.localDevelopment.storageValue,
+      );
+      return;
+    }
+
+    if (effectiveUrl.isEmpty && _selectedTrack == UpdateReleaseTrack.github) {
+      effectiveUrl = AppUpdateService.defaultReleaseUrl;
+      _urlController.text = effectiveUrl;
+    }
+
+    final parsed = Uri.tryParse(effectiveUrl);
+    if (parsed == null ||
+        parsed.host.isEmpty ||
+        (parsed.scheme != 'http' && parsed.scheme != 'https')) {
+      setState(() {
+        _isChecking = false;
+        _updateInfo = null;
+        _errorMessage = 'Please enter a valid http:// or https:// update feed URL.';
+      });
+      return;
+    }
+
+    setState(() {
+      _isChecking = true;
+      _errorMessage = null;
+      _updateInfo = null;
+    });
+
+    final deducedNow = _currentDeducedLocalUrl();
+    final isAutoDeducedLocal =
+        _selectedTrack == UpdateReleaseTrack.localDevelopment &&
+        deducedNow != null &&
+        effectiveUrl == deducedNow;
+    final isDefaultGithub =
+        _selectedTrack == UpdateReleaseTrack.github &&
+        effectiveUrl == AppUpdateService.defaultReleaseUrl;
+    final clearUrlOverride = isAutoDeducedLocal || isDefaultGithub;
+
+    final saveFuture = SettingsService.instance.saveUpdatePreferences(
+      track: _selectedTrack.storageValue,
+      url: clearUrlOverride ? null : effectiveUrl,
+      clearUrl: clearUrlOverride,
+    );
+
+    try {
+      final info = await AppUpdateService.instance.checkForUpdates(
+        customUrl: effectiveUrl,
+      );
+      if (!mounted) return;
+      setState(() {
+        _isChecking = false;
+        _updateInfo = info;
+      });
+      await saveFuture;
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isChecking = false;
+        _errorMessage = e.toString();
+      });
+      await saveFuture;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final deducedNow = _currentDeducedLocalUrl();
+    final isLocalTrack = _selectedTrack == UpdateReleaseTrack.localDevelopment;
+    final helperCaption = isLocalTrack
+        ? (deducedNow != null
+            ? 'Auto-detected from local WTT proxy. Edit below to override.'
+            : 'No local WTT proxy detected. Enter a local server feed URL or connect your proxy.')
+        : 'Checks official GitHub Releases. Edit below to override or switch to Local Dev.';
+
+    return AlertDialog(
+      backgroundColor: const Color(0xFF1E293B),
+      title: const Row(
+        children: [
+          Icon(Icons.system_update_rounded, color: Color(0xFF0D7FF2)),
+          SizedBox(width: 10),
+          Text(
+            'App Updates & Releases',
+            style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold),
+          ),
+        ],
+      ),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            widget.bannerBuilder(_versionFuture),
+            const Text(
+              'Release Track:',
+              style: TextStyle(color: Colors.grey, fontSize: 13, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    key: const Key('update_track_github_button'),
+                    icon: const Icon(Icons.public_rounded, size: 16),
+                    label: const Text('GitHub'),
+                    style: OutlinedButton.styleFrom(
+                      backgroundColor: !isLocalTrack
+                          ? const Color(0xFF0D7FF2).withValues(alpha: 0.22)
+                          : const Color(0xFF0F172A),
+                      foregroundColor: !isLocalTrack ? Colors.white : Colors.grey[400],
+                      side: BorderSide(
+                        color: !isLocalTrack ? const Color(0xFF0D7FF2) : const Color(0xFF334155),
+                      ),
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                    ),
+                    onPressed: _isChecking ? null : () => _selectTrack(UpdateReleaseTrack.github),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    key: const Key('update_track_local_button'),
+                    icon: const Icon(Icons.lan_rounded, size: 16),
+                    label: const Text('Local Dev'),
+                    style: OutlinedButton.styleFrom(
+                      backgroundColor: isLocalTrack
+                          ? const Color(0xFF0D7FF2).withValues(alpha: 0.22)
+                          : const Color(0xFF0F172A),
+                      foregroundColor: isLocalTrack ? Colors.white : Colors.grey[400],
+                      side: BorderSide(
+                        color: isLocalTrack ? const Color(0xFF0D7FF2) : const Color(0xFF334155),
+                      ),
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                    ),
+                    onPressed: _isChecking
+                        ? null
+                        : () => _selectTrack(UpdateReleaseTrack.localDevelopment),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            const Text(
+              'Update Source Feed:',
+              style: TextStyle(color: Colors.grey, fontSize: 13, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 6),
+            TextField(
+              key: const Key('update_source_url_field'),
+              controller: _urlController,
+              enabled: !_isChecking,
+              onChanged: (_) => _userModifiedInputs = true,
+              style: const TextStyle(color: Colors.white, fontSize: 13),
+              decoration: InputDecoration(
+                filled: true,
+                fillColor: const Color(0xFF0F172A),
+                hintText: isLocalTrack
+                    ? 'http://<proxy-ip>:8080/api/updates/latest'
+                    : AppUpdateService.defaultReleaseUrl,
+                hintStyle: TextStyle(color: Colors.grey[600], fontSize: 12),
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(8),
+                  borderSide: const BorderSide(color: Color(0xFF0D7FF2), width: 2),
+                ),
+                suffixIcon: IconButton(
+                  key: const Key('update_source_suffix_button'),
+                  icon: Icon(
+                    isLocalTrack ? Icons.wifi_find_rounded : Icons.restore_rounded,
+                    size: 18,
+                    color: Colors.grey,
+                  ),
+                  tooltip: isLocalTrack
+                      ? 'Detect from Local Proxy'
+                      : 'Reset to GitHub Stable Releases',
+                  onPressed: _isChecking
+                      ? null
+                      : () {
+                          _userModifiedInputs = true;
+                          setState(() {
+                            _errorMessage = null;
+                            _updateInfo = null;
+                            _urlController.text = isLocalTrack
+                                ? (_currentDeducedLocalUrl() ?? '')
+                                : AppUpdateService.defaultReleaseUrl;
+                          });
+                        },
+                ),
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              helperCaption,
+              style: TextStyle(color: Colors.grey[500], fontSize: 11),
+            ),
+            const SizedBox(height: 16),
+
+            if (_isChecking) ...[
+              const Center(
+                child: Padding(
+                  padding: EdgeInsets.all(16.0),
+                  child: CircularProgressIndicator(),
+                ),
+              ),
+            ] else if (_errorMessage != null) ...[
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Colors.red.withValues(alpha: 0.15),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: Colors.red[400]!),
+                ),
+                child: Text(
+                  'Error checking updates:\n$_errorMessage',
+                  style: TextStyle(color: Colors.red[300], fontSize: 12),
+                ),
+              ),
+            ] else if (_updateInfo != null) ...[
+              Container(
+                margin: const EdgeInsets.only(bottom: 16),
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF0F172A),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: _updateInfo!.hasUpdate
+                        ? const Color(0xFF0D7FF2)
+                        : const Color(0xFF22C55E).withValues(alpha: 0.4),
+                    width: 1.5,
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(
+                          _updateInfo!.hasUpdate
+                              ? Icons.new_releases_rounded
+                              : Icons.check_circle_rounded,
+                          color: _updateInfo!.hasUpdate
+                              ? const Color(0xFF38BDF8)
+                              : const Color(0xFF4ADE80),
+                          size: 20,
+                        ),
+                        const SizedBox(width: 8),
+                        const Expanded(
+                          child: Text(
+                            'WTT Player App',
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              color: Colors.white,
+                              fontSize: 15,
+                            ),
+                          ),
+                        ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: (_updateInfo!.hasUpdate
+                                    ? const Color(0xFF0284C7)
+                                    : const Color(0xFF16A34A))
+                                .withValues(alpha: 0.2),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Text(
+                            _updateInfo!.hasUpdate ? 'Update Available' : 'Up to date',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold,
+                              color: _updateInfo!.hasUpdate
+                                  ? const Color(0xFF38BDF8)
+                                  : const Color(0xFF4ADE80),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Text(
+                      'Installed: ${_updateInfo!.currentVersionDetails.displayString}',
+                      style: const TextStyle(
+                        color: Color(0xFF94A3B8),
+                        fontSize: 11,
+                        fontFamily: 'monospace',
+                      ),
+                    ),
+                    if (_updateInfo!.hasUpdate) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        'Latest: v${_updateInfo!.latestVersion}',
+                        style: const TextStyle(
+                          color: Color(0xFF38BDF8),
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      if (_isUpdatingPlayer) ...[
+                        Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF020617),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: const Color(0xFF0D7FF2)),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              LinearProgressIndicator(
+                                value: _playerUpdateProgress > 0 ? _playerUpdateProgress : null,
+                                backgroundColor: const Color(0xFF1E293B),
+                                valueColor:
+                                    const AlwaysStoppedAnimation<Color>(Color(0xFF0D7FF2)),
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                _playerUpdateStatus.isNotEmpty
+                                    ? _playerUpdateStatus
+                                    : 'Updating Player App...',
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ] else ...[
+                        SizedBox(
+                          width: double.infinity,
+                          child: ElevatedButton.icon(
+                            icon: const Icon(Icons.system_update_rounded, size: 18),
+                            label: const Text('Update Player App'),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: const Color(0xFF0D7FF2),
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                            ),
+                            onPressed: () async {
+                              setState(() {
+                                _isUpdatingPlayer = true;
+                                _playerUpdateProgress = 0.0;
+                                _playerUpdateStatus = 'Starting player update...';
+                              });
+                              try {
+                                await AppUpdateService.instance.downloadAndInstallUpdate(
+                                  _updateInfo!.downloadUrl!,
+                                  onProgress: (p, s) {
+                                    if (!mounted) return;
+                                    setState(() {
+                                      _playerUpdateProgress = p;
+                                      _playerUpdateStatus = s;
+                                    });
+                                  },
+                                );
+                              } catch (e) {
+                                if (!mounted) return;
+                                setState(() {
+                                  _isUpdatingPlayer = false;
+                                  _errorMessage = 'Player update error: $e';
+                                });
+                              }
+                            },
+                          ),
+                        ),
+                      ],
+                    ],
+                  ],
+                ),
+              ),
+
+              FutureBuilder<AppVersionDetails?>(
+                future: ProxyDiscoveryService.instance.getServerVersionDetails(),
+                builder: (context, snapshot) {
+                  final serverDetails = snapshot.data;
+                  final isInstalled = serverDetails != null;
+
+                  bool hasServerUpdate = false;
+                  if (isInstalled && _updateInfo!.serverBuildNumber != null) {
+                    final remoteNum = int.tryParse(_updateInfo!.serverBuildNumber!);
+                    final localNum = int.tryParse(serverDetails.buildNumber);
+                    if (remoteNum != null && localNum != null) {
+                      hasServerUpdate = remoteNum > localNum;
+                    }
+                  } else if (!isInstalled && _updateInfo!.serverApkDownloadUrl != null) {
+                    hasServerUpdate = true;
+                  }
+
+                  final serverLabel = isInstalled ? 'Update WTT Server' : 'Install WTT Server';
+
+                  return Container(
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF0F172A),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: hasServerUpdate
+                            ? const Color(0xFF0D7FF2)
+                            : (isInstalled
+                                ? const Color(0xFF22C55E).withValues(alpha: 0.4)
+                                : const Color(0xFF334155)),
+                        width: 1.5,
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(
+                              !isInstalled
+                                  ? Icons.dns_rounded
+                                  : (hasServerUpdate
+                                      ? Icons.new_releases_rounded
+                                      : Icons.check_circle_rounded),
+                              color: !isInstalled
+                                  ? const Color(0xFF38BDF8)
+                                  : (hasServerUpdate
+                                      ? const Color(0xFF38BDF8)
+                                      : const Color(0xFF4ADE80)),
+                              size: 20,
+                            ),
+                            const SizedBox(width: 8),
+                            const Expanded(
+                              child: Text(
+                                'WTT Server Companion',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  color: Colors.white,
+                                  fontSize: 15,
+                                ),
+                              ),
+                            ),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: (!isInstalled
+                                        ? const Color(0xFFF59E0B)
+                                        : (hasServerUpdate
+                                            ? const Color(0xFF0284C7)
+                                            : const Color(0xFF16A34A)))
+                                    .withValues(alpha: 0.2),
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: Text(
+                                !isInstalled
+                                    ? 'Not Installed'
+                                    : (hasServerUpdate ? 'Update Available' : 'Up to date'),
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.bold,
+                                  color: !isInstalled
+                                      ? const Color(0xFFFBBF24)
+                                      : (hasServerUpdate
+                                          ? const Color(0xFF38BDF8)
+                                          : const Color(0xFF4ADE80)),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        Text(
+                          isInstalled
+                              ? 'Installed: ${serverDetails.displayString}'
+                              : 'Status: Not installed on this phone',
+                          style: const TextStyle(
+                            color: Color(0xFF94A3B8),
+                            fontSize: 11,
+                            fontFamily: 'monospace',
+                          ),
+                        ),
+                        if (hasServerUpdate && _updateInfo!.serverLatestVersion != null) ...[
+                          const SizedBox(height: 4),
+                          Text(
+                            'Latest: ${_updateInfo!.serverLatestVersion}',
+                            style: const TextStyle(
+                              color: Color(0xFF38BDF8),
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 6),
+                        const Text(
+                          'Required for standalone stream extraction on phone when away from Home PC.',
+                          style: TextStyle(color: Color(0xFF94A3B8), fontSize: 11, height: 1.3),
+                        ),
+                        if (_updateInfo!.serverApkDownloadUrl != null &&
+                            (hasServerUpdate || !isInstalled || _isUpdatingServer)) ...[
+                          const SizedBox(height: 12),
+                          if (AppUpdateService.isPlayStoreBuild)
+                            SizedBox(
+                              width: double.infinity,
+                              child: OutlinedButton.icon(
+                                icon: const Icon(Icons.open_in_browser_rounded, size: 18),
+                                label: Text('$serverLabel on GitHub'),
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: const Color(0xFF4FC3F7),
+                                  side: const BorderSide(color: Color(0xFF38BDF8)),
+                                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                ),
+                                onPressed: () {
+                                  AppUpdateService.instance.launchDownload(
+                                    AppUpdateService.releasesPageUrl,
+                                  );
+                                },
+                              ),
+                            )
+                          else if (_isUpdatingServer)
+                            Container(
+                              padding: const EdgeInsets.all(10),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF020617),
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(color: const Color(0xFF38BDF8)),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  LinearProgressIndicator(
+                                    value:
+                                        _serverUpdateProgress > 0 ? _serverUpdateProgress : null,
+                                    backgroundColor: const Color(0xFF1E293B),
+                                    valueColor:
+                                        const AlwaysStoppedAnimation<Color>(Color(0xFF38BDF8)),
+                                  ),
+                                  const SizedBox(height: 6),
+                                  Text(
+                                    _serverUpdateStatus.isNotEmpty
+                                        ? _serverUpdateStatus
+                                        : 'Updating WTT Server...',
+                                    textAlign: TextAlign.center,
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            )
+                          else
+                            SizedBox(
+                              width: double.infinity,
+                              child: OutlinedButton.icon(
+                                icon: Icon(
+                                  isInstalled
+                                      ? Icons.system_update_rounded
+                                      : Icons.download_rounded,
+                                  size: 18,
+                                ),
+                                label: Text(serverLabel),
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: const Color(0xFF4FC3F7),
+                                  side: const BorderSide(color: Color(0xFF38BDF8)),
+                                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                ),
+                                onPressed: _isUpdatingServer
+                                    ? null
+                                    : () async {
+                                        setState(() {
+                                          _isUpdatingServer = true;
+                                          _serverUpdateProgress = 0.0;
+                                          _serverUpdateStatus = 'Downloading $serverLabel APK...';
+                                        });
+                                        try {
+                                          await AppUpdateService.instance
+                                              .downloadAndInstallUpdate(
+                                            _updateInfo!.serverApkDownloadUrl!,
+                                            targetApkName: 'wtt-server.apk',
+                                            onProgress: (p, s) {
+                                              if (!mounted) return;
+                                              setState(() {
+                                                _serverUpdateProgress = p;
+                                                _serverUpdateStatus = s;
+                                              });
+                                            },
+                                          );
+                                        } catch (e) {
+                                          if (!mounted) return;
+                                          setState(() {
+                                            _isUpdatingServer = false;
+                                            _errorMessage = 'Server install error: $e';
+                                          });
+                                        }
+                                      },
+                              ),
+                            ),
+                        ],
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Close', style: TextStyle(color: Colors.grey)),
+        ),
+        ElevatedButton.icon(
+          icon: const Icon(Icons.refresh_rounded, size: 18),
+          label: const Text('Check for Updates'),
+          style: ElevatedButton.styleFrom(
+            backgroundColor: const Color(0xFF0D7FF2),
+            foregroundColor: Colors.white,
+          ),
+          onPressed: _isChecking ? null : _performCheck,
+        ),
+      ],
     );
   }
 }

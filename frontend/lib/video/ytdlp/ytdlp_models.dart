@@ -24,12 +24,14 @@ class VideoStreamMetadata {
   final String? audioUrl;
   final Map<String, String> httpHeaders;
   final Map<String, dynamic>? rawManifest;
+  final bool isLive;
 
   const VideoStreamMetadata({
     required this.videoStreams,
     this.audioUrl,
     this.httpHeaders = const {},
     this.rawManifest,
+    this.isLive = false,
   });
 
   List<int> get availableResolutions =>

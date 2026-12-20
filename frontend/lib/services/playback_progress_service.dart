@@ -214,6 +214,9 @@ class PlaybackProgressService extends ChangeNotifier {
 
     if (savedPos != null) {
       final watchedInMatch = savedPos - defaultOffsetSeconds;
+      if (watchedInMatch <= 0) {
+        return null;
+      }
       final double ratio;
       if (matchDurationSeconds == null || matchDurationSeconds <= 0) {
         ratio = 0.5;

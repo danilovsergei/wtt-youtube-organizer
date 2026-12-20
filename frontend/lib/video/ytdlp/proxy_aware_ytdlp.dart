@@ -15,11 +15,14 @@ class ProxyAwareYtDlpService implements YtDlpService {
   }) : discoveryService = discoveryService ?? ProxyDiscoveryService.instance;
 
   @override
-  Future<VideoStreamMetadata> getVideoStreamMetadata(String youtubeId) async {
+  Future<VideoStreamMetadata> getVideoStreamMetadata(String youtubeId) =>
+      getVideoStreamMetadataForMatch(youtubeId);
+
+  Future<VideoStreamMetadata> getVideoStreamMetadataForMatch(String youtubeId, {int? startSq}) async {
     // 1. If home proxy is available and verified on current LAN, resolve via proxy
     if (await discoveryService.isProxyActiveAndAvailable()) {
       try {
-        final metadata = await discoveryService.resolveFromProxy(youtubeId);
+        final metadata = await discoveryService.resolveFromProxy(youtubeId, startSq: startSq);
         return metadata;
       } catch (e) {
         // Fallback gracefully to local yt-dlp on any proxy failure
@@ -27,7 +30,7 @@ class ProxyAwareYtDlpService implements YtDlpService {
     }
 
     // 2. Default & away fallback: use local bundled yt-dlp
-    return await localService.getVideoStreamMetadata(youtubeId);
+    return await localService.getVideoStreamMetadataForMatch(youtubeId, startSq: startSq);
   }
 
   @override
