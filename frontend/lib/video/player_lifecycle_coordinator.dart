@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/widgets.dart';
+import 'android_playback_pipeline.dart';
 
 typedef SetPlayerPropertyFn = Future<void> Function(String key, String value);
 typedef VoidAsyncFn = Future<void> Function();
@@ -9,6 +10,7 @@ typedef VoidAsyncFn = Future<void> Function();
 class PlayerLifecycleCoordinator {
   final bool Function() isAndroidProvider;
   final bool Function() isPlayingProvider;
+  final AndroidPlaybackPipeline Function()? pipelineProvider;
   final SetPlayerPropertyFn setProperty;
   final VoidAsyncFn pausePlayer;
   final VoidCallback onSaveProgress;
@@ -19,6 +21,7 @@ class PlayerLifecycleCoordinator {
 
   int? _nativeSurfaceWid;
   int? _appliedSurfaceWid;
+  AndroidPlaybackPipeline? _appliedPipeline;
   bool _isBackgrounded = false;
   int _backgroundEpoch = 0;
   bool _disposed = false;
@@ -29,6 +32,7 @@ class PlayerLifecycleCoordinator {
   PlayerLifecycleCoordinator({
     required this.isAndroidProvider,
     required this.isPlayingProvider,
+    this.pipelineProvider,
     required this.setProperty,
     required this.pausePlayer,
     required this.onSaveProgress,
@@ -65,15 +69,42 @@ class PlayerLifecycleCoordinator {
   }
 
   Future<void> _attachSurfaceLocked(int wid) async {
-    if (_disposed || _isBackgrounded || _appliedSurfaceWid == wid) return;
+    if (_disposed || _isBackgrounded) return;
+    final provider = pipelineProvider;
+    if (provider == null) {
+      if (_appliedSurfaceWid == wid) return;
+      await setProperty('android-surface-size', '${_surfaceWidth}x$_surfaceHeight');
+      await setProperty('wid', wid.toString());
+      await setProperty('vo', 'gpu');
+      await setProperty('hwdec', 'auto');
+      await setProperty('hwdec-codecs', 'all');
+      await setProperty('vid', 'auto');
+      _appliedSurfaceWid = wid;
+      logger?.call('[LIFECYCLE] Attached surface wid=$wid (${_surfaceWidth}x$_surfaceHeight)');
+      return;
+    }
+
+    final pipeline = provider();
+    if (_appliedSurfaceWid == wid && _appliedPipeline == pipeline) return;
+    if (_appliedSurfaceWid != null &&
+        (_appliedSurfaceWid != wid || _appliedPipeline != pipeline)) {
+      // Disconnect the previous Surface producer (MediaCodec vs EGL) before attaching the new VO.
+      await setProperty('vo', 'null');
+      _appliedSurfaceWid = null;
+      _appliedPipeline = null;
+      if (_disposed || _isBackgrounded || _nativeSurfaceWid != wid) return;
+    }
     await setProperty('android-surface-size', '${_surfaceWidth}x$_surfaceHeight');
     await setProperty('wid', wid.toString());
-    await setProperty('vo', 'gpu');
-    await setProperty('hwdec', 'auto');
+    await setProperty('hwdec', pipeline.hwdec);
     await setProperty('hwdec-codecs', 'all');
+    await setProperty('vo', pipeline.vo);
     await setProperty('vid', 'auto');
     _appliedSurfaceWid = wid;
-    logger?.call('[LIFECYCLE] Attached surface wid=$wid (${_surfaceWidth}x$_surfaceHeight)');
+    _appliedPipeline = pipeline;
+    logger?.call(
+      '[LIFECYCLE] Attached surface wid=$wid (${_surfaceWidth}x$_surfaceHeight, vo=${pipeline.vo}, hwdec=${pipeline.hwdec})',
+    );
   }
 
   Future<void> _detachSurfaceLocked() async {
@@ -86,6 +117,7 @@ class PlayerLifecycleCoordinator {
     await setProperty('vo', 'null');
     await setProperty('wid', '0');
     _appliedSurfaceWid = null;
+    _appliedPipeline = null;
     logger?.call('[LIFECYCLE] Detached surface vo=null, wid=0');
   }
 
@@ -126,6 +158,13 @@ class PlayerLifecycleCoordinator {
       if (_disposed || _isBackgrounded || currentWid == null) return;
       await _attachSurfaceLocked(currentWid);
     });
+  }
+
+  Future<void> reapplyPipeline() {
+    if (_disposed || _isBackgrounded || !isAndroidProvider() || pipelineProvider == null) {
+      return Future<void>.value();
+    }
+    return ensureSurfaceAttached();
   }
 
   Future<void> onAppLifecycleStateChanged(AppLifecycleState state) {

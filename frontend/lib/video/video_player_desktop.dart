@@ -11,6 +11,7 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'screen_inhibitor.dart';
 import 'video_player_service.dart';
+import 'android_playback_pipeline.dart';
 import 'playback_failure_guard.dart';
 import 'player_lifecycle_coordinator.dart';
 import 'ytdlp/ytdlp_service.dart';
@@ -239,6 +240,114 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
   int _cumulativeSeekSeconds = 0;
   final Stopwatch _loadSw = Stopwatch();
   late final PlayerLifecycleCoordinator _lifecycleCoordinator;
+  String? _directSurfaceFallbackYoutubeId;
+  VideoStreamMetadata? _lastLoadedMetadata;
+  int? _lastExplicitResumeSeconds;
+  double _videoAspectRatio = 16 / 9;
+  String? _activeHwdec;
+  String? _activeVo;
+  String? _activeVideoCodec;
+  int _droppedFrames = 0;
+  StreamSubscription? _videoParamsSub;
+  StreamSubscription? _widthSub;
+  StreamSubscription? _heightSub;
+
+  bool get _directSurfaceFallbackActive =>
+      _directSurfaceFallbackYoutubeId != null &&
+      _directSurfaceFallbackYoutubeId == widget.youtubeId;
+
+  AndroidPlaybackPipeline get _effectiveAndroidPipeline =>
+      _directSurfaceFallbackActive
+          ? AndroidPlaybackPipeline.gpuCopy
+          : AndroidPlaybackPipeline.directSurface;
+
+  Future<void> _triggerDirectSurfaceFallback({required String reason}) async {
+    if (!Platform.isAndroid ||
+        _directSurfaceFallbackActive ||
+        !mounted ||
+        widget.youtubeId == null) {
+      return;
+    }
+    _directSurfaceFallbackYoutubeId = widget.youtubeId;
+    _logPlayer('[PIPELINE_FALLBACK] Falling back from mediacodec_embed to gpu/mediacodec-copy: $reason');
+    final canAutoReopen = (_isLoadingVideo ||
+            (!_player.state.playing && _errorMessage != null && _openFailureError != null)) &&
+        _lastLoadedMetadata != null &&
+        !_isRetrying403;
+    if (canAutoReopen) {
+      final meta = _lastLoadedMetadata!;
+      final stream = _selectedStream;
+      final resumeSecs = _lastExplicitResumeSeconds;
+      final int reopenGen = ++_loadGeneration;
+      _activeStreamLoadGen = null;
+      _failsafeTimer?.cancel();
+      setState(() {
+        _errorMessage = null;
+        _isLoadingVideo = true;
+      });
+      await _lifecycleCoordinator.reapplyPipeline();
+      if (!mounted || reopenGen != _loadGeneration) return;
+      _startPlaybackWithMetadata(meta, widget.offsetSeconds, stream, resumeSecs);
+      return;
+    }
+    await _lifecycleCoordinator.reapplyPipeline();
+    await _refreshLiveDiagnostics(logSummary: true);
+  }
+
+  void _updateVideoAspectRatioFromState() {
+    final vp = _player.state.videoParams;
+    final nextRatio = computeVideoAspectRatio(
+      width: vp.w ?? _player.state.width,
+      height: vp.h ?? _player.state.height,
+      displayWidth: vp.dw,
+      displayHeight: vp.dh,
+      aspect: vp.aspect,
+      rotate: vp.rotate,
+    );
+    if ((nextRatio - _videoAspectRatio).abs() > 0.005 && mounted) {
+      setState(() => _videoAspectRatio = nextRatio);
+    }
+  }
+
+  Future<void> _refreshLiveDiagnostics({bool logSummary = false}) async {
+    if (!mounted) return;
+    final isHeadlessTest =
+        WidgetsBinding.instance.runtimeType.toString().contains('Automated');
+    if (isHeadlessTest) return;
+    try {
+      final np = _player.platform as dynamic;
+      final rawHwdec = (await np.getProperty('hwdec-current'))?.toString().trim();
+      final rawVo = (await np.getProperty('current-vo'))?.toString().trim();
+      final rawCodec = (await np.getProperty('video-codec'))?.toString().trim();
+      int parsedDrops = 0;
+      for (final prop in const ['vo-drop-frame-count', 'frame-drop-count']) {
+        try {
+          final val = (await np.getProperty(prop))?.toString().trim();
+          final parsed = int.tryParse(val ?? '') ?? 0;
+          if (parsed > parsedDrops) parsedDrops = parsed;
+        } catch (_) {}
+      }
+      if (!mounted) return;
+      final changed = _activeHwdec != rawHwdec ||
+          _activeVo != rawVo ||
+          _activeVideoCodec != rawCodec ||
+          _droppedFrames != parsedDrops;
+      if (changed) {
+        setState(() {
+          _activeHwdec = rawHwdec;
+          _activeVo = rawVo;
+          _activeVideoCodec = rawCodec;
+          _droppedFrames = parsedDrops;
+        });
+      }
+      if (logSummary || changed) {
+        final configuredSuffix = Platform.isAndroid ? ' (configured=${_effectiveAndroidPipeline.id})' : '';
+        _logPlayer(
+          '[HARDWARE_ACCELERATION] Active pipeline: vo=${rawVo ?? ''}, hwdec=${rawHwdec ?? ''}, codec=${rawCodec ?? ''}, drops=$parsedDrops$configuredSuffix',
+        );
+      }
+    } catch (_) {}
+  }
 
   void _startPeriodicTimers() {
     final isHeadlessTest =
@@ -288,6 +397,7 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
       setState(() {
         _showTvControls = true;
       });
+      unawaited(_refreshLiveDiagnostics());
       _resetControlsTimer(seconds: 5);
     }
   }
@@ -464,6 +574,7 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
     _lifecycleCoordinator = PlayerLifecycleCoordinator(
       isAndroidProvider: () => Platform.isAndroid,
       isPlayingProvider: () => mounted && _player.state.playing,
+      pipelineProvider: () => _effectiveAndroidPipeline,
       setProperty: (key, value) async {
         if (!mounted) return;
         try {
@@ -500,6 +611,12 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
           _isLoadingVideo &&
           _activeStreamLoadGen == _loadGeneration) {
         _recordOpenFailure('Playback loading failed (${event.text.trim()})');
+      }
+      if (Platform.isAndroid &&
+          _effectiveAndroidPipeline.supportsAutomaticFallback &&
+          (!_isLoadingVideo || _activeStreamLoadGen == _loadGeneration) &&
+          AndroidPlaybackPipeline.isDirectSurfaceFailureLog(event.prefix, event.text)) {
+        unawaited(_triggerDirectSurfaceFallback(reason: '${event.prefix}: ${event.text.trim()}'));
       }
     });
     _player.stream.tracks.listen((tracks) {
@@ -584,6 +701,7 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
         if (isPlaying) {
           _resetControlsTimer(seconds: 3);
         } else {
+          unawaited(_refreshLiveDiagnostics());
           _saveCurrentProgress();
           _tvControlsTimer?.cancel();
           filterController.focusPlayButton();
@@ -601,6 +719,12 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
     filterController.fullscreenButtonFocusNode.addListener(_handleFullscreenButtonFocusChange);
     filterController.progressBarFocusNode.addListener(_handleProgressBarFocusChange);
     isFullscreenNotifier.addListener(_handleFullscreenStateChange);
+    _videoParamsSub = _player.stream.videoParams.listen((_) {
+      _updateVideoAspectRatioFromState();
+      unawaited(_refreshLiveDiagnostics());
+    });
+    _widthSub = _player.stream.width.listen((_) => _updateVideoAspectRatioFromState());
+    _heightSub = _player.stream.height.listen((_) => _updateVideoAspectRatioFromState());
 
     if (widget.youtubeId != null && widget.autoPlay) {
       _hasStarted = true;
@@ -666,6 +790,9 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
     filterController.fullscreenButtonFocusNode.removeListener(_handleFullscreenButtonFocusChange);
     filterController.progressBarFocusNode.removeListener(_handleProgressBarFocusChange);
     isFullscreenNotifier.removeListener(_handleFullscreenStateChange);
+    _videoParamsSub?.cancel();
+    _widthSub?.cancel();
+    _heightSub?.cancel();
     _seekCommitTimer?.cancel();
     _videoPlayerFocusNode.dispose();
     _durationSub?.cancel();
@@ -899,10 +1026,17 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
     _loadSw.start();
     _errorMessage = null;
     _retry403Count = 0;
+    _videoAspectRatio = 16 / 9;
+    _lastLoadedMetadata = null;
+    _lastExplicitResumeSeconds = null;
+    _activeHwdec = null;
+    _activeVo = null;
+    _activeVideoCodec = null;
+    _droppedFrames = 0;
+    final isHeadless = WidgetsBinding.instance.runtimeType.toString().contains('Automated');
     _logPlayer('⏱️ [PLAY_TIMING +${_loadSw.elapsedMilliseconds}ms] _loadVideo START: yt=$youtubeId, offset=${startSeconds}s, specific=${specificStream?.height}p');
     
     final int startBgEpoch = _lifecycleCoordinator.backgroundEpoch;
-    final isHeadless = WidgetsBinding.instance.runtimeType.toString().contains('Automated');
     if (!isHeadless) {
       try {
         await _player.setVolume(0);
@@ -986,6 +1120,8 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
   ]) async {
     final int initialBgEpoch = startBgEpoch ?? _lifecycleCoordinator.backgroundEpoch;
     final int loadGen = ++_loadGeneration;
+    _lastLoadedMetadata = metadata;
+    _lastExplicitResumeSeconds = explicitResumeSeconds;
     _openFailureError = null;
     _lastHttp403LogAt = null;
     final openFailureCompleter = Completer<void>();
@@ -1035,7 +1171,7 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
 
         if (Platform.isAndroid) {
           await nativePlayer.setProperty('ao', 'aaudio,audiotrack,opensles');
-          await nativePlayer.setProperty('hwdec', 'auto');
+          await nativePlayer.setProperty('hwdec', _effectiveAndroidPipeline.hwdec);
           await nativePlayer.setProperty('hwdec-codecs', 'all');
           await nativePlayer.setProperty('cache-on-disk', 'no');
           await nativePlayer.setProperty('cache', 'yes');
@@ -1106,10 +1242,6 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
         play: false,
       );
       _logPlayer('⏱️ [PLAY_TIMING +${_loadSw.elapsedMilliseconds}ms] _player.open completed!');
-      try {
-        final activeHwdec = await nativePlayer.getProperty('hwdec-current');
-        _logPlayer('[HARDWARE_ACCELERATION] Current active hwdec: $activeHwdec');
-      } catch (_) {}
 
       // Failsafe timer: Ensure loading overlay NEVER gets permanently stuck on screen
       final timeoutSeconds = await SettingsService.instance.loadPlaybackLoadingTimeoutSeconds();
@@ -1303,6 +1435,7 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
         });
       }
       _failsafeTimer?.cancel();
+      unawaited(_refreshLiveDiagnostics(logSummary: true));
       final revealMs = _loadSw.elapsedMilliseconds;
       _logPlayer('✨ [PLAY_TIMING +${revealMs}ms] Dismissed loading shield! Revealed video to user (Total load-to-motion: ${revealMs}ms)');
 
@@ -1578,12 +1711,21 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
                       ],
                     ),
                     child: Platform.isAndroid
-                        ? NativeSurfaceView(
-                            player: _player,
-                            controls: NoVideoControls,
-                            onSurfaceCreated: _lifecycleCoordinator.onSurfaceCreated,
-                            onSurfaceChanged: _lifecycleCoordinator.onSurfaceChanged,
-                            onSurfaceDestroyed: _lifecycleCoordinator.onSurfaceDestroyed,
+                        ? ColoredBox(
+                            color: Colors.black,
+                            child: Center(
+                              child: AspectRatio(
+                                key: const Key('android_video_aspect_ratio'),
+                                aspectRatio: _videoAspectRatio,
+                                child: NativeSurfaceView(
+                                  player: _player,
+                                  controls: NoVideoControls,
+                                  onSurfaceCreated: _lifecycleCoordinator.onSurfaceCreated,
+                                  onSurfaceChanged: _lifecycleCoordinator.onSurfaceChanged,
+                                  onSurfaceDestroyed: _lifecycleCoordinator.onSurfaceDestroyed,
+                                ),
+                              ),
+                            ),
                           )
                         : Video(controller: _controller!, controls: NoVideoControls),
                   ),
@@ -1735,8 +1877,14 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
                 builder: (context) {
                   final isCompact = MediaQuery.sizeOf(context).width < 600;
                   final h = _player.state.height ?? _selectedStream?.height ?? 1080;
-                  final decoderText = Platform.isAndroid ? "HW: mediacodec" : "HW: auto";
-                  final pipelineText = Platform.isAndroid ? "vo: gpu (AImageReader)" : "vo: gpu";
+                  final badge = AndroidPlaybackPipeline.formatDiagnosticsBadge(
+                    configuredPipeline: _effectiveAndroidPipeline,
+                    hwdecCurrent: _activeHwdec,
+                    currentVo: _activeVo,
+                    videoCodec: _activeVideoCodec,
+                    droppedFrames: _droppedFrames,
+                    isAndroid: Platform.isAndroid,
+                  );
 
                   return Positioned(
                     top: isCompact ? 8 : 20,
@@ -1795,9 +1943,9 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
                               const SizedBox(width: 6),
                               Text("•", style: TextStyle(color: Colors.grey[500], fontSize: 12)),
                               const SizedBox(width: 6),
-                              const Text(
-                                "H264",
-                                style: TextStyle(
+                              Text(
+                                badge.codecLabel,
+                                style: const TextStyle(
                                   color: Colors.white70,
                                   fontWeight: FontWeight.bold,
                                   fontSize: 12,
@@ -1808,9 +1956,11 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
                               Text("•", style: TextStyle(color: Colors.grey[500], fontSize: 12)),
                               const SizedBox(width: 6),
                               Text(
-                                decoderText,
-                                style: const TextStyle(
-                                  color: Color(0xFF00E676),
+                                badge.decoderLabel,
+                                style: TextStyle(
+                                  color: badge.decoderLabel == 'SW'
+                                      ? const Color(0xFFF59E0B)
+                                      : const Color(0xFF00E676),
                                   fontWeight: FontWeight.bold,
                                   fontSize: 12,
                                   fontFamily: "monospace",
@@ -1820,7 +1970,7 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
                               Text("•", style: TextStyle(color: Colors.grey[500], fontSize: 12)),
                               const SizedBox(width: 6),
                               Text(
-                                pipelineText,
+                                badge.voLabel,
                                 style: TextStyle(
                                   color: Colors.grey[300],
                                   fontSize: 12,
@@ -1831,7 +1981,7 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
                               Text("•", style: TextStyle(color: Colors.grey[500], fontSize: 12)),
                               const SizedBox(width: 6),
                               Text(
-                                "0 drops",
+                                badge.dropsLabel,
                                 style: TextStyle(
                                   color: Colors.grey[400],
                                   fontSize: 12,
