@@ -9,15 +9,44 @@ if [ -x "/home/geonix/Build/flutter/bin/flutter" ]; then
     FLUTTER_BIN="/home/geonix/Build/flutter/bin/flutter"
 fi
 
-# Detect running Android TV or Phone emulator
-DEVICE=$(adb devices | grep -E "emulator-[0-9]+" | awk '{print $1}' | tail -n 1)
+ADB_BIN="adb"
+if [ -x "/home/geonix/Android/sdk/platform-tools/adb" ]; then
+    ADB_BIN="/home/geonix/Android/sdk/platform-tools/adb"
+fi
+
+STARTED_EMULATOR=0
+DEVICE=$("$ADB_BIN" devices | awk '$1 ~ /^emulator-[0-9]+$/ && $2 == "device" {print $1}' | tail -n 1)
 
 if [ -z "$DEVICE" ]; then
     echo "⚠️ No running Android emulator found. Attempting to start Android_TV_1080p..."
-    /home/geonix/Android/sdk/emulator/emulator -avd Android_TV_1080p -no-window -no-audio -no-boot-anim -gpu swiftshader &
-    adb wait-for-device
-    DEVICE=$(adb devices | grep -E "emulator-[0-9]+" | awk '{print $1}' | tail -n 1)
+    nohup /home/geonix/Android/sdk/emulator/emulator -avd Android_TV_1080p -no-window -no-audio -no-boot-anim -gpu swiftshader >/tmp/emulator_tv_precommit.log 2>&1 </dev/null &
+    STARTED_EMULATOR=1
+    for _ in $(seq 1 90); do
+        DEVICE=$("$ADB_BIN" devices | awk '$1 ~ /^emulator-[0-9]+$/ && $2 == "device" {print $1}' | tail -n 1)
+        if [ -n "$DEVICE" ]; then
+            break
+        fi
+        sleep 1
+    done
+    if [ -z "$DEVICE" ]; then
+        echo "❌ Timed out waiting for Android_TV_1080p emulator to appear in adb devices."
+        exit 1
+    fi
 fi
+
+for _ in $(seq 1 90); do
+    if [ "$("$ADB_BIN" -s "$DEVICE" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
+        break
+    fi
+    sleep 1
+done
+
+cleanup() {
+    if [ "$STARTED_EMULATOR" -eq 1 ] && [ -n "$DEVICE" ]; then
+        "$ADB_BIN" -s "$DEVICE" emu kill >/dev/null 2>&1 || true
+    fi
+}
+trap cleanup EXIT
 
 # Enforce InitializerIsolate on Android to prevent Dart FFI trampoline crash on 32-bit ARM (XGIMI TV)
 python3 - << 'PYEOF'
@@ -32,9 +61,9 @@ for p in glob.glob("/home/geonix/.pub-cache/hosted/pub.dev/media_kit-*/lib/src/p
 PYEOF
 
 echo "=================================================="
-/home/geonix/Android/sdk/platform-tools/adb -s "$DEVICE" push /home/geonix/Build/wtt-youtube-organizer/frontend/test/assets/test_video.mp4 /data/local/tmp/test_video.mp4 2>/dev/null || true
-/home/geonix/Android/sdk/platform-tools/adb -s "$DEVICE" push /home/geonix/Build/wtt-youtube-organizer/frontend/test/assets/test_audio1.mp4 /data/local/tmp/test_audio1.mp4 2>/dev/null || true
-/home/geonix/Android/sdk/platform-tools/adb -s "$DEVICE" push /home/geonix/Build/wtt-youtube-organizer/frontend/test/assets/test_audio2.mp4 /data/local/tmp/test_audio2.mp4 2>/dev/null || true
+"$ADB_BIN" -s "$DEVICE" push /home/geonix/Build/wtt-youtube-organizer/frontend/test/assets/test_video.mp4 /data/local/tmp/test_video.mp4 2>/dev/null || true
+"$ADB_BIN" -s "$DEVICE" push /home/geonix/Build/wtt-youtube-organizer/frontend/test/assets/test_audio1.mp4 /data/local/tmp/test_audio1.mp4 2>/dev/null || true
+"$ADB_BIN" -s "$DEVICE" push /home/geonix/Build/wtt-youtube-organizer/frontend/test/assets/test_audio2.mp4 /data/local/tmp/test_audio2.mp4 2>/dev/null || true
 echo "🤖 [ANDROID VM] Running Hermetic E2E Test on $DEVICE"
 echo "=================================================="
 

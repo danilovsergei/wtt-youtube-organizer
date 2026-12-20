@@ -310,19 +310,24 @@ void main() {
     expect(player.state.rate, equals(1.0), reason: 'Player playback rate must be strictly 1.0x');
 
     final initialPos = player.state.position;
+    final speedWatch = Stopwatch()..start();
     for (int i = 0; i < 5; i++) {
       await tester.pump(const Duration(milliseconds: 200));
     }
+    speedWatch.stop();
+    final wallMs = speedWatch.elapsedMilliseconds;
     final elapsedVideoMs = (player.state.position - initialPos).inMilliseconds;
+    final minExpectedMs = (wallMs * 0.70).round();
+    final maxExpectedMs = (wallMs * 1.35).round();
     expect(
       elapsedVideoMs,
-      greaterThanOrEqualTo(750),
-      reason: 'Video must advance smoothly at normal speed (advanced ${elapsedVideoMs}ms in ~1s)',
+      greaterThanOrEqualTo(minExpectedMs),
+      reason: 'Video must advance smoothly at normal speed (advanced ${elapsedVideoMs}ms in ${wallMs}ms)',
     );
     expect(
       elapsedVideoMs,
-      lessThanOrEqualTo(1350),
-      reason: 'Video must NOT fast-forward at 2x speed (expected ~1000ms per sec, got ${elapsedVideoMs}ms)',
+      lessThanOrEqualTo(maxExpectedMs),
+      reason: 'Video must NOT fast-forward at 2x speed (expected ~${wallMs}ms in ${wallMs}ms, got ${elapsedVideoMs}ms)',
     );
 
     // 11. TV Remote Playback D-Pad Navigation & Focus Test:

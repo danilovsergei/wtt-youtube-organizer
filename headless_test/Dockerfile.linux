@@ -21,8 +21,10 @@ RUN apt-get update && apt-get install -y \
     dbus-x11 \
     && rm -rf /var/lib/apt/lists/*
 
-RUN git clone https://github.com/flutter/flutter.git -b stable /flutter
+ARG FLUTTER_VERSION=3.50.3
+RUN git clone -b stable https://github.com/flutter/flutter.git /flutter \
+    && git -C /flutter checkout -B stable "${FLUTTER_VERSION}"
 ENV PATH="/flutter/bin:${PATH}"
 
-RUN flutter config --enable-linux-desktop
+RUN flutter config --enable-linux-desktop && flutter --version
 
