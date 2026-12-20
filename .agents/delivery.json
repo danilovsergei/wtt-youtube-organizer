@@ -2,6 +2,7 @@
   "prod_regexes": [
     "^frontend/lib/.*\\.dart$",
     "^wtt_server/(lib|bin)/.*\\.dart$",
+    "^wtt_server_app/lib/.*\\.dart$",
     "^cmd/.*\\.go$",
     "^wtt_api/.*\\.go$",
     "^db/.*\\.go$",
@@ -11,11 +12,12 @@
     "^frontend/test/.*\\.dart$",
     "^frontend/integration_test/.*\\.dart$",
     "^wtt_server/test/.*\\.dart$",
+    "^wtt_server_app/test/.*\\.dart$",
     ".*_test\\.go$",
     "^florence_extractor/(.*/)?(test_.*|.*_test)\\.py$"
   ],
   "ignored_regexes": [
-    "^wtt_server/\\.dart_tool/",
+    "(^|/)\\.dart_tool/",
     "(^|/)__pycache__/",
     "\\.pyc$"
   ],
@@ -67,7 +69,8 @@
     {
       "name": "frontend",
       "match": "^frontend/",
-      "command": "cd frontend && /home/geonix/Build/flutter/bin/flutter test test/unit/ test/widgets/ test/f5_refresh_test.dart"
+      "command": "cd frontend && /home/geonix/Build/flutter/bin/flutter test test/unit/ test/widgets/ test/f5_refresh_test.dart",
+      "pre_commit_command": "./frontend/verify_ui.sh && ./frontend/verify_android_vm.sh"
     },
     {
       "name": "wtt_server",
@@ -83,6 +86,11 @@
       "name": "ml_extractor",
       "match": "^florence_extractor/",
       "command": "./florence_extractor/verify_ml.sh"
+    },
+    {
+      "name": "wtt_server_app",
+      "match": "^wtt_server_app/",
+      "command": "cd wtt_server_app && /home/geonix/Build/flutter/bin/flutter analyze --no-fatal-infos && (test ! -d test || /home/geonix/Build/flutter/bin/flutter test)"
     }
   ]
 }

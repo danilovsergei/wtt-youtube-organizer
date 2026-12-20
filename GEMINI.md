@@ -64,12 +64,12 @@ If your agent session is running **on a separate client machine** (where `/home/
 
 ## Mandatory Testing & Zero-Regression Pipeline
 
-Every code change in this repository is governed by Antigravity lifecycle hooks (`~/.gemini/config/hooks.json` + `.agents/delivery.json`) and local git hooks:
+Every code change in this repository is governed by Antigravity lifecycle hooks (`~/.gemini/config/hooks.json` + `.agents/delivery.json`) and tracked git hooks (`.githooks/`, with `.agents/delivery.json` as the single source of truth). One-time setup after cloning: `git config core.hooksPath .githooks`.
 
 1. **Mandatory Test Coverage & Auto-Run (`Stop` hook):** Whenever production or test files change, affected subproject test suites run automatically, per-subproject test coverage is enforced, and stale binaries/APKs or stray cache files trigger a reminder (unless `@skip-test-gate` is explicitly included by the user).
 2. **Permission Gate on Existing Tests & High-Risk Paths (`PreToolUse` `force_ask`):** Extending committed test files by appending new `test(...)` / `def test_*` blocks is allowed without prompting. Modifying or deleting existing committed test assertions, running destructive commands, or editing protected paths (`db/`, `*.sql`, `migrations/`, keystores, build/deploy scripts) triggers an interactive user confirmation prompt (`force_ask`).
 3. **Instant Static Feedback (`PostToolUse` hook):** Every `.dart`, `.py` (in-memory `ast.parse`), `.sh`, `.json`, and `.go` edit is checked immediately for syntax/type errors.
-4. **Red-Green Verification:** New bugfix/feature test cases must fail against `HEAD` production code and pass with the new production code. Run `./verify_all.sh` (or `./verify_all.sh --live` when touching RPCs or update feeds) for full local verification.
+4. **Red-Green Verification:** New bugfix/feature test cases must fail against `HEAD` production code and pass with the new production code. Run `./verify_all.sh` (or `./verify_all.sh --suite <name>`, or `./verify_all.sh --live` when touching RPCs or update feeds) for full local verification.
 5. **Mandatory Post-Change Artifact Rebuilds (Component-Scoped):** Whenever production code changes in a component (after tests pass, unless the user explicitly says to skip builds), rebuild that component's deployable artifacts before concluding:
    - **UI / Frontend (`frontend/lib/`):** Rebuild sequentially (never in parallel, because `build_flatpak.sh` runs `flutter clean` in Docker):
      1. `./frontend/build_flatpak.sh` (rebuilds `bin/wtt.flatpak` and reinstalls the local user Flatpak)

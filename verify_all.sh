@@ -4,39 +4,98 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$REPO_ROOT"
 
-FLUTTER_BIN="flutter"
-if [[ -x "/home/geonix/Build/flutter/bin/flutter" ]]; then
-  FLUTTER_BIN="/home/geonix/Build/flutter/bin/flutter"
-fi
-
-DART_BIN="dart"
-if [[ -x "/home/geonix/Build/flutter/bin/dart" ]]; then
-  DART_BIN="/home/geonix/Build/flutter/bin/dart"
-fi
-
 RUN_LIVE=false
-if [[ "${1:-}" == "--live" ]]; then
-  RUN_LIVE=true
-elif [[ -n "${1:-}" ]]; then
-  echo "Usage: $0 [--live]"
-  exit 1
-fi
+SELECTED_SUITE=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --live)
+      RUN_LIVE=true
+      shift
+      ;;
+    --suite)
+      if [[ $# -lt 2 || -z "${2:-}" ]]; then
+        echo "Error: --suite requires a suite name." >&2
+        exit 1
+      fi
+      SELECTED_SUITE="$2"
+      shift 2
+      ;;
+    -h|--help)
+      echo "Usage: $0 [--suite <name>] [--live]"
+      exit 0
+      ;;
+    *)
+      echo "Usage: $0 [--suite <name>] [--live]" >&2
+      exit 1
+      ;;
+  esac
+done
 
-echo "=================================================="
-echo "🛡️  [VERIFY ALL] Running Full Local Verification"
-echo "=================================================="
+python3 -u - "$REPO_ROOT" "$SELECTED_SUITE" <<'PYEOF'
+import json
+from pathlib import Path
+import subprocess
+import sys
 
-echo "🎨 1/4: Frontend unit & widget tests..."
-(cd "$REPO_ROOT/frontend" && "$FLUTTER_BIN" test test/unit/ test/widgets/ test/f5_refresh_test.dart)
+repo_root = Path(sys.argv[1])
+selected = sys.argv[2]
+cfg_path = repo_root / ".agents" / "delivery.json"
 
-echo "📡 2/4: WTT Streaming Server unit tests..."
-(cd "$REPO_ROOT/wtt_server" && "$DART_BIN" test)
+if not cfg_path.is_file():
+    print(f"Error: missing {cfg_path}", file=sys.stderr)
+    sys.exit(1)
 
-echo "🐹 3/4: Go CLI, WTT API & Hermetic Importer tests..."
-"$REPO_ROOT/cmd/verify_go.sh"
+try:
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+except Exception as exc:
+    print(f"Error: invalid JSON in {cfg_path}: {exc}", file=sys.stderr)
+    sys.exit(1)
 
-echo "🤖 4/4: Python ML Extractor unit tests..."
-"$REPO_ROOT/florence_extractor/verify_ml.sh"
+if not isinstance(cfg, dict):
+    print(f"Error: root JSON must be an object in {cfg_path}", file=sys.stderr)
+    sys.exit(1)
+
+suites = cfg.get("suites")
+if not isinstance(suites, list):
+    print(f"Error: 'suites' must be a list in {cfg_path}", file=sys.stderr)
+    sys.exit(1)
+
+if not suites:
+    print(
+        f"Error: no suites configured in {cfg_path}. "
+        "Add test or check commands before running verify_all.sh.",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+
+if selected:
+    to_run = [s for s in suites if isinstance(s, dict) and s.get("name") == selected]
+    if not to_run:
+        available = ", ".join(str(s.get("name", "?")) for s in suites if isinstance(s, dict))
+        print(f"Error: unknown suite '{selected}'. Available: {available}", file=sys.stderr)
+        sys.exit(1)
+else:
+    to_run = suites
+
+print("==================================================")
+print(f"🛡️  [VERIFY ALL] Running {len(to_run)} suite(s) from .agents/delivery.json")
+print("==================================================")
+
+for idx, suite in enumerate(to_run, start=1):
+    if not isinstance(suite, dict):
+        print(f"Error: invalid suite entry at index {idx - 1}", file=sys.stderr)
+        sys.exit(1)
+    name = str(suite.get("name") or f"suite-{idx}")
+    cmd = suite.get("command")
+    if not isinstance(cmd, str) or not cmd.strip():
+        print(f"Error: suite '{name}' is missing a non-empty 'command'", file=sys.stderr)
+        sys.exit(1)
+    print(f"\n[{idx}/{len(to_run)}] Suite '{name}': {cmd}")
+    proc = subprocess.run(cmd, cwd=str(repo_root), shell=True)
+    if proc.returncode != 0:
+        print(f"\n[verify_all] Suite '{name}' failed with exit code {proc.returncode}.", file=sys.stderr)
+        sys.exit(proc.returncode)
+PYEOF
 
 if [[ "$RUN_LIVE" == true ]]; then
   echo ""

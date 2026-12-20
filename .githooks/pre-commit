@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "$REPO_ROOT"
+
+if [ -d "/home/geonix/Android/sdk/platform-tools" ]; then
+  export PATH="/home/geonix/Android/sdk/platform-tools:/home/geonix/Android/sdk/emulator:$PATH"
+fi
+
+python3 -u - "$REPO_ROOT" <<'PYEOF'
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+repo_root = Path(sys.argv[1])
+cfg_path = repo_root / ".agents" / "delivery.json"
+
+diff = subprocess.run(
+    ["git", "diff", "--cached", "--name-only", "--no-renames", "-z"],
+    cwd=str(repo_root),
+    capture_output=True,
+)
+if diff.returncode != 0:
+    sys.stderr.write(diff.stderr.decode("utf-8", errors="replace"))
+    sys.exit(diff.returncode)
+
+staged = [
+    item for item in diff.stdout.decode("utf-8", errors="surrogateescape").split("\0")
+    if item
+]
+if not staged:
+    sys.exit(0)
+
+if not cfg_path.is_file():
+    print(f"Error: missing {cfg_path}", file=sys.stderr)
+    sys.exit(1)
+
+try:
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+except Exception as exc:
+    print(f"Error: invalid JSON in {cfg_path}: {exc}", file=sys.stderr)
+    sys.exit(1)
+
+if not isinstance(cfg, dict):
+    print(f"Error: root JSON must be an object in {cfg_path}", file=sys.stderr)
+    sys.exit(1)
+
+suites = cfg.get("suites")
+if not isinstance(suites, list):
+    print(f"Error: 'suites' must be a list in {cfg_path}", file=sys.stderr)
+    sys.exit(1)
+
+if not suites:
+    print(f"[pre-commit] Warning: no suites configured in {cfg_path}; skipping checks.", file=sys.stderr)
+    sys.exit(0)
+
+matched = []
+for idx, suite in enumerate(suites, start=1):
+    if not isinstance(suite, dict):
+        print(f"Error: invalid suite entry at index {idx - 1}", file=sys.stderr)
+        sys.exit(1)
+    name = str(suite.get("name") or f"suite-{idx}")
+    pattern = suite.get("match") or ".*"
+    try:
+        regex = re.compile(pattern)
+    except re.error as exc:
+        print(f"Error: invalid match regex for suite '{name}': {exc}", file=sys.stderr)
+        sys.exit(1)
+    if any(regex.search(path) for path in staged):
+        cmd = suite.get("pre_commit_command") or suite.get("command")
+        matched.append((name, cmd))
+
+if not matched:
+    print("[pre-commit] No staged files match any configured suite; skipping tests.")
+    sys.exit(0)
+
+print(f"🛡️  [PRE-COMMIT] Running {len(matched)} affected suite(s) from .agents/delivery.json...")
+for name, cmd in matched:
+    if not isinstance(cmd, str) or not cmd.strip():
+        print(f"Error: suite '{name}' is missing a non-empty 'command'", file=sys.stderr)
+        sys.exit(1)
+    print(f"\n[pre-commit] Suite '{name}': {cmd}")
+    proc = subprocess.run(cmd, cwd=str(repo_root), shell=True)
+    if proc.returncode != 0:
+        print(f"\n[pre-commit] Suite '{name}' failed with exit code {proc.returncode}.", file=sys.stderr)
+        sys.exit(proc.returncode)
+
+print("✅ [PRE-COMMIT] All relevant verification suites passed! Proceeding with commit.")
+PYEOF
