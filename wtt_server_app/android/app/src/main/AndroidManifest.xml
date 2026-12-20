@@ -36,7 +36,11 @@
         <service
             android:name=".WttServerForegroundService"
             android:foregroundServiceType="dataSync"
-            android:exported="false" />
+            android:exported="true">
+            <intent-filter>
+                <action android:name="io.github.danilovsergei.wtt.server.ACTION_BIND_LOCAL" />
+            </intent-filter>
+        </service>
     </application>
     <queries>
         <intent>
