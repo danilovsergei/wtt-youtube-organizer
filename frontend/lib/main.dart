@@ -1096,8 +1096,14 @@ final ValueNotifier<bool> isBrowserFullscreenNotifier = ValueNotifier(false);
 
 // --- Main Layout ---
 
+bool _isWebUi() => SupabaseManagementService.isWebRuntime();
+
 class MainScreen extends StatefulWidget {
   const MainScreen({super.key});
+
+  @visibleForTesting
+  static void openQuickMenu(BuildContext context) =>
+      _MainScreenState.openTvQuickMenu(context);
 
   @override
   State<MainScreen> createState() => _MainScreenState();
@@ -1190,7 +1196,7 @@ class _MainScreenState extends State<MainScreen> {
 
       final isMenuKey = event.logicalKey == LogicalKeyboardKey.contextMenu ||
           event.logicalKey == LogicalKeyboardKey.settings;
-      if (isMenuKey) {
+      if (isMenuKey && !_isWebUi()) {
         openTvQuickMenu(context);
         return true;
       }
@@ -1860,7 +1866,11 @@ class _MainScreenState extends State<MainScreen> {
   }
 
   static void openTvQuickMenu(BuildContext context) {
-    unawaited(ProxyDiscoveryService.instance.ensureBestServer(allowAutoStartLocal: false));
+    final isWeb = _isWebUi();
+    // Defense-in-depth: hide native-only items even if invoked directly on Web.
+    if (!isWeb) {
+      unawaited(ProxyDiscoveryService.instance.ensureBestServer(allowAutoStartLocal: false));
+    }
     showModalBottomSheet(
       context: context,
       backgroundColor: const Color(0xFF1E293B),
@@ -1889,10 +1899,11 @@ class _MainScreenState extends State<MainScreen> {
                       ),
                     ),
                     const Spacer(),
-                    Text(
-                      'TV Remote Menu',
-                      style: TextStyle(fontSize: 11, color: Colors.grey[500]),
-                    ),
+                    if (!isWeb)
+                      Text(
+                        'TV Remote Menu',
+                        style: TextStyle(fontSize: 11, color: Colors.grey[500]),
+                      ),
                   ],
                 ),
                 const SizedBox(height: 16),
@@ -2051,116 +2062,118 @@ class _MainScreenState extends State<MainScreen> {
                 ),
                 const SizedBox(height: 8),
 
-                // 3. Home Streaming Proxy
-                ListenableBuilder(
-                  listenable: ProxyDiscoveryService.instance,
-                  builder: (context, _) {
-                    final proxy = ProxyDiscoveryService.instance;
-                    final isEnabled = proxy.isAutoDiscoveryEnabled;
-                    final availability = proxy.availability;
+                // 3. Home Streaming Proxy (native only)
+                if (!isWeb) ...[
+                  ListenableBuilder(
+                    listenable: ProxyDiscoveryService.instance,
+                    builder: (context, _) {
+                      final proxy = ProxyDiscoveryService.instance;
+                      final isEnabled = proxy.isAutoDiscoveryEnabled;
+                      final availability = proxy.availability;
 
-                    final Color statusColor;
-                    final Widget statusIcon;
-                    final String statusSubtitle;
+                      final Color statusColor;
+                      final Widget statusIcon;
+                      final String statusSubtitle;
 
-                    if (!isEnabled) {
-                      statusColor = proxy.isLocalhostActive ? const Color(0xFF38BDF8) : Colors.grey[500]!;
-                      statusIcon = Icon(Icons.wifi_tethering_off, color: Colors.grey[400], size: 20);
-                      statusSubtitle = proxy.isLocalhostActive
-                          ? 'On-Device Server (127.0.0.1:${proxy.effectiveLocalPort})'
-                          : 'Disabled';
-                    } else if (availability == StreamingServerAvailability.connectedLan || proxy.isVerifiedOnLAN) {
-                      statusColor = const Color(0xFF10B981);
-                      statusIcon = const Icon(Icons.wifi_tethering, color: Color(0xFF10B981), size: 20);
-                      final host = proxy.serverHostname ?? proxy.serverHost ?? 'server';
-                      statusSubtitle = 'Connected to $host (${proxy.serverHost}:${proxy.serverHttpPort})';
-                    } else if (availability == StreamingServerAvailability.connectedLocalhost) {
-                      statusColor = const Color(0xFF38BDF8);
-                      statusIcon = const Icon(Icons.phone_android_rounded, color: Color(0xFF38BDF8), size: 20);
-                      statusSubtitle = 'On-Device Server (127.0.0.1:${proxy.effectiveLocalPort})';
-                    } else if (availability == StreamingServerAvailability.startingLocalhost) {
-                      statusColor = const Color(0xFF38BDF8);
-                      statusIcon = const Icon(Icons.sync_rounded, color: Color(0xFF38BDF8), size: 20);
-                      statusSubtitle = 'Starting local streaming server...';
-                    } else if (availability == StreamingServerAvailability.checking) {
-                      statusColor = const Color(0xFF38BDF8);
-                      statusIcon = const Icon(Icons.sync_rounded, color: Color(0xFF38BDF8), size: 20);
-                      statusSubtitle = 'Checking streaming server...';
-                    } else if (availability == StreamingServerAvailability.installedNotRunning) {
-                      statusColor = const Color(0xFFF59E0B);
-                      statusIcon = const Icon(Icons.wifi_tethering_error_rounded, color: Color(0xFFF59E0B), size: 20);
-                      statusSubtitle = 'Away from home LAN • Local server stopped';
-                    } else {
-                      statusColor = const Color(0xFFF59E0B);
-                      statusIcon = const Icon(Icons.wifi_tethering_error_rounded, color: Color(0xFFF59E0B), size: 20);
-                      statusSubtitle = proxy.isAndroidPlatform
-                          ? 'Away from home LAN • Local server not installed'
-                          : 'Away from home LAN';
-                    }
+                      if (!isEnabled) {
+                        statusColor = proxy.isLocalhostActive ? const Color(0xFF38BDF8) : Colors.grey[500]!;
+                        statusIcon = Icon(Icons.wifi_tethering_off, color: Colors.grey[400], size: 20);
+                        statusSubtitle = proxy.isLocalhostActive
+                            ? 'On-Device Server (127.0.0.1:${proxy.effectiveLocalPort})'
+                            : 'Disabled';
+                      } else if (availability == StreamingServerAvailability.connectedLan || proxy.isVerifiedOnLAN) {
+                        statusColor = const Color(0xFF10B981);
+                        statusIcon = const Icon(Icons.wifi_tethering, color: Color(0xFF10B981), size: 20);
+                        final host = proxy.serverHostname ?? proxy.serverHost ?? 'server';
+                        statusSubtitle = 'Connected to $host (${proxy.serverHost}:${proxy.serverHttpPort})';
+                      } else if (availability == StreamingServerAvailability.connectedLocalhost) {
+                        statusColor = const Color(0xFF38BDF8);
+                        statusIcon = const Icon(Icons.phone_android_rounded, color: Color(0xFF38BDF8), size: 20);
+                        statusSubtitle = 'On-Device Server (127.0.0.1:${proxy.effectiveLocalPort})';
+                      } else if (availability == StreamingServerAvailability.startingLocalhost) {
+                        statusColor = const Color(0xFF38BDF8);
+                        statusIcon = const Icon(Icons.sync_rounded, color: Color(0xFF38BDF8), size: 20);
+                        statusSubtitle = 'Starting local streaming server...';
+                      } else if (availability == StreamingServerAvailability.checking) {
+                        statusColor = const Color(0xFF38BDF8);
+                        statusIcon = const Icon(Icons.sync_rounded, color: Color(0xFF38BDF8), size: 20);
+                        statusSubtitle = 'Checking streaming server...';
+                      } else if (availability == StreamingServerAvailability.installedNotRunning) {
+                        statusColor = const Color(0xFFF59E0B);
+                        statusIcon = const Icon(Icons.wifi_tethering_error_rounded, color: Color(0xFFF59E0B), size: 20);
+                        statusSubtitle = 'Away from home LAN • Local server stopped';
+                      } else {
+                        statusColor = const Color(0xFFF59E0B);
+                        statusIcon = const Icon(Icons.wifi_tethering_error_rounded, color: Color(0xFFF59E0B), size: 20);
+                        statusSubtitle = proxy.isAndroidPlatform
+                            ? 'Away from home LAN • Local server not installed'
+                            : 'Away from home LAN';
+                      }
 
-                    return TvFocusable(
-                      key: const Key('quick_menu_proxy_button'),
-                      onTap: () {
-                        _showProxyConfigDialog(context);
-                      },
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                      borderRadius: BorderRadius.circular(8),
-                      child: Row(
-                        children: [
-                          statusIcon,
-                          const SizedBox(width: 14),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  children: [
-                                    const Text(
-                                      'Home Streaming Proxy',
-                                      style: TextStyle(
-                                        fontSize: 15,
-                                        fontWeight: FontWeight.bold,
-                                        color: Colors.white,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 6),
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                                      decoration: BoxDecoration(
-                                        color: (isEnabled ? const Color(0xFF10B981) : Colors.grey[600]!).withValues(alpha: 0.2),
-                                        borderRadius: BorderRadius.circular(4),
-                                        border: Border.all(color: isEnabled ? const Color(0xFF10B981) : Colors.grey[600]!, width: 0.8),
-                                      ),
-                                      child: Text(
-                                        isEnabled ? 'AUTO' : 'OFF',
+                      return TvFocusable(
+                        key: const Key('quick_menu_proxy_button'),
+                        onTap: () {
+                          _showProxyConfigDialog(context);
+                        },
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                        borderRadius: BorderRadius.circular(8),
+                        child: Row(
+                          children: [
+                            statusIcon,
+                            const SizedBox(width: 14),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    children: [
+                                      const Text(
+                                        'Home Streaming Proxy',
                                         style: TextStyle(
-                                          color: isEnabled ? const Color(0xFF10B981) : Colors.grey[400],
-                                          fontSize: 9,
+                                          fontSize: 15,
                                           fontWeight: FontWeight.bold,
+                                          color: Colors.white,
                                         ),
                                       ),
-                                    ),
-                                  ],
-                                ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  statusSubtitle,
-                                  style: TextStyle(fontSize: 12, color: statusColor),
-                                ),
-                              ],
+                                      const SizedBox(width: 6),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                                        decoration: BoxDecoration(
+                                          color: (isEnabled ? const Color(0xFF10B981) : Colors.grey[600]!).withValues(alpha: 0.2),
+                                          borderRadius: BorderRadius.circular(4),
+                                          border: Border.all(color: isEnabled ? const Color(0xFF10B981) : Colors.grey[600]!, width: 0.8),
+                                        ),
+                                        child: Text(
+                                          isEnabled ? 'AUTO' : 'OFF',
+                                          style: TextStyle(
+                                            color: isEnabled ? const Color(0xFF10B981) : Colors.grey[400],
+                                            fontSize: 9,
+                                            fontWeight: FontWeight.bold,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    statusSubtitle,
+                                    style: TextStyle(fontSize: 12, color: statusColor),
+                                  ),
+                                ],
+                              ),
                             ),
-                          ),
-                          Switch(
-                            value: isEnabled,
-                            onChanged: (val) => proxy.setAutoDiscoveryEnabled(val),
-                            activeColor: const Color(0xFF0D7FF2),
-                          ),
-                        ],
-                      ),
-                    );
-                  },
-                ),
-                const SizedBox(height: 8),
+                            Switch(
+                              value: isEnabled,
+                              onChanged: (val) => proxy.setAutoDiscoveryEnabled(val),
+                              activeColor: const Color(0xFF0D7FF2),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                  const SizedBox(height: 8),
+                ],
 
                 // 4. Diagnostics & Logs
                 TvFocusable(
@@ -2202,83 +2215,85 @@ class _MainScreenState extends State<MainScreen> {
                 ),
                 const SizedBox(height: 8),
 
-                // Playback Loading Timeout
-                TvFocusable(
-                  key: const Key('quick_menu_timeout_button'),
-                  onTap: () {
-                    Navigator.of(sheetContext).pop();
-                    _showLoadingTimeoutDialog(context);
-                  },
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                  borderRadius: BorderRadius.circular(8),
-                  child: const Row(
-                    children: [
-                      Icon(Icons.timer_outlined, color: Color(0xFF38BDF8), size: 20),
-                      SizedBox(width: 14),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Playback Loading Timeout',
-                              style: TextStyle(
-                                fontSize: 15,
-                                fontWeight: FontWeight.bold,
-                                color: Colors.white,
+                // Playback Loading Timeout & App Updates (native only)
+                if (!isWeb) ...[
+                  TvFocusable(
+                    key: const Key('quick_menu_timeout_button'),
+                    onTap: () {
+                      Navigator.of(sheetContext).pop();
+                      _showLoadingTimeoutDialog(context);
+                    },
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                    borderRadius: BorderRadius.circular(8),
+                    child: const Row(
+                      children: [
+                        Icon(Icons.timer_outlined, color: Color(0xFF38BDF8), size: 20),
+                        SizedBox(width: 14),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Playback Loading Timeout',
+                                style: TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.bold,
+                                  color: Colors.white,
+                                ),
                               ),
-                            ),
-                            SizedBox(height: 2),
-                            Text(
-                              'Configure maximum wait time for streams (default 15s)',
-                              style: TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
-                            ),
-                          ],
+                              SizedBox(height: 2),
+                              Text(
+                                'Configure maximum wait time for streams (default 15s)',
+                                style: TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
-                      Icon(Icons.arrow_forward_ios, size: 14, color: Colors.grey),
-                    ],
+                        Icon(Icons.arrow_forward_ios, size: 14, color: Colors.grey),
+                      ],
+                    ),
                   ),
-                ),
-                const SizedBox(height: 8),
+                  const SizedBox(height: 8),
 
-                // App Updates & Releases
-                TvFocusable(
-                  key: const Key('quick_menu_updates_button'),
-                  onTap: () {
-                    Navigator.of(sheetContext).pop();
-                    _showAppUpdatesDialog(context);
-                  },
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                  borderRadius: BorderRadius.circular(8),
-                  child: const Row(
-                    children: [
-                      Icon(Icons.system_update_rounded, color: Color(0xFF38BDF8), size: 20),
-                      SizedBox(width: 14),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'App Updates & Releases',
-                              style: TextStyle(
-                                fontSize: 15,
-                                fontWeight: FontWeight.bold,
-                                color: Colors.white,
+                  // App Updates & Releases
+                  TvFocusable(
+                    key: const Key('quick_menu_updates_button'),
+                    onTap: () {
+                      Navigator.of(sheetContext).pop();
+                      _showAppUpdatesDialog(context);
+                    },
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                    borderRadius: BorderRadius.circular(8),
+                    child: const Row(
+                      children: [
+                        Icon(Icons.system_update_rounded, color: Color(0xFF38BDF8), size: 20),
+                        SizedBox(width: 14),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'App Updates & Releases',
+                                style: TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.bold,
+                                  color: Colors.white,
+                                ),
                               ),
-                            ),
-                            SizedBox(height: 2),
-                            Text(
-                              'Check for new releases or custom build feeds',
-                              style: TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
-                            ),
-                          ],
+                              SizedBox(height: 2),
+                              Text(
+                                'Check for new releases or custom build feeds',
+                                style: TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
-                      Icon(Icons.arrow_forward_ios, size: 14, color: Colors.grey),
-                    ],
+                        Icon(Icons.arrow_forward_ios, size: 14, color: Colors.grey),
+                      ],
+                    ),
                   ),
-                ),
-                const SizedBox(height: 8),
+                  const SizedBox(height: 8),
+                ],
 
                 // 4. Refresh Data
                 TvFocusable(
@@ -2317,22 +2332,24 @@ class _MainScreenState extends State<MainScreen> {
                       ],
                     ),
                   ),
-                  const SizedBox(height: 12),
-                  FutureBuilder<AppVersionDetails>(
-                    future: AppUpdateService.instance.getVersionDetails(),
-                    builder: (context, snapshot) {
-                      final label = snapshot.hasData
-                          ? snapshot.data!.displayString
-                          : 'v1.0.0';
-                      return Text(
-                        key: const Key('quick_menu_version_label'),
-                        label,
-                        textAlign: TextAlign.center,
-                        style: TextStyle(fontSize: 11, color: Colors.grey[500], letterSpacing: 0.3),
-                      );
-                    },
-                  ),
-                  const SizedBox(height: 4),
+                  if (!isWeb) ...[
+                    const SizedBox(height: 12),
+                    FutureBuilder<AppVersionDetails>(
+                      future: AppUpdateService.instance.getVersionDetails(),
+                      builder: (context, snapshot) {
+                        final label = snapshot.hasData
+                            ? snapshot.data!.displayString
+                            : 'v1.0.0';
+                        return Text(
+                          key: const Key('quick_menu_version_label'),
+                          label,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(fontSize: 11, color: Colors.grey[500], letterSpacing: 0.3),
+                        );
+                      },
+                    ),
+                    const SizedBox(height: 4),
+                  ],
               ],
             ),
           ),
@@ -2831,35 +2848,74 @@ class _SidebarState extends State<Sidebar> {
                       ),
                     ),
                     const SizedBox(width: 8),
-                    // Prominent on-screen MENU button
-                    InkWell(
-                      key: const Key('sidebar_logo_menu_button'),
-                      onTap: () => _MainScreenState.openTvQuickMenu(context),
-                      borderRadius: BorderRadius.circular(8),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                        decoration: BoxDecoration(
+                    // Prominent on-screen action button (Refresh on Web, Menu on native)
+                    if (_isWebUi())
+                      Tooltip(
+                        message: 'Refresh matches (F5 / Ctrl+R)',
+                        child: Material(
                           color: const Color(0xFF182634),
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: const Color(0xFF0D7FF2)),
-                        ),
-                        child: const Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(Icons.menu_rounded, color: Color(0xFF0D7FF2), size: 16),
-                            SizedBox(width: 5),
-                            Text(
-                              'Menu',
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontSize: 13,
-                                fontWeight: FontWeight.bold,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(8),
+                            side: const BorderSide(color: Color(0xFF223649)),
+                          ),
+                          child: InkWell(
+                            key: const Key('sidebar_web_refresh_button'),
+                            mouseCursor: SystemMouseCursors.click,
+                            borderRadius: BorderRadius.circular(8),
+                            onTap: () {
+                              Scaffold.maybeOf(context)?.closeDrawer();
+                              _MainScreenState.triggerRefresh(context);
+                            },
+                            child: const Padding(
+                              padding: EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(Icons.refresh_rounded, color: Color(0xFF38BDF8), size: 16),
+                                  SizedBox(width: 5),
+                                  Text(
+                                    'Refresh',
+                                    style: TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
-                          ],
+                          ),
+                        ),
+                      )
+                    else
+                      InkWell(
+                        key: const Key('sidebar_logo_menu_button'),
+                        onTap: () => _MainScreenState.openTvQuickMenu(context),
+                        borderRadius: BorderRadius.circular(8),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF182634),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: const Color(0xFF0D7FF2)),
+                          ),
+                          child: const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.menu_rounded, color: Color(0xFF0D7FF2), size: 16),
+                              SizedBox(width: 5),
+                              Text(
+                                'Menu',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
-                    ),
                   ],
                 ),
               ),
@@ -3087,6 +3143,7 @@ class _SidebarState extends State<Sidebar> {
                                     MaterialPageRoute(builder: (_) => const LinkedDevicesScreen()),
                                   );
                                 },
+                                onRight: _isWebUi() ? jumpRightToFullscreen : null,
                                 borderRadius: BorderRadius.circular(8),
                                 child: Container(
                                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
@@ -3102,7 +3159,7 @@ class _SidebarState extends State<Sidebar> {
                                       SizedBox(width: 5),
                                       Flexible(
                                         child: Text(
-                                          'Link TV',
+                                          'Link Device',
                                           style: TextStyle(
                                             fontSize: 11,
                                             fontWeight: FontWeight.bold,
@@ -3116,33 +3173,35 @@ class _SidebarState extends State<Sidebar> {
                                 ),
                               ),
                             ),
-                            const SizedBox(width: 8),
+                            if (!_isWebUi()) ...[
+                              const SizedBox(width: 8),
 
-                            // Quick Menu Button
-                            TvFocusable(
-                              onTap: () => _MainScreenState.openTvQuickMenu(context),
-                              onRight: jumpRightToFullscreen,
-                              borderRadius: BorderRadius.circular(8),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFF182634),
-                                  borderRadius: BorderRadius.circular(8),
-                                  border: Border.all(color: const Color(0xFF223649)),
-                                ),
-                                child: const Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(Icons.menu_rounded, size: 15, color: Colors.white70),
-                                    SizedBox(width: 4),
-                                    Text(
-                                      'Menu',
-                                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.white70),
-                                    ),
-                                  ],
+                              // Quick Menu Button (native only)
+                              TvFocusable(
+                                onTap: () => _MainScreenState.openTvQuickMenu(context),
+                                onRight: jumpRightToFullscreen,
+                                borderRadius: BorderRadius.circular(8),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFF182634),
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(color: const Color(0xFF223649)),
+                                  ),
+                                  child: const Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(Icons.menu_rounded, size: 15, color: Colors.white70),
+                                      SizedBox(width: 4),
+                                      Text(
+                                        'Menu',
+                                        style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.white70),
+                                      ),
+                                    ],
+                                  ),
                                 ),
                               ),
-                            ),
+                            ],
                           ],
                         ),
                       ),
@@ -4076,7 +4135,7 @@ class _VideoHeroState extends State<VideoHero> {
               final bool isBusyStartingOrChecking =
                   proxy.isStartingLocalServer || proxy.isCheckingServer;
 
-              if (isProxyOff || isAndroidWithoutServer) {
+              if (!_isWebUi() && (isProxyOff || isAndroidWithoutServer)) {
                 return AspectRatio(
                   aspectRatio: 16 / 9,
                   child: Container(

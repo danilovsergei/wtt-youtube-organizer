@@ -147,5 +147,56 @@ void main() {
       expect(copiedText, contains('[WTT_PLAYER] native diagnostics entry'));
       expect(find.text('Logs copied to clipboard'), findsOneWidget);
     });
+
+    testWidgets(
+      'Web diagnostics shows All, Player, Errors chips, hides A/V Sync and MPV, and filters Player logs',
+      (WidgetTester tester) async {
+        LogService.instance.log('[WTT_WEB_PLAYER] web player event');
+        LogService.instance.log('[WTT_PLAYER] native player event');
+        LogService.instance.log('[SYNC] unrelated sync event');
+
+        await tester.pumpWidget(
+          const MaterialApp(home: DiagnosticsScreen(isWeb: true)),
+        );
+        await tester.pump();
+
+        expect(find.text('All'), findsOneWidget);
+        expect(find.text('Player'), findsOneWidget);
+        expect(find.text('Errors'), findsOneWidget);
+        expect(find.text('A/V Sync'), findsNothing);
+        expect(find.text('MPV'), findsNothing);
+
+        await tester.tap(find.text('Player'));
+        await tester.pump();
+
+        expect(
+          find.textContaining('[WTT_WEB_PLAYER] web player event'),
+          findsOneWidget,
+        );
+        expect(
+          find.textContaining('[WTT_PLAYER] native player event'),
+          findsOneWidget,
+        );
+        expect(
+          find.textContaining('[SYNC] unrelated sync event'),
+          findsNothing,
+        );
+      },
+    );
+
+    testWidgets('Native diagnostics keeps All, A/V Sync, MPV, Errors chips', (
+      WidgetTester tester,
+    ) async {
+      await tester.pumpWidget(
+        const MaterialApp(home: DiagnosticsScreen(isWeb: false)),
+      );
+      await tester.pump();
+
+      expect(find.text('All'), findsOneWidget);
+      expect(find.text('A/V Sync'), findsOneWidget);
+      expect(find.text('MPV'), findsOneWidget);
+      expect(find.text('Errors'), findsOneWidget);
+      expect(find.text('Player'), findsNothing);
+    });
   });
 }

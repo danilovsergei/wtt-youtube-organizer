@@ -249,6 +249,11 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
   Widget build(BuildContext context) {
     final allLogs = LogService.instance.logs;
     final filteredLogs = allLogs.where((entry) {
+      if (_activeFilter == 'Player' &&
+          !(entry.message.contains('[WTT_WEB_PLAYER]') ||
+              entry.message.contains('[WTT_PLAYER]'))) {
+        return false;
+      }
       if (_activeFilter == 'MPV' &&
           !(entry.message.contains('[MPV]') ||
               entry.message.contains('[WTT_WEB_PLAYER]'))) {
@@ -343,15 +348,23 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
                     child: SingleChildScrollView(
                       scrollDirection: Axis.horizontal,
                       child: Row(
-                        children: [
-                          _buildFilterChip('All'),
-                          const SizedBox(width: 6),
-                          _buildFilterChip('A/V Sync'),
-                          const SizedBox(width: 6),
-                          _buildFilterChip('MPV'),
-                          const SizedBox(width: 6),
-                          _buildFilterChip('Errors'),
-                        ],
+                        children: widget.isWeb
+                            ? [
+                                _buildFilterChip('All'),
+                                const SizedBox(width: 6),
+                                _buildFilterChip('Player'),
+                                const SizedBox(width: 6),
+                                _buildFilterChip('Errors'),
+                              ]
+                            : [
+                                _buildFilterChip('All'),
+                                const SizedBox(width: 6),
+                                _buildFilterChip('A/V Sync'),
+                                const SizedBox(width: 6),
+                                _buildFilterChip('MPV'),
+                                const SizedBox(width: 6),
+                                _buildFilterChip('Errors'),
+                              ],
                       ),
                     ),
                   ),
