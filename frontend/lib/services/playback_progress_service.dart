@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'log_service.dart';
 import 'user_database_sync_service.dart';
+import 'web_storage.dart';
 
 class PlaybackProgressEntry {
   final int positionSeconds;
@@ -47,8 +48,16 @@ class PlaybackProgressService extends ChangeNotifier {
 
   static const MethodChannel _channel = MethodChannel('wtt/settings');
 
+  static const String _webProgressKey = 'wtt_playback_progress_v1';
+
   @visibleForTesting
   String? customStoragePath;
+
+  @visibleForTesting
+  Map<String, String>? webStorageOverride;
+
+  bool get _useWebStorage =>
+      customStoragePath == null && (kIsWeb || webStorageOverride != null);
 
   final Map<String, int> _progressCache = {};
   final Map<String, PlaybackProgressEntry> _metadataCache = {};
@@ -118,9 +127,70 @@ class PlaybackProgressService extends ChangeNotifier {
     return null;
   }
 
+  void _decodeProgressContent(String content) {
+    if (content.trim().isEmpty) return;
+    final decoded = jsonDecode(content);
+    if (decoded is! Map<String, dynamic>) return;
+    for (final entry in decoded.entries) {
+      final val = entry.value;
+      if (val is int) {
+        _progressCache[entry.key] = val;
+      } else if (val is Map<String, dynamic>) {
+        final progressEntry = PlaybackProgressEntry.fromJson(val);
+        _progressCache[entry.key] = progressEntry.positionSeconds;
+        _metadataCache[entry.key] = progressEntry;
+        if (progressEntry.youtubeId != null && progressEntry.youtubeId!.isNotEmpty) {
+          final compositeKey = '${progressEntry.youtubeId}_${progressEntry.defaultOffsetSeconds}';
+          _progressCache[compositeKey] = progressEntry.positionSeconds;
+        }
+      } else if (val is Map && val['position_seconds'] is int) {
+        final pos = val['position_seconds'] as int;
+        _progressCache[entry.key] = pos;
+        final yt = val['youtube_id'] as String?;
+        final off = val['default_offset_seconds'] as int?;
+        if (yt != null && off != null) {
+          _progressCache['${yt}_$off'] = pos;
+        }
+      }
+    }
+  }
+
+  String _encodeProgressContent() {
+    final data = <String, dynamic>{};
+    for (final entry in _progressCache.entries) {
+      final meta = _metadataCache[entry.key];
+      if (meta != null) {
+        data[entry.key] = meta.toJson();
+      } else {
+        data[entry.key] = {
+          'position_seconds': entry.value,
+          'updated_at': DateTime.now().toUtc().toIso8601String(),
+        };
+      }
+    }
+    return jsonEncode(data);
+  }
+
   Future<void> loadProgress() async {
     if (_isLoaded) return;
     _isLoaded = true;
+
+    if (_useWebStorage) {
+      try {
+        final content = webStorageOverride != null
+            ? webStorageOverride![_webProgressKey]
+            : readWebStorage(_webProgressKey);
+        if (content != null) {
+          _decodeProgressContent(content);
+        }
+        LogService.instance.log('[PROGRESS] loadProgress (web) COMPLETE: loaded ${_progressCache.length} entries');
+      } catch (e, stack) {
+        LogService.instance.log('[PROGRESS] loadProgress (web) ERROR: $e\n$stack');
+      }
+      notifyListeners();
+      return;
+    }
+
     if (kIsWeb) return;
 
     try {
@@ -131,33 +201,7 @@ class PlaybackProgressService extends ChangeNotifier {
       if (file != null && exists) {
         final content = await file.readAsString();
         LogService.instance.log('[PROGRESS] Raw file content (${content.length} chars): ${content.trim().isEmpty ? "<EMPTY>" : content}');
-        if (content.trim().isNotEmpty) {
-          final decoded = jsonDecode(content);
-          if (decoded is Map<String, dynamic>) {
-            for (final entry in decoded.entries) {
-              final val = entry.value;
-              if (val is int) {
-                _progressCache[entry.key] = val;
-              } else if (val is Map<String, dynamic>) {
-                final progressEntry = PlaybackProgressEntry.fromJson(val);
-                _progressCache[entry.key] = progressEntry.positionSeconds;
-                _metadataCache[entry.key] = progressEntry;
-                if (progressEntry.youtubeId != null && progressEntry.youtubeId!.isNotEmpty) {
-                  final compositeKey = '${progressEntry.youtubeId}_${progressEntry.defaultOffsetSeconds}';
-                  _progressCache[compositeKey] = progressEntry.positionSeconds;
-                }
-              } else if (val is Map && val['position_seconds'] is int) {
-                final pos = val['position_seconds'] as int;
-                _progressCache[entry.key] = pos;
-                final yt = val['youtube_id'] as String?;
-                final off = val['default_offset_seconds'] as int?;
-                if (yt != null && off != null) {
-                  _progressCache['${yt}_$off'] = pos;
-                }
-              }
-            }
-          }
-        }
+        _decodeProgressContent(content);
       }
       LogService.instance.log('[PROGRESS] loadProgress COMPLETE: loaded ${_progressCache.length} entries: $_progressCache');
     } catch (e, stack) {
@@ -319,6 +363,20 @@ class PlaybackProgressService extends ChangeNotifier {
   }
 
   Future<void> _doSave() async {
+    if (_useWebStorage) {
+      try {
+        final encoded = _encodeProgressContent();
+        if (webStorageOverride != null) {
+          webStorageOverride![_webProgressKey] = encoded;
+        } else {
+          writeWebStorage(_webProgressKey, encoded);
+        }
+      } catch (e, stack) {
+        LogService.instance.log('[PROGRESS] _doSave (web) ERROR: $e\n$stack');
+      }
+      return;
+    }
+
     if (kIsWeb) return;
     try {
       final file = await _getFile();
@@ -329,21 +387,9 @@ class PlaybackProgressService extends ChangeNotifier {
       if (!await file.parent.exists()) {
         await file.parent.create(recursive: true);
       }
-      final data = <String, dynamic>{};
-      for (final entry in _progressCache.entries) {
-        final meta = _metadataCache[entry.key];
-        if (meta != null) {
-          data[entry.key] = meta.toJson();
-        } else {
-          data[entry.key] = {
-            'position_seconds': entry.value,
-            'updated_at': DateTime.now().toUtc().toIso8601String(),
-          };
-        }
-      }
 
       final tmpFile = File('${file.path}.tmp');
-      await tmpFile.writeAsString(jsonEncode(data), flush: true);
+      await tmpFile.writeAsString(_encodeProgressContent(), flush: true);
       await tmpFile.rename(file.path);
       LogService.instance.log('[PROGRESS] _doSave SUCCESS: wrote ${_progressCache.length} entries to ${file.path} (${await file.length()} bytes)');
     } catch (e, stack) {

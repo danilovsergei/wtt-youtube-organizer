@@ -2,17 +2,354 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:url_launcher/url_launcher.dart';
+import '../data/prod_database.dart';
 import 'log_service.dart';
+import 'web_oauth_bridge.dart';
+import 'web_storage.dart';
 
-import 'package:meta/meta.dart';
+class WebOAuthCallbackResult {
+  final String? code;
+  final String? redirectUri;
+  final String? error;
+
+  const WebOAuthCallbackResult({
+    this.code,
+    this.redirectUri,
+    this.error,
+  });
+
+  bool get hasCode => code != null && code!.isNotEmpty;
+  bool get hasError => error != null && error!.isNotEmpty;
+}
 
 class SupabaseManagementService {
+  static const String _pendingWebOAuthKey = 'wtt_pending_web_oauth_v1';
+
   @visibleForTesting
   static String? customApiBase;
 
+  @visibleForTesting
+  static String? customWebOAuthProvisionUrl;
+
+  @visibleForTesting
+  static Uri? Function()? webCurrentUriGetter;
+
+  @visibleForTesting
+  static String Function()? webRedirectUriGetter;
+
+  @visibleForTesting
+  static void Function(String url)? webNavigator;
+
+  @visibleForTesting
+  static void Function(String url)? webUrlReplacer;
+
+  @visibleForTesting
+  static Map<String, String>? webOAuthStorageOverride;
+
+  @visibleForTesting
+  static Duration webOAuthPollInterval = const Duration(seconds: 5);
+
+  @visibleForTesting
+  static Duration webOAuthMaxWait = const Duration(minutes: 6);
+
+  static bool Function() isWebRuntime = () => kIsWeb;
+
+  @visibleForTesting
+  static void resetWebOAuthTestingHooks() {
+    customWebOAuthProvisionUrl = null;
+    webCurrentUriGetter = null;
+    webRedirectUriGetter = null;
+    webNavigator = null;
+    webUrlReplacer = null;
+    webOAuthStorageOverride = null;
+    webOAuthPollInterval = const Duration(seconds: 5);
+    webOAuthMaxWait = const Duration(minutes: 6);
+    isWebRuntime = () => kIsWeb;
+  }
+
   static String get apiBase => customApiBase ?? 'https://api.supabase.com/v1';
+
+  static String get webOAuthProvisionUrl =>
+      customWebOAuthProvisionUrl ??
+      '${ProdDatabaseService.supabaseUrl}/functions/v1/supabase-oauth-provision';
+
+  static String _generateOAuthState() {
+    final random = Random.secure();
+    final bytes = List<int>.generate(24, (_) => random.nextInt(256));
+    return base64UrlEncode(bytes).replaceAll('=', '');
+  }
+
+  static String? _readPendingWebOAuth() {
+    if (webOAuthStorageOverride != null) {
+      return webOAuthStorageOverride![_pendingWebOAuthKey];
+    }
+    return readSessionStorage(_pendingWebOAuthKey);
+  }
+
+  static bool _writePendingWebOAuth(String value) {
+    if (webOAuthStorageOverride != null) {
+      webOAuthStorageOverride![_pendingWebOAuthKey] = value;
+      return true;
+    }
+    return writeSessionStorage(_pendingWebOAuthKey, value);
+  }
+
+  static void _clearPendingWebOAuth() {
+    if (webOAuthStorageOverride != null) {
+      webOAuthStorageOverride!.remove(_pendingWebOAuthKey);
+      return;
+    }
+    removeSessionStorage(_pendingWebOAuthKey);
+  }
+
+  static String buildWebOAuthAuthorizeUrl({
+    required String redirectUri,
+    required String state,
+  }) {
+    return Uri.parse('$apiBase/oauth/authorize').replace(
+      queryParameters: {
+        'client_id': oauthClientId,
+        'response_type': 'code',
+        'redirect_uri': redirectUri,
+        'scope': 'all',
+        'state': state,
+      },
+    ).toString();
+  }
+
+  static void startWebOAuthRedirect() {
+    final redirectUri = (webRedirectUriGetter ?? getWebOAuthRedirectUri)();
+    if (redirectUri.isEmpty) {
+      throw Exception('Could not determine browser redirect URI for Supabase sign-in.');
+    }
+    final state = _generateOAuthState();
+    final stored = _writePendingWebOAuth(jsonEncode({
+      'state': state,
+      'redirect_uri': redirectUri,
+    }));
+    if (!stored) {
+      throw Exception(
+        'Browser session storage is unavailable (private mode or blocked storage). Use "Link from Phone or PC" or "Project URL & Anon Key" instead.',
+      );
+    }
+    final authUrl = buildWebOAuthAuthorizeUrl(
+      redirectUri: redirectUri,
+      state: state,
+    );
+    LogService.instance.log('[OAUTH] Redirecting browser for Web SSO...');
+    (webNavigator ?? navigateWebToUrl)(authUrl);
+  }
+
+  static WebOAuthCallbackResult? consumePendingWebOAuthCallback() {
+    final currentUri = (webCurrentUriGetter ?? getWebCurrentUri)();
+    if (currentUri == null) return null;
+
+    final queryAll = currentUri.queryParametersAll;
+    final code = queryAll['code']?.firstOrNull;
+    final error = queryAll['error']?.firstOrNull;
+    final errorDesc = queryAll['error_description']?.firstOrNull;
+    if ((code == null || code.isEmpty) && (error == null || error.isEmpty)) {
+      return null;
+    }
+
+    final returnedState = queryAll['state']?.firstOrNull;
+    final cleanedParams = Map<String, List<String>>.from(queryAll)
+      ..remove('code')
+      ..remove('state')
+      ..remove('error')
+      ..remove('error_description');
+    final cleanedUri = Uri(
+      scheme: currentUri.scheme,
+      userInfo: currentUri.userInfo,
+      host: currentUri.host,
+      port: currentUri.hasPort ? currentUri.port : null,
+      path: currentUri.path,
+      queryParameters: cleanedParams.isEmpty ? null : cleanedParams,
+      fragment: currentUri.hasFragment ? currentUri.fragment : null,
+    );
+    (webUrlReplacer ?? replaceWebUrl)(cleanedUri.toString());
+
+    final pendingRaw = _readPendingWebOAuth();
+    if (pendingRaw == null || pendingRaw.isEmpty) {
+      return const WebOAuthCallbackResult(
+        error: 'Supabase sign-in session expired or missing OAuth state. Please try again.',
+      );
+    }
+
+    Map<String, dynamic> pending;
+    try {
+      final decoded = jsonDecode(pendingRaw);
+      if (decoded is! Map<String, dynamic>) {
+        _clearPendingWebOAuth();
+        return const WebOAuthCallbackResult(
+          error: 'Supabase sign-in session data was invalid. Please try again.',
+        );
+      }
+      pending = decoded;
+    } catch (_) {
+      _clearPendingWebOAuth();
+      return const WebOAuthCallbackResult(
+        error: 'Supabase sign-in session data was invalid. Please try again.',
+      );
+    }
+
+    final expectedState = pending['state'];
+    final redirectUri = pending['redirect_uri'];
+    if (expectedState is! String ||
+        expectedState.isEmpty ||
+        returnedState != expectedState ||
+        redirectUri is! String ||
+        redirectUri.isEmpty) {
+      // Do not clear active pending session on mismatched/unsolicited callback.
+      return const WebOAuthCallbackResult(
+        error: 'Supabase sign-in state mismatch detected. Please try again.',
+      );
+    }
+
+    _clearPendingWebOAuth();
+
+    if (error != null && error.isNotEmpty) {
+      final message = (errorDesc != null && errorDesc.trim().isNotEmpty)
+          ? errorDesc.trim()
+          : error;
+      return WebOAuthCallbackResult(error: 'Supabase sign-in failed: $message');
+    }
+
+    return WebOAuthCallbackResult(code: code, redirectUri: redirectUri);
+  }
+
+  static String _formatElapsed(Duration elapsed) {
+    final totalSeconds = elapsed.inSeconds;
+    if (totalSeconds < 60) {
+      return '${totalSeconds}s';
+    }
+    final minutes = totalSeconds ~/ 60;
+    final seconds = totalSeconds % 60;
+    return seconds == 0 ? '${minutes}m' : '${minutes}m ${seconds}s';
+  }
+
+  static Future<Map<String, String>> completeWebOAuthProvision({
+    required String code,
+    required String redirectUri,
+    void Function(String step)? onProgress,
+    bool Function()? isCancelled,
+  }) async {
+    onProgress?.call('Setting up your personal Supabase database...');
+    LogService.instance.log('[OAUTH] Calling web OAuth provision endpoint...');
+
+    final headers = {
+      'apikey': ProdDatabaseService.supabasePublishableKey,
+      'Authorization': 'Bearer ${ProdDatabaseService.supabasePublishableKey}',
+      'Content-Type': 'application/json',
+    };
+    final endpoint = Uri.parse(webOAuthProvisionUrl);
+    final stopwatch = Stopwatch()..start();
+
+    var resp = await http
+        .post(
+          endpoint,
+          headers: headers,
+          body: jsonEncode({
+            'code': code,
+            'redirect_uri': redirectUri,
+          }),
+        )
+        .timeout(const Duration(seconds: 45));
+
+    while (resp.statusCode == 202) {
+      if (isCancelled?.call() == true) {
+        throw Exception('Supabase sign-in cancelled.');
+      }
+
+      final Map<String, dynamic> pendingData;
+      try {
+        final decoded = jsonDecode(resp.body);
+        if (decoded is! Map<String, dynamic>) {
+          throw Exception('Web Supabase setup returned invalid provisioning response.');
+        }
+        pendingData = decoded;
+      } on FormatException {
+        throw Exception('Web Supabase setup returned invalid provisioning response.');
+      }
+
+      final resumeToken = pendingData['resume_token'];
+      if (resumeToken is! String || resumeToken.trim().isEmpty) {
+        throw Exception('Web Supabase setup returned incomplete provisioning state.');
+      }
+
+      if (stopwatch.elapsed >= webOAuthMaxWait) {
+        final waitLabel = webOAuthMaxWait.inMinutes >= 1
+            ? '${webOAuthMaxWait.inMinutes} minutes'
+            : '${webOAuthMaxWait.inSeconds} seconds';
+        throw Exception(
+          'Supabase database setup took longer than $waitLabel. '
+          'Click Sign in with Supabase again — your project is already created and will connect immediately.',
+        );
+      }
+
+      onProgress?.call(
+        'Creating your personal Supabase database... (${_formatElapsed(stopwatch.elapsed)})',
+      );
+      await Future<void>.delayed(webOAuthPollInterval);
+
+      if (isCancelled?.call() == true) {
+        throw Exception('Supabase sign-in cancelled.');
+      }
+
+      resp = await http
+          .post(
+            endpoint,
+            headers: headers,
+            body: jsonEncode({'resume_token': resumeToken}),
+          )
+          .timeout(const Duration(seconds: 45));
+    }
+
+    if (resp.statusCode != 200) {
+      String detail = resp.body.trim();
+      try {
+        final decoded = jsonDecode(detail);
+        if (decoded is Map && decoded['error'] != null) {
+          detail = decoded['error'].toString();
+        }
+      } catch (_) {
+        // Keep plain-text error body.
+      }
+      if (detail.isEmpty) {
+        detail = 'Unexpected server response';
+      } else if (detail.length > 300) {
+        detail = '${detail.substring(0, 300)}...';
+      }
+      throw Exception('Web Supabase setup failed (HTTP ${resp.statusCode}): $detail');
+    }
+
+    final Map<String, dynamic> data;
+    try {
+      final decoded = jsonDecode(resp.body);
+      if (decoded is! Map<String, dynamic>) {
+        throw Exception('Web Supabase setup returned invalid JSON response.');
+      }
+      data = decoded;
+    } on FormatException {
+      throw Exception('Web Supabase setup returned invalid JSON response.');
+    }
+    final url = data['url'];
+    final anonKey = data['anon_key'];
+    final projectRef = data['project_ref'];
+    if (url is! String || url.isEmpty || anonKey is! String || anonKey.isEmpty) {
+      throw Exception('Web Supabase setup returned incomplete credentials.');
+    }
+
+    LogService.instance.log('[OAUTH] Web Supabase project ready: $url');
+    return {
+      'url': url,
+      'anon_key': anonKey,
+      if (projectRef is String && projectRef.isNotEmpty) 'project_ref': projectRef,
+    };
+  }
 
   static const String oauthClientId = String.fromEnvironment(
     'SUPABASE_OAUTH_CLIENT_ID',
@@ -265,12 +602,19 @@ class SupabaseManagementService {
     }
 
     String projectRef;
-    bool isBrandNewProject = false;
+    bool shouldPollHealth = false;
     if (existingProject != null) {
       projectRef = existingProject['id'] as String;
-      LogService.instance.log('[PROVISION] Found existing project: $projectRef (skipping database creation wait)');
+      final existingStatus = (existingProject['status']?.toString() ?? '').toUpperCase();
+      // Poll if the project is still booting, but never wait on PAUSED/INACTIVE.
+      shouldPollHealth = existingStatus == 'COMING_UP' || existingStatus == 'RESTORING';
+      LogService.instance.log(
+        shouldPollHealth
+            ? '[PROVISION] Found existing project $projectRef in status $existingStatus (waiting until ready)'
+            : '[PROVISION] Found existing project: $projectRef (skipping database creation wait)',
+      );
     } else {
-      isBrandNewProject = true;
+      shouldPollHealth = true;
       // 3. Create project
       onProgress?.call('Creating new project "wtt-organizer"...');
       LogService.instance.log('[PROVISION] Creating new project "wtt-organizer"...');
@@ -297,13 +641,14 @@ class SupabaseManagementService {
       LogService.instance.log('[PROVISION] Project creation initiated with ref: $projectRef');
     }
 
-    // 4. Wait for project to be ACTIVE_HEALTHY ONLY if newly created!
-    if (isBrandNewProject) {
+    // 4. Wait for project to be ACTIVE_HEALTHY when newly created or still booting.
+    if (shouldPollHealth) {
       onProgress?.call('Waiting for new database to be ready...');
+      final encodedRef = Uri.encodeComponent(projectRef);
       int attempts = 0;
       while (attempts < 60) {
         final statusResp = await http.get(
-          Uri.parse('$apiBase/projects/$projectRef/status'),
+          Uri.parse('$apiBase/projects/$encodedRef'),
           headers: {'Authorization': 'Bearer $accessToken'},
         );
         if (statusResp.statusCode == 200) {
@@ -320,6 +665,7 @@ class SupabaseManagementService {
     }
 
     // 5. Run SQL Migration
+    // Keep schema in sync with supabase/functions/supabase-oauth-provision/index.ts (MIGRATION_SQL).
     onProgress?.call('Setting up database tables and permissions...');
     LogService.instance.log('[PROVISION] Running SQL migration...');
     const migrationSql = '''

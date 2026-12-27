@@ -4,6 +4,7 @@ import 'services/log_service.dart';
 import 'services/app_update_service.dart';
 import 'services/playback_progress_service.dart';
 import 'services/user_database_sync_service.dart';
+import 'services/supabase_management_service.dart';
 import 'services/proxy_discovery_service.dart';
 import 'services/stream_policy_service.dart';
 import 'widgets/diagnostics_screen.dart';
@@ -1137,6 +1138,22 @@ class _MainScreenState extends State<MainScreen> {
         isFullscreenNotifier.value = false;
       }
     });
+    if (kIsWeb) {
+      final pendingOAuth =
+          SupabaseManagementService.consumePendingWebOAuthCallback();
+      if (pendingOAuth != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          Navigator.of(context).push(
+            MaterialPageRoute(
+              builder: (_) => CloudSyncScreen(
+                initialWebOAuthResult: pendingOAuth,
+              ),
+            ),
+          );
+        });
+      }
+    }
   }
 
   @override

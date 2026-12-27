@@ -157,4 +157,79 @@ void main() {
       expect(await service.loadUpdateTrackUrl(), 'http://192.168.31.49:8080/api/updates/latest');
     });
   });
+
+  group('Web localStorage Persistence', () {
+    late Map<String, String> fakeLocalStorage;
+    late SettingsService service;
+
+    setUp(() {
+      service = SettingsService.instance;
+      fakeLocalStorage = {};
+      service.customSettingsPath = null;
+      service.webStorageOverride = fakeLocalStorage;
+    });
+
+    tearDown(() {
+      service.webStorageOverride = null;
+      service.customSettingsPath = null;
+    });
+
+    test('persists and reloads Supabase config, filters, keepalive, and linked devices across reload', () async {
+      await service.saveUserSupabaseConfig(
+        url: 'https://webproj.supabase.co',
+        anonKey: 'web_anon_key',
+        projectRef: 'webproj',
+      );
+      await service.saveSelectedTournamentTypeNames({'smash', 'champions'});
+      await service.saveKeepaliveRegisteredUrl('https://webproj.supabase.co');
+      await service.saveLinkedDevice(
+        name: 'Pixel 9',
+        role: 'peer',
+        status: 'Active',
+      );
+
+      expect(fakeLocalStorage.isNotEmpty, isTrue);
+
+      // Simulate browser page reload by clearing cache while retaining localStorage.
+      service.customSettingsPath = null;
+      service.webStorageOverride = fakeLocalStorage;
+
+      expect(await service.loadUserSupabaseConfig(), {
+        'url': 'https://webproj.supabase.co',
+        'anon_key': 'web_anon_key',
+        'project_ref': 'webproj',
+      });
+      expect(await service.loadSelectedTournamentTypeNames(), {'smash', 'champions'});
+      expect(await service.loadKeepaliveRegisteredUrl(), 'https://webproj.supabase.co');
+      final devices = await service.loadLinkedDevices();
+      expect(devices.length, 1);
+      expect(devices.first['name'], 'Pixel 9');
+    });
+
+    test('clears Supabase config from Web localStorage and handles corrupt JSON', () async {
+      await service.saveUserSupabaseConfig(
+        url: 'https://webproj.supabase.co',
+        anonKey: 'web_anon_key',
+        projectRef: 'webproj',
+      );
+      await service.saveUserSupabaseConfig(
+        url: null,
+        anonKey: null,
+        projectRef: null,
+      );
+
+      service.customSettingsPath = null;
+      service.webStorageOverride = fakeLocalStorage;
+      expect(await service.loadUserSupabaseConfig(), {
+        'url': null,
+        'anon_key': null,
+        'project_ref': null,
+      });
+
+      fakeLocalStorage['wtt_settings_v1'] = '{broken-json';
+      service.customSettingsPath = null;
+      service.webStorageOverride = fakeLocalStorage;
+      expect(await service.loadSelectedTournamentTypeNames(), isEmpty);
+    });
+  });
 }

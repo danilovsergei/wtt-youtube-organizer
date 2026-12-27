@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'web_storage.dart';
 
 class SettingsService {
   static final SettingsService instance = SettingsService._();
@@ -16,9 +17,18 @@ class SettingsService {
 
   int _settingsEpoch = 0;
 
+  static const String _webSettingsKey = 'wtt_settings_v1';
+
+  @visibleForTesting
+  Map<String, String>? webStorageOverride;
+
+  bool get _useWebStorage =>
+      customSettingsPath == null && (kIsWeb || webStorageOverride != null);
+
   @visibleForTesting
   set customSettingsPath(String? path) {
     _customSettingsPath = path;
+    webStorageOverride = null;
     _cachedSettings = null;
     _pendingSave = null;
     _inFlightSaves = 0;
@@ -96,7 +106,6 @@ class SettingsService {
   Map<String, dynamic>? _cachedSettings;
 
   Future<Map<String, dynamic>> _readSettingsJson() async {
-    if (kIsWeb) return {};
     if (_cachedSettings != null) return Map<String, dynamic>.from(_cachedSettings!);
     final epoch = _settingsEpoch;
 
@@ -106,6 +115,22 @@ class SettingsService {
         return Map<String, dynamic>.from(_cachedSettings!);
       }
       return Map<String, dynamic>.from(diskData);
+    }
+
+    if (_useWebStorage) {
+      try {
+        final raw = webStorageOverride != null
+            ? webStorageOverride![_webSettingsKey]
+            : readWebStorage(_webSettingsKey);
+        if (raw == null || raw.trim().isEmpty) {
+          return finish({});
+        }
+        final decoded = jsonDecode(raw) as Map<String, dynamic>;
+        return finish(decoded);
+      } catch (e) {
+        debugPrint('[SETTINGS] Web read error: $e');
+        return finish({});
+      }
     }
 
     try {
@@ -127,6 +152,15 @@ class SettingsService {
   Future<void> _writeSettingsJson(Map<String, dynamic> data, {int? expectedEpoch}) async {
     if (expectedEpoch != null && expectedEpoch != _settingsEpoch) return;
     _cachedSettings = Map<String, dynamic>.from(data);
+    if (_useWebStorage) {
+      final encoded = jsonEncode(data);
+      if (webStorageOverride != null) {
+        webStorageOverride![_webSettingsKey] = encoded;
+      } else if (!writeWebStorage(_webSettingsKey, encoded)) {
+        debugPrint('[SETTINGS] Web localStorage write failed (blocked or quota exceeded).');
+      }
+      return;
+    }
     if (kIsWeb) return;
     try {
       final file = await _getSettingsFile();
@@ -173,7 +207,7 @@ class SettingsService {
     _inFlightSaves++;
     final run = (_pendingSave ?? Future.value()).then((_) async {
       try {
-        if (epoch != _settingsEpoch || kIsWeb) return;
+        if (epoch != _settingsEpoch) return;
         final data = await _readSettingsJson();
         if (epoch != _settingsEpoch) return;
         mutate(data);

@@ -180,4 +180,75 @@ void main() {
       expect(notifyCount, greaterThanOrEqualTo(2));
     });
   });
+
+  group('Web localStorage Persistence', () {
+    late Map<String, String> fakeLocalStorage;
+
+    setUp(() {
+      fakeLocalStorage = {};
+      PlaybackProgressService.instance.resetForTesting();
+      PlaybackProgressService.instance.webStorageOverride = fakeLocalStorage;
+    });
+
+    tearDown(() {
+      PlaybackProgressService.instance.webStorageOverride = null;
+      PlaybackProgressService.instance.resetForTesting();
+    });
+
+    test('persists progress across simulated reload and clears it', () async {
+      await PlaybackProgressService.instance.saveProgress(
+        matchId: 'm_web_1',
+        positionSeconds: 320,
+        defaultOffsetSeconds: 100,
+        matchDurationSeconds: 1000,
+        youtubeId: 'yt_abc',
+      );
+
+      expect(fakeLocalStorage['wtt_playback_progress_v1'], isNotNull);
+
+      // Simulate page refresh while retaining browser localStorage.
+      PlaybackProgressService.instance.resetForTesting();
+      PlaybackProgressService.instance.webStorageOverride = fakeLocalStorage;
+
+      expect(
+        await PlaybackProgressService.instance.getResumePosition(
+          matchId: 'm_web_1',
+          defaultOffsetSeconds: 100,
+          matchDurationSeconds: 1000,
+          youtubeId: 'yt_abc',
+        ),
+        320,
+      );
+
+      await PlaybackProgressService.instance.clearProgress(
+        'm_web_1',
+        youtubeId: 'yt_abc',
+        defaultOffsetSeconds: 100,
+      );
+
+      PlaybackProgressService.instance.resetForTesting();
+      PlaybackProgressService.instance.webStorageOverride = fakeLocalStorage;
+
+      expect(
+        await PlaybackProgressService.instance.getResumePosition(
+          matchId: 'm_web_1',
+          defaultOffsetSeconds: 100,
+          matchDurationSeconds: 1000,
+          youtubeId: 'yt_abc',
+        ),
+        100,
+      );
+    });
+
+    test('handles corrupt Web localStorage JSON gracefully', () async {
+      fakeLocalStorage['wtt_playback_progress_v1'] = '{not-valid-json';
+      expect(
+        await PlaybackProgressService.instance.getResumePosition(
+          matchId: 'm_web_corrupt',
+          defaultOffsetSeconds: 75,
+        ),
+        75,
+      );
+    });
+  });
 }

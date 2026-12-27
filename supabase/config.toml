@@ -1,0 +1,4 @@
+# Intentionally false: first-time Web users authenticate with sb_publishable_* (non-JWT)
+# and authorization is enforced by the single-use Supabase OAuth code + Origin/redirect_uri checks.
+[functions.supabase-oauth-provision]
+verify_jwt = false

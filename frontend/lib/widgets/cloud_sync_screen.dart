@@ -9,21 +9,93 @@ import 'linked_devices_screen.dart';
 import '../services/supabase_management_service.dart';
 
 class CloudSyncScreen extends StatefulWidget {
-  const CloudSyncScreen({super.key});
+  final WebOAuthCallbackResult? initialWebOAuthResult;
+
+  const CloudSyncScreen({
+    super.key,
+    this.initialWebOAuthResult,
+  });
 
   @override
   State<CloudSyncScreen> createState() => _CloudSyncScreenState();
 }
 
 class _CloudSyncScreenState extends State<CloudSyncScreen> {
+  final ScrollController _scrollController = ScrollController();
   final TextEditingController _tokenController = TextEditingController();
   final TextEditingController _urlController = TextEditingController();
   final TextEditingController _keyController = TextEditingController();
 
   bool _isProvisioning = false;
+  int _provisioningGen = 0;
   String _provisioningStep = '';
+  String _provisioningHint = '';
   String? _errorMessage;
   bool _showManualSetup = false;
+  bool _obscureAnonKey = true;
+
+  bool get _isWeb => SupabaseManagementService.isWebRuntime();
+
+  String _formatError(Object e) {
+    final msg = e.toString().trim();
+    if (msg.startsWith('Exception: ')) {
+      return msg.substring('Exception: '.length);
+    }
+    return msg;
+  }
+
+  void _cancelProvisioning() {
+    _provisioningGen++;
+    setState(() {
+      _isProvisioning = false;
+      _provisioningStep = '';
+      _provisioningHint = '';
+    });
+  }
+
+  void _setErrorAndScroll(String message) {
+    setState(() => _errorMessage = message);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _scrollController.hasClients && _scrollController.offset > 0) {
+        _scrollController.animateTo(
+          0,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOut,
+        );
+      }
+    });
+  }
+
+  void _showSuccessSnackBar(String message) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message, style: const TextStyle(color: Colors.white)),
+        backgroundColor: const Color(0xFF047857),
+        duration: const Duration(seconds: 4),
+      ),
+    );
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    final initialResult = widget.initialWebOAuthResult;
+    if (initialResult != null) {
+      if (initialResult.hasError) {
+        _errorMessage = initialResult.error;
+      } else if (initialResult.hasCode && initialResult.redirectUri != null) {
+        _isProvisioning = true;
+        _provisioningStep = 'Completing Supabase sign-in...';
+        _provisioningHint =
+            'First-time database creation can take 2–4 minutes. Please keep this tab open — setup will finish automatically.';
+      }
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          _handleInitialWebOAuthResult(initialResult);
+        }
+      });
+    }
+  }
 
   Widget _buildStatusCard(BuildContext context, SyncStatus status, bool isConnected, DateTime? lastSync) {
     final Color borderColor;
@@ -218,9 +290,15 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
       case SyncStatus.disconnected:
         borderColor = const Color(0xFF334155);
         bgColor = const Color(0xFF1E293B);
-        iconWidget = Icon(Icons.cloud_off_rounded, size: 40, color: Colors.grey[500]);
-        title = 'Not Connected (Local Only)';
-        subtitle = 'Connect your personal free Supabase account to sync match progress across devices.';
+        iconWidget = Icon(
+          _isWeb ? Icons.devices_rounded : Icons.cloud_off_rounded,
+          size: 40,
+          color: _isWeb ? const Color(0xFF818CF8) : Colors.grey[500],
+        );
+        title = _isWeb ? 'Already using WTT on Phone or PC?' : 'Not Connected (Local Only)';
+        subtitle = _isWeb
+            ? 'Link this browser with a 6-digit pairing code to copy your existing Cloud Sync connection in one step.'
+            : 'Connect your personal free Supabase account to sync match progress across devices.';
         actions = [
           OutlinedButton.icon(
             onPressed: () {
@@ -394,6 +472,7 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
 
   @override
   void dispose() {
+    _scrollController.dispose();
     _tokenController.dispose();
     _urlController.dispose();
     _keyController.dispose();
@@ -464,12 +543,94 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
     }
   }
 
+  Future<void> _handleInitialWebOAuthResult(WebOAuthCallbackResult result) async {
+    if (result.hasError) {
+      setState(() {
+        _isProvisioning = false;
+        _errorMessage = result.error;
+      });
+      return;
+    }
+    if (result.hasCode && result.redirectUri != null) {
+      await _completeWebOAuth(result.code!, result.redirectUri!);
+    }
+  }
+
+  Future<void> _handleWebOAuthRedirect() async {
+    setState(() {
+      _provisioningGen++;
+      _isProvisioning = true;
+      _errorMessage = null;
+      _provisioningStep = 'Redirecting to Supabase SSO...';
+      _provisioningHint = 'If you navigated back, click Cancel to try again.';
+    });
+
+    try {
+      SupabaseManagementService.startWebOAuthRedirect();
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _isProvisioning = false;
+          _errorMessage = _formatError(e);
+        });
+      }
+    }
+  }
+
+  Future<void> _completeWebOAuth(String code, String redirectUri) async {
+    final gen = ++_provisioningGen;
+    setState(() {
+      _isProvisioning = true;
+      _errorMessage = null;
+      _provisioningStep = 'Completing Supabase sign-in...';
+      _provisioningHint =
+          'First-time database creation can take 2–4 minutes. Please keep this tab open — setup will finish automatically.';
+    });
+
+    try {
+      final config = await SupabaseManagementService.completeWebOAuthProvision(
+        code: code,
+        redirectUri: redirectUri,
+        onProgress: (step) {
+          if (mounted && gen == _provisioningGen) {
+            setState(() => _provisioningStep = step);
+          }
+        },
+        isCancelled: () => !mounted || gen != _provisioningGen,
+      );
+      if (!mounted || gen != _provisioningGen) return;
+
+      await UserDatabaseSyncService.instance.connectWithCredentials(
+        projectUrl: config['url']!,
+        anonKey: config['anon_key']!,
+        projectRef: config['project_ref'],
+      );
+
+      if (mounted && gen == _provisioningGen) {
+        setState(() => _isProvisioning = false);
+        _showSuccessSnackBar('Connected to personal Supabase database successfully!');
+      }
+    } catch (e) {
+      if (mounted && gen == _provisioningGen) {
+        setState(() {
+          _isProvisioning = false;
+          _errorMessage = _formatError(e);
+        });
+      }
+    }
+  }
+
   Future<void> _handleOAuthLogin({bool autoLaunch = true}) async {
+    if (_isWeb) {
+      await _handleWebOAuthRedirect();
+      return;
+    }
     if (!kIsWeb && (Platform.isAndroid || Platform.isIOS) && autoLaunch) {
       await _handleMobileWebViewOAuth();
       return;
     }
 
+    final gen = ++_provisioningGen;
     setState(() {
       _isProvisioning = true;
       _errorMessage = null;
@@ -482,20 +643,22 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
       final token = await SupabaseManagementService.authenticateViaBrowserOAuth(
         autoLaunchBrowser: autoLaunch,
         onProgress: (step) {
-          if (mounted) {
+          if (mounted && gen == _provisioningGen) {
             setState(() => _provisioningStep = step);
           }
         },
       );
+      if (!mounted || gen != _provisioningGen) return;
 
       final config = await SupabaseManagementService.provisionAndSetupProject(
         accessToken: token,
         onProgress: (step) {
-          if (mounted) {
+          if (mounted && gen == _provisioningGen) {
             setState(() => _provisioningStep = step);
           }
         },
       );
+      if (!mounted || gen != _provisioningGen) return;
 
       await UserDatabaseSyncService.instance.connectWithCredentials(
         projectUrl: config['url']!,
@@ -503,17 +666,15 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
         projectRef: config['project_ref'],
       );
 
-      if (mounted) {
+      if (mounted && gen == _provisioningGen) {
         setState(() => _isProvisioning = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('🎉 Connected to personal Supabase database successfully!')),
-        );
+        _showSuccessSnackBar('Connected to personal Supabase database successfully!');
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && gen == _provisioningGen) {
         setState(() {
           _isProvisioning = false;
-          _errorMessage = e.toString();
+          _errorMessage = _formatError(e);
         });
       }
     }
@@ -542,6 +703,7 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
       return;
     }
 
+    final gen = ++_provisioningGen;
     setState(() {
       _isProvisioning = true;
       _errorMessage = null;
@@ -552,11 +714,12 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
       final config = await SupabaseManagementService.provisionAndSetupProject(
         accessToken: token,
         onProgress: (step) {
-          if (mounted) {
+          if (mounted && gen == _provisioningGen) {
             setState(() => _provisioningStep = step);
           }
         },
       );
+      if (!mounted || gen != _provisioningGen) return;
 
       await UserDatabaseSyncService.instance.connectWithCredentials(
         projectUrl: config['url']!,
@@ -564,20 +727,18 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
         projectRef: config['project_ref'],
       );
 
-      if (mounted) {
+      if (mounted && gen == _provisioningGen) {
         setState(() {
           _isProvisioning = false;
           _tokenController.clear();
         });
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('🎉 Connected to personal Supabase database successfully!')),
-        );
+        _showSuccessSnackBar('Connected to personal Supabase database successfully!');
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && gen == _provisioningGen) {
         setState(() {
           _isProvisioning = false;
-          _errorMessage = e.toString();
+          _errorMessage = _formatError(e);
         });
       }
     }
@@ -588,13 +749,16 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
     final key = _keyController.text.trim();
 
     if (url.isEmpty || key.isEmpty) {
-      setState(() => _errorMessage = 'Both Project URL and Anon Key are required');
+      _setErrorAndScroll('Both Project URL and Anon Key are required');
       return;
     }
 
+    final gen = ++_provisioningGen;
     setState(() {
       _isProvisioning = true;
       _errorMessage = null;
+      _provisioningStep = 'Connecting to Supabase...';
+      _provisioningHint = 'Verifying your project credentials...';
     });
 
     try {
@@ -603,24 +767,358 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
         anonKey: key,
       );
 
-      if (mounted) {
+      if (mounted && gen == _provisioningGen) {
         setState(() {
           _isProvisioning = false;
           _urlController.clear();
           _keyController.clear();
         });
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Connected to Supabase successfully!')),
-        );
+        _showSuccessSnackBar('Connected to Supabase successfully!');
       }
     } catch (e) {
-      if (mounted) {
-        setState(() {
-          _isProvisioning = false;
-          _errorMessage = e.toString();
-        });
+      if (mounted && gen == _provisioningGen) {
+        setState(() => _isProvisioning = false);
+        _setErrorAndScroll(_formatError(e));
       }
     }
+  }
+
+  Widget _buildErrorBanner() {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: const Color(0xFFEF4444).withValues(alpha: 0.15),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: const Color(0xFFEF4444)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Padding(
+            padding: EdgeInsets.only(top: 1),
+            child: Icon(Icons.error_outline_rounded, color: Color(0xFFEF4444), size: 20),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: SelectableText(
+              _errorMessage!,
+              style: const TextStyle(color: Color(0xFFFCA5A5), fontSize: 13, height: 1.4),
+            ),
+          ),
+          IconButton(
+            icon: const Icon(Icons.close, size: 18, color: Color(0xFFFCA5A5)),
+            tooltip: 'Dismiss error',
+            visualDensity: VisualDensity.compact,
+            onPressed: () => setState(() => _errorMessage = null),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildProvisioningCard() {
+    return Container(
+      padding: const EdgeInsets.all(28),
+      decoration: BoxDecoration(
+        color: const Color(0xFF1E293B),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFF10B981).withValues(alpha: 0.4)),
+      ),
+      child: Column(
+        children: [
+          const CircularProgressIndicator(color: Color(0xFF10B981)),
+          const SizedBox(height: 20),
+          Text(
+            _provisioningStep,
+            style: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w600),
+            textAlign: TextAlign.center,
+          ),
+          if (_provisioningHint.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text(
+              _provisioningHint,
+              style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 12, height: 1.4),
+              textAlign: TextAlign.center,
+            ),
+          ],
+          const SizedBox(height: 16),
+          TextButton.icon(
+            onPressed: _cancelProvisioning,
+            icon: const Icon(Icons.close, size: 16),
+            label: const Text('Cancel'),
+            style: TextButton.styleFrom(foregroundColor: const Color(0xFFCBD5E1)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSsoCard() {
+    return Container(
+      padding: const EdgeInsets.all(24),
+      decoration: BoxDecoration(
+        color: const Color(0xFF1E293B),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFF10B981), width: 1.5),
+        boxShadow: [
+          BoxShadow(
+            color: const Color(0xFF10B981).withValues(alpha: 0.15),
+            blurRadius: 16,
+            spreadRadius: 1,
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Row(
+            children: [
+              Icon(Icons.bolt_rounded, color: Color(0xFF10B981), size: 24),
+              SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  '1-Click Sign in with Supabase (SSO)',
+                  style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Text(
+            _isWeb
+                ? 'Continue to Supabase and sign in with Google or GitHub. You will be redirected back here automatically while your personal free database is set up.'
+                : 'Click below to open your browser and sign in with Google or GitHub. The app will automatically connect and provision your personal free database.',
+            style: const TextStyle(color: Color(0xFFCBD5E1), fontSize: 13, height: 1.4),
+          ),
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: const Color(0xFF0F172A),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: const Color(0xFF334155)),
+            ),
+            child: const Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('• ', style: TextStyle(color: Color(0xFF38BDF8), fontWeight: FontWeight.bold, fontSize: 14)),
+                    Expanded(
+                      child: Text(
+                        'Type "WTT Organizer" as organization name if no organizations exist.',
+                        style: TextStyle(color: Color(0xFF94A3B8), fontSize: 13, height: 1.4),
+                      ),
+                    ),
+                  ],
+                ),
+                SizedBox(height: 8),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('• ', style: TextStyle(color: Color(0xFF38BDF8), fontWeight: FontWeight.bold, fontSize: 14)),
+                    Expanded(
+                      child: Text(
+                        'An existing organization is preselected automatically.',
+                        style: TextStyle(color: Color(0xFF94A3B8), fontSize: 13, height: 1.4),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 20),
+          Row(
+            children: [
+              Expanded(
+                child: ElevatedButton.icon(
+                  onPressed: () => _handleOAuthLogin(autoLaunch: true),
+                  icon: Icon(
+                    _isWeb ? Icons.login_rounded : Icons.open_in_browser_rounded,
+                    size: 20,
+                  ),
+                  label: Text(
+                    _isWeb ? 'Sign in with Supabase' : 'Sign in in Browser',
+                    style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
+                  ),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF10B981),
+                    foregroundColor: const Color(0xFF0F172A),
+                    padding: const EdgeInsets.symmetric(vertical: 16),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                  ),
+                ),
+              ),
+              if (!_isWeb) ...[
+                const SizedBox(width: 12),
+                ElevatedButton.icon(
+                  onPressed: _handleCopyOAuthLink,
+                  icon: const Icon(Icons.copy_rounded, size: 18),
+                  label: const Text('Copy Link'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF0F172A),
+                    foregroundColor: const Color(0xFF38BDF8),
+                    side: const BorderSide(color: Color(0xFF38BDF8), width: 1.2),
+                    padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 16),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildManualSetupSection() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        TextButton.icon(
+          onPressed: () => setState(() => _showManualSetup = !_showManualSetup),
+          icon: Icon(_showManualSetup ? Icons.expand_less : Icons.expand_more, size: 18),
+          label: Text(
+            _showManualSetup
+                ? (_isWeb ? 'Hide Project URL & Key Setup' : 'Hide Alternative Login Options')
+                : (_isWeb
+                    ? 'Alternative: Connect with Project URL & Anon Key'
+                    : 'Alternative: Personal Access Token or Custom URL'),
+          ),
+          style: TextButton.styleFrom(foregroundColor: const Color(0xFF38BDF8)),
+        ),
+        if (_showManualSetup) ...[
+          const SizedBox(height: 8),
+          if (!_isWeb) ...[
+            // Personal Access Token Setup Card
+            Container(
+              padding: const EdgeInsets.all(20),
+              decoration: BoxDecoration(
+                color: const Color(0xFF1E293B),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Personal Access Token',
+                    style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14),
+                  ),
+                  const SizedBox(height: 8),
+                  const Text(
+                    'Generate at: supabase.com/dashboard/account/tokens',
+                    style: TextStyle(color: Color(0xFF94A3B8), fontSize: 11),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _tokenController,
+                    obscureText: true,
+                    style: const TextStyle(color: Colors.white, fontSize: 13),
+                    decoration: InputDecoration(
+                      labelText: 'Token (sbp_...)',
+                      filled: true,
+                      fillColor: const Color(0xFF0F172A),
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  SizedBox(
+                    width: double.infinity,
+                    child: ElevatedButton.icon(
+                      onPressed: _handleAutoSetup,
+                      icon: const Icon(Icons.cloud_upload_outlined, size: 16),
+                      label: const Text('Provision using Token'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF334155),
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
+
+          // Custom URL & Key Setup Card
+          Container(
+            padding: const EdgeInsets.all(20),
+            decoration: BoxDecoration(
+              color: const Color(0xFF1E293B),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Existing Project URL & Anon Key',
+                  style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14),
+                ),
+                const SizedBox(height: 6),
+                const Text(
+                  'Find these in Supabase Dashboard → Project Settings → API.',
+                  style: TextStyle(color: Color(0xFF94A3B8), fontSize: 12),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _urlController,
+                  keyboardType: TextInputType.url,
+                  textInputAction: TextInputAction.next,
+                  style: const TextStyle(color: Colors.white, fontSize: 13),
+                  decoration: InputDecoration(
+                    labelText: 'Supabase Project URL',
+                    hintText: 'https://xxxxxxxx.supabase.co',
+                    filled: true,
+                    fillColor: const Color(0xFF0F172A),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _keyController,
+                  obscureText: _obscureAnonKey,
+                  textInputAction: TextInputAction.done,
+                  onSubmitted: (_) => _handleManualConnect(),
+                  style: const TextStyle(color: Colors.white, fontSize: 13),
+                  decoration: InputDecoration(
+                    labelText: 'Supabase Anon Key',
+                    filled: true,
+                    fillColor: const Color(0xFF0F172A),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                    suffixIcon: IconButton(
+                      icon: Icon(
+                        _obscureAnonKey ? Icons.visibility_outlined : Icons.visibility_off_outlined,
+                        color: const Color(0xFF94A3B8),
+                        size: 20,
+                      ),
+                      tooltip: _obscureAnonKey ? 'Show anon key' : 'Hide anon key',
+                      onPressed: () => setState(() => _obscureAnonKey = !_obscureAnonKey),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton.icon(
+                    onPressed: _handleManualConnect,
+                    icon: const Icon(Icons.link, size: 16),
+                    label: const Text('Connect with URL & Key'),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFF334155),
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ],
+    );
   }
 
   @override
@@ -640,6 +1138,7 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
           final lastSync = UserDatabaseSyncService.instance.lastSyncTime;
 
           return SingleChildScrollView(
+            controller: _scrollController,
             padding: const EdgeInsets.all(24),
             child: Center(
               child: ConstrainedBox(
@@ -647,282 +1146,40 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    // Status Card (State-driven for Paused, Syncing, Error, Idle, and Disconnected)
-                    _buildStatusCard(context, status, isConnected, lastSync),
-
-                    if (isConnected) ...[
+                    if (_isProvisioning) ...[
+                      if (_errorMessage != null) ...[
+                        _buildErrorBanner(),
+                        const SizedBox(height: 20),
+                      ],
+                      _buildProvisioningCard(),
+                    ] else if (isConnected) ...[
+                      _buildStatusCard(context, status, isConnected, lastSync),
                       const SizedBox(height: 16),
                       _buildKeepaliveCard(context),
-                    ],
-
-                    const SizedBox(height: 24),
-
-                    if (_errorMessage != null) ...[
-                      Container(
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFEF4444).withValues(alpha: 0.15),
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: const Color(0xFFEF4444)),
-                        ),
-                        child: Text(
-                          _errorMessage!,
-                          style: const TextStyle(color: Color(0xFFFCA5A5), fontSize: 13),
-                        ),
-                      ),
-                      const SizedBox(height: 20),
-                    ],
-
-                    if (_isProvisioning) ...[
-                      Container(
-                        padding: const EdgeInsets.all(28),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF1E293B),
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: const Color(0xFF10B981).withValues(alpha: 0.4)),
-                        ),
-                        child: Column(
-                          children: [
-                            const CircularProgressIndicator(color: Color(0xFF10B981)),
-                            const SizedBox(height: 20),
-                            Text(
-                              _provisioningStep,
-                              style: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w600),
-                              textAlign: TextAlign.center,
-                            ),
-                          ],
-                        ),
-                      ),
-                    ] else if (!isConnected) ...[
-                      // 1-Click SSO Card (Primary Action)
-                      Container(
-                        padding: const EdgeInsets.all(24),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF1E293B),
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: const Color(0xFF10B981), width: 1.5),
-                          boxShadow: [
-                            BoxShadow(
-                              color: const Color(0xFF10B981).withValues(alpha: 0.15),
-                              blurRadius: 16,
-                              spreadRadius: 1,
-                            ),
-                          ],
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Row(
-                              children: [
-                                Icon(Icons.bolt_rounded, color: Color(0xFF10B981), size: 24),
-                                SizedBox(width: 10),
-                                Text(
-                                  '1-Click Sign in with Supabase (SSO)',
-                                  style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 10),
-                            const Text(
-                              'Click below to open your browser and sign in with Google or GitHub. The app will automatically connect and provision your personal free database.',
-                              style: TextStyle(color: Color(0xFFCBD5E1), fontSize: 13, height: 1.4),
-                            ),
-                            const SizedBox(height: 12),
-                            Container(
-                              padding: const EdgeInsets.all(14),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFF0F172A),
-                                borderRadius: BorderRadius.circular(8),
-                                border: Border.all(color: const Color(0xFF334155)),
-                              ),
-                              child: const Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Row(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Text('• ', style: TextStyle(color: Color(0xFF38BDF8), fontWeight: FontWeight.bold, fontSize: 14)),
-                                      Expanded(
-                                        child: Text(
-                                          'Type "WTT Organizer" as organization name if no organizations exist.',
-                                          style: TextStyle(color: Color(0xFF94A3B8), fontSize: 13, height: 1.4),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                  SizedBox(height: 8),
-                                  Row(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Text('• ', style: TextStyle(color: Color(0xFF38BDF8), fontWeight: FontWeight.bold, fontSize: 14)),
-                                      Expanded(
-                                        child: Text(
-                                          'Already existing organization is preselected automatically.',
-                                          style: TextStyle(color: Color(0xFF94A3B8), fontSize: 13, height: 1.4),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ],
-                              ),
-                            ),
-                            const SizedBox(height: 20),
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: ElevatedButton.icon(
-                                    onPressed: () => _handleOAuthLogin(autoLaunch: true),
-                                    icon: const Icon(Icons.open_in_browser_rounded, size: 20),
-                                    label: const Text(
-                                      'Sign in in Browser',
-                                      style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
-                                    ),
-                                    style: ElevatedButton.styleFrom(
-                                      backgroundColor: const Color(0xFF10B981),
-                                      foregroundColor: Colors.white,
-                                      padding: const EdgeInsets.symmetric(vertical: 16),
-                                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 12),
-                                ElevatedButton.icon(
-                                  onPressed: _handleCopyOAuthLink,
-                                  icon: const Icon(Icons.copy_rounded, size: 18),
-                                  label: const Text('Copy Link'),
-                                  style: ElevatedButton.styleFrom(
-                                    backgroundColor: const Color(0xFF0F172A),
-                                    foregroundColor: const Color(0xFF38BDF8),
-                                    side: const BorderSide(color: Color(0xFF38BDF8), width: 1.2),
-                                    padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 16),
-                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ],
-                        ),
-                      ),
-
-                      const SizedBox(height: 20),
-
-                      // Manual Options Accordion
-                      TextButton.icon(
-                        onPressed: () => setState(() => _showManualSetup = !_showManualSetup),
-                        icon: Icon(_showManualSetup ? Icons.expand_less : Icons.expand_more, size: 18),
-                        label: Text(_showManualSetup ? 'Hide Alternative Login Options' : 'Alternative: Personal Access Token or Custom URL'),
-                        style: TextButton.styleFrom(foregroundColor: const Color(0xFF38BDF8)),
-                      ),
-
-                      if (_showManualSetup) ...[
-                        const SizedBox(height: 8),
-                        // Personal Access Token Setup Card
-                        Container(
-                          padding: const EdgeInsets.all(20),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFF1E293B),
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              const Text(
-                                'Personal Access Token',
-                                style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14),
-                              ),
-                              const SizedBox(height: 8),
-                              const Text(
-                                'Generate at: supabase.com/dashboard/account/tokens',
-                                style: TextStyle(color: Color(0xFF94A3B8), fontSize: 11),
-                              ),
-                              const SizedBox(height: 12),
-                              TextField(
-                                controller: _tokenController,
-                                obscureText: true,
-                                style: const TextStyle(color: Colors.white, fontSize: 13),
-                                decoration: InputDecoration(
-                                  labelText: 'Token (sbp_...)',
-                                  filled: true,
-                                  fillColor: const Color(0xFF0F172A),
-                                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                                ),
-                              ),
-                              const SizedBox(height: 12),
-                              SizedBox(
-                                width: double.infinity,
-                                child: ElevatedButton.icon(
-                                  onPressed: _handleAutoSetup,
-                                  icon: const Icon(Icons.cloud_upload_outlined, size: 16),
-                                  label: const Text('Provision using Token'),
-                                  style: ElevatedButton.styleFrom(
-                                    backgroundColor: const Color(0xFF334155),
-                                    foregroundColor: Colors.white,
-                                    padding: const EdgeInsets.symmetric(vertical: 12),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-
-                        const SizedBox(height: 12),
-
-                        // Custom URL & Key Setup Card
-                        Container(
-                          padding: const EdgeInsets.all(20),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFF1E293B),
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              const Text(
-                                'Existing Project URL & Anon Key',
-                                style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14),
-                              ),
-                              const SizedBox(height: 12),
-                              TextField(
-                                controller: _urlController,
-                                style: const TextStyle(color: Colors.white, fontSize: 13),
-                                decoration: InputDecoration(
-                                  labelText: 'Supabase Project URL',
-                                  hintText: 'https://xxxxxxxx.supabase.co',
-                                  filled: true,
-                                  fillColor: const Color(0xFF0F172A),
-                                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                                ),
-                              ),
-                              const SizedBox(height: 12),
-                              TextField(
-                                controller: _keyController,
-                                obscureText: true,
-                                style: const TextStyle(color: Colors.white, fontSize: 13),
-                                decoration: InputDecoration(
-                                  labelText: 'Supabase Anon Key',
-                                  filled: true,
-                                  fillColor: const Color(0xFF0F172A),
-                                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                                ),
-                              ),
-                              const SizedBox(height: 12),
-                              SizedBox(
-                                width: double.infinity,
-                                child: ElevatedButton.icon(
-                                  onPressed: _handleManualConnect,
-                                  icon: const Icon(Icons.link, size: 16),
-                                  label: const Text('Connect with URL & Key'),
-                                  style: ElevatedButton.styleFrom(
-                                    backgroundColor: const Color(0xFF334155),
-                                    foregroundColor: Colors.white,
-                                    padding: const EdgeInsets.symmetric(vertical: 12),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
+                      if (_errorMessage != null) ...[
+                        const SizedBox(height: 20),
+                        _buildErrorBanner(),
                       ],
+                    ] else if (_isWeb) ...[
+                      if (_errorMessage != null) ...[
+                        _buildErrorBanner(),
+                        const SizedBox(height: 20),
+                      ],
+                      _buildSsoCard(),
+                      const SizedBox(height: 20),
+                      _buildStatusCard(context, status, isConnected, lastSync),
+                      const SizedBox(height: 16),
+                      _buildManualSetupSection(),
+                    ] else ...[
+                      _buildStatusCard(context, status, isConnected, lastSync),
+                      const SizedBox(height: 24),
+                      if (_errorMessage != null) ...[
+                        _buildErrorBanner(),
+                        const SizedBox(height: 20),
+                      ],
+                      _buildSsoCard(),
+                      const SizedBox(height: 20),
+                      _buildManualSetupSection(),
                     ],
                   ],
                 ),
@@ -960,20 +1217,26 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
       return;
     }
 
+    final gen = ++_provisioningGen;
     setState(() {
       _isProvisioning = true;
       _errorMessage = null;
       _provisioningStep = 'Exchanging authorization code...';
+      _provisioningHint = 'Setting up your personal Supabase project.';
     });
 
     try {
       final token = await SupabaseManagementService.exchangeCodeForAccessToken(code);
+      if (!mounted || gen != _provisioningGen) return;
       final config = await SupabaseManagementService.provisionAndSetupProject(
         accessToken: token,
         onProgress: (step) {
-          if (mounted) setState(() => _provisioningStep = step);
+          if (mounted && gen == _provisioningGen) {
+            setState(() => _provisioningStep = step);
+          }
         },
       );
+      if (!mounted || gen != _provisioningGen) return;
 
       await UserDatabaseSyncService.instance.connectWithCredentials(
         projectUrl: config['url']!,
@@ -981,17 +1244,15 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
         projectRef: config['project_ref'],
       );
 
-      if (mounted) {
+      if (mounted && gen == _provisioningGen) {
         setState(() => _isProvisioning = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('🎉 Connected to personal Supabase database successfully!')),
-        );
+        _showSuccessSnackBar('Connected to personal Supabase database successfully!');
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && gen == _provisioningGen) {
         setState(() {
           _isProvisioning = false;
-          _errorMessage = e.toString();
+          _errorMessage = _formatError(e);
         });
       }
     }
