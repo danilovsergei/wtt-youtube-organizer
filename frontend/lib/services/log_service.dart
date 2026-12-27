@@ -84,6 +84,13 @@ class LogService extends ChangeNotifier {
     serverLogsProvider = null;
   }
 
+  static String platformLabelFor({required bool isWeb}) =>
+      isWeb ? 'web' : Platform.operatingSystem;
+
+  static String platformSummaryFor({required bool isWeb}) => isWeb
+      ? 'web (browser)'
+      : '${Platform.operatingSystem} (${Platform.operatingSystemVersion})';
+
   /// Initializes rolling on-disk session logs, rotating the prior session file cleanly.
   Future<void> initialize({Directory? logDirectory}) async {
     if (kIsWeb && logDirectory == null) return;
@@ -109,7 +116,7 @@ class LogService extends ChangeNotifier {
 
       final header = StringBuffer()
         ..writeln('=== WTT Session Started: ${DateTime.now().toUtc().toIso8601String()} ===')
-        ..writeln('=== OS: ${Platform.operatingSystem} (${Platform.operatingSystemVersion}) ===');
+        ..writeln('=== OS: ${platformSummaryFor(isWeb: kIsWeb)} ===');
       for (final earlyEntry in _logs) {
         header.writeln(earlyEntry.toString());
       }
@@ -160,7 +167,7 @@ class LogService extends ChangeNotifier {
         final raw = StringBuffer()
           ..writeln('Timestamp: ${DateTime.now().toUtc().toIso8601String()}')
           ..writeln('Source: $source')
-          ..writeln('OS: ${Platform.operatingSystem} (${Platform.operatingSystemVersion})')
+          ..writeln('OS: ${platformSummaryFor(isWeb: kIsWeb)}')
           ..writeln('Error: $error')
           ..writeln('StackTrace:')
           ..writeln(stack?.toString() ?? '<none>');
@@ -332,7 +339,7 @@ class LogService extends ChangeNotifier {
     buffer.writeln('==================================================');
     buffer.writeln('📋 WTT Organizer Diagnostics Report');
     buffer.writeln('📅 Generated: ${DateTime.now().toUtc().toIso8601String()}');
-    buffer.writeln('💻 OS: ${Platform.operatingSystem} (${Platform.operatingSystemVersion})');
+    buffer.writeln('💻 OS: ${platformSummaryFor(isWeb: kIsWeb)}');
     buffer.writeln('🔢 Total Log Entries: ${_logs.length}');
     buffer.writeln('==================================================');
   }
@@ -424,30 +431,32 @@ class LogService extends ChangeNotifier {
       buffer.writeln(entry.toString());
     }
 
-    try {
-      List<String> serverLogs = const <String>[];
-      var serverLabel = '${ProxyDiscoveryService.instance.serverHost ?? '127.0.0.1'}:${ProxyDiscoveryService.instance.serverHttpPort}';
-      if (serverLogsProvider != null) {
-        serverLogs = await serverLogsProvider!();
-        serverLabel = 'mock';
-      } else {
-        final uri = Uri.parse('http://$serverLabel/api/logs');
-        final resp = await http.get(uri).timeout(const Duration(milliseconds: 1500));
-        if (resp.statusCode == 200) {
-          final json = jsonDecode(resp.body) as Map<String, dynamic>;
-          serverLogs = (json['logs'] as List<dynamic>?)?.cast<String>() ?? [];
+    if (!kIsWeb || serverLogsProvider != null) {
+      try {
+        List<String> serverLogs = const <String>[];
+        var serverLabel = '${ProxyDiscoveryService.instance.serverHost ?? '127.0.0.1'}:${ProxyDiscoveryService.instance.serverHttpPort}';
+        if (serverLogsProvider != null) {
+          serverLogs = await serverLogsProvider!();
+          serverLabel = 'mock';
+        } else {
+          final uri = Uri.parse('http://$serverLabel/api/logs');
+          final resp = await http.get(uri).timeout(const Duration(milliseconds: 1500));
+          if (resp.statusCode == 200) {
+            final json = jsonDecode(resp.body) as Map<String, dynamic>;
+            serverLogs = (json['logs'] as List<dynamic>?)?.cast<String>() ?? [];
+          }
         }
-      }
-      if (serverLogs.isNotEmpty) {
-        buffer.writeln();
-        buffer.writeln('==================================================');
-        buffer.writeln('📡 Streaming Server Live Activity Logs ($serverLabel)');
-        buffer.writeln('==================================================');
-        for (final l in serverLogs) {
-          buffer.writeln(l);
+        if (serverLogs.isNotEmpty) {
+          buffer.writeln();
+          buffer.writeln('==================================================');
+          buffer.writeln('📡 Streaming Server Live Activity Logs ($serverLabel)');
+          buffer.writeln('==================================================');
+          for (final l in serverLogs) {
+            buffer.writeln(l);
+          }
         }
-      }
-    } catch (_) {}
+      } catch (_) {}
+    }
 
     return buffer.toString();
   }
@@ -459,7 +468,7 @@ class LogService extends ChangeNotifier {
         Uri.parse('https://dpaste.org/api/'),
         body: {
           'content': content,
-          'title': title ?? 'WTT Organizer Logs (${Platform.operatingSystem})',
+          'title': title ?? 'WTT Organizer Logs (${platformLabelFor(isWeb: kIsWeb)})',
           'expiry_days': '7',
           'syntax': 'text',
         },

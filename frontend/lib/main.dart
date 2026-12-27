@@ -1091,6 +1091,7 @@ class FilterController extends ChangeNotifier {
 
 final filterController = FilterController();
 final ValueNotifier<bool> isFullscreenNotifier = ValueNotifier(false);
+final ValueNotifier<bool> isBrowserFullscreenNotifier = ValueNotifier(false);
 
 // --- Main Layout ---
 
@@ -1099,6 +1100,23 @@ class MainScreen extends StatefulWidget {
 
   @override
   State<MainScreen> createState() => _MainScreenState();
+}
+
+void _toggleAppFullscreen() {
+  FullscreenService.toggleFullscreen(
+    (isFullscreen) {
+      isFullscreenNotifier.value = isFullscreen;
+      isBrowserFullscreenNotifier.value = FullscreenService.isBrowserFullscreen;
+    },
+    currentFullscreen: isFullscreenNotifier.value,
+  );
+}
+
+void _exitAppFullscreen() {
+  FullscreenService.exitFullscreen((_) {
+    isFullscreenNotifier.value = false;
+    isBrowserFullscreenNotifier.value = false;
+  });
 }
 
 class _MainScreenState extends State<MainScreen> {
@@ -1113,21 +1131,26 @@ class _MainScreenState extends State<MainScreen> {
     super.initState();
     HardwareKeyboard.instance.addHandler(_handleKeyEvent);
     isFullscreenNotifier.addListener(_onFullscreenChanged);
+    FullscreenService.attachFullscreenListener((isActive) {
+      isBrowserFullscreenNotifier.value = isActive;
+      if (!isActive && isFullscreenNotifier.value) {
+        isFullscreenNotifier.value = false;
+      }
+    });
   }
 
   @override
   void dispose() {
+    FullscreenService.detachFullscreenListener();
     isFullscreenNotifier.removeListener(_onFullscreenChanged);
     HardwareKeyboard.instance.removeHandler(_handleKeyEvent);
     _resizingNotifier.dispose();
     super.dispose();
   }
 
-  void _handleFullscreenToggle() {
-    FullscreenService.toggleFullscreen((isFullscreen) {
-      isFullscreenNotifier.value = isFullscreen;
-    });
-  }
+  void _handleFullscreenToggle() => _toggleAppFullscreen();
+
+  void _handleExitFullscreen() => _exitAppFullscreen();
 
   void _onFullscreenChanged() {
     if (!isFullscreenNotifier.value) {
@@ -2496,8 +2519,8 @@ class _MainScreenState extends State<MainScreen> {
         if (TvTextFieldNavigationScope.exitFocusedTextField()) {
           return;
         }
-        if (isFullscreenNotifier.value) {
-          isFullscreenNotifier.value = false;
+        if (isFullscreenNotifier.value || isBrowserFullscreenNotifier.value) {
+          _handleExitFullscreen();
           WidgetsBinding.instance.addPostFrameCallback((_) {
             filterController.focusCurrentMatch();
           });
@@ -2513,13 +2536,12 @@ class _MainScreenState extends State<MainScreen> {
         bindings: <ShortcutActivator, VoidCallback>{
           const SingleActivator(LogicalKeyboardKey.f5): _triggerRefresh,
           const SingleActivator(LogicalKeyboardKey.keyR, control: true): _triggerRefresh,
-          const SingleActivator(LogicalKeyboardKey.keyF): _handleFullscreenToggle,
           const SingleActivator(LogicalKeyboardKey.escape, includeRepeats: false): () {
             if (TvTextFieldNavigationScope.exitFocusedTextField()) {
               return;
             }
-            if (isFullscreenNotifier.value) {
-              isFullscreenNotifier.value = false;
+            if (isFullscreenNotifier.value || isBrowserFullscreenNotifier.value) {
+              _handleExitFullscreen();
               WidgetsBinding.instance.addPostFrameCallback((_) {
                 filterController.focusCurrentMatch();
               });
@@ -4010,11 +4032,9 @@ class VideoHero extends StatefulWidget {
 }
 
 class _VideoHeroState extends State<VideoHero> {
-  void _handleFullscreenToggle() {
-    FullscreenService.toggleFullscreen((isFullscreen) {
-      isFullscreenNotifier.value = isFullscreen;
-    });
-  }
+  void _handleFullscreenToggle() => _toggleAppFullscreen();
+
+  void _handleExitFullscreen() => _exitAppFullscreen();
 
   @override
   void initState() {
@@ -4260,18 +4280,26 @@ class _VideoHeroState extends State<VideoHero> {
         }
 
         final match = filterController.selectedMatch;
-        return VideoPlayerWidget.create(
-          key: const Key('main_video_player'),
-          resizingNotifier: widget.resizingNotifier,
-          matchId: match.id,
-          youtubeId: match.youtubeId,
-          imageUrl: match.imageUrl,
-          offsetSeconds: match.offsetSeconds ?? 0,
-          matchDurationSeconds: match.durationSeconds,
-          isLive: match.isLive,
-          startSq: match.startSq,
-          onDoubleTap: _handleFullscreenToggle,
-          autoPlay: true,
+        return ValueListenableBuilder<bool>(
+          valueListenable: isBrowserFullscreenNotifier,
+          builder: (context, isBrowserFullscreen, _) {
+            return VideoPlayerWidget.create(
+              key: const Key('main_video_player'),
+              resizingNotifier: widget.resizingNotifier,
+              matchId: match.id,
+              youtubeId: match.youtubeId,
+              imageUrl: match.imageUrl,
+              offsetSeconds: match.offsetSeconds ?? 0,
+              matchDurationSeconds: match.durationSeconds,
+              isLive: match.isLive,
+              startSq: match.startSq,
+              onDoubleTap: _handleFullscreenToggle,
+              autoPlay: true,
+              isFullscreen: isFullscreenNotifier.value,
+              isBrowserFullscreen: isBrowserFullscreen,
+              onBack: _handleExitFullscreen,
+            );
+          },
         );
       },
     );

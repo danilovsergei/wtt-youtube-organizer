@@ -512,5 +512,32 @@ void main() {
         expect(badgeRect.right, lessThanOrEqualTo(playerRect.right + 1.0));
       },
     );
+
+    testWidgets(
+      'single F key press toggles fullscreen exactly once instead of double-toggling',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1280, 720);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        await tester.pumpWidget(const WttApp());
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 200));
+
+        isFullscreenNotifier.value = false;
+        await tester.pump();
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+        await tester.pump();
+        expect(isFullscreenNotifier.value, isTrue);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+        await tester.pump();
+        expect(isFullscreenNotifier.value, isFalse);
+      },
+    );
   });
 }

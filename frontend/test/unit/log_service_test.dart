@@ -1,5 +1,8 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_app/services/log_service.dart';
+import 'package:flutter_app/widgets/diagnostics_screen.dart';
 
 void main() {
   group('LogService Unit Tests', () {
@@ -15,7 +18,10 @@ void main() {
       expect(logs.length, equals(2));
       expect(logs[0].message, equals('Test message 1'));
       expect(logs[1].message, equals('Test message 2'));
-      expect(logs[0].formattedTime, matches(RegExp(r'^\d{2}:\d{2}:\d{2}\.\d{3}')));
+      expect(
+        logs[0].formattedTime,
+        matches(RegExp(r'^\d{2}:\d{2}:\d{2}\.\d{3}')),
+      );
     });
 
     test('clear() flushes all entries', () {
@@ -44,7 +50,102 @@ void main() {
       expect(logs.length, equals(LogService.maxEntries));
       // First 50 should have been dropped
       expect(logs.first.message, equals('Message 50'));
-      expect(logs.last.message, equals('Message ${LogService.maxEntries + 49}'));
+      expect(
+        logs.last.message,
+        equals('Message ${LogService.maxEntries + 49}'),
+      );
+    });
+
+    test('platform helpers return web and native labels', () {
+      expect(LogService.platformLabelFor(isWeb: true), equals('web'));
+      expect(
+        LogService.platformSummaryFor(isWeb: true),
+        equals('web (browser)'),
+      );
+      expect(LogService.platformLabelFor(isWeb: false), isNot(equals('web')));
+      expect(
+        LogService.platformSummaryFor(isWeb: false),
+        isNot(equals('web (browser)')),
+      );
+    });
+  });
+
+  group('DiagnosticsScreen', () {
+    void mockClipboard(WidgetTester tester, void Function(String?) onCopy) {
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method == 'Clipboard.setData') {
+            onCopy((call.arguments as Map)['text'] as String?);
+          }
+          return null;
+        },
+      );
+      addTearDown(() {
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          null,
+        );
+      });
+    }
+
+    setUp(LogService.instance.clear);
+    tearDown(LogService.instance.clear);
+
+    testWidgets(
+      'Web shows primary Copy Logs button with Copied! state and own SnackBar',
+      (WidgetTester tester) async {
+        String? copiedText;
+        mockClipboard(tester, (text) => copiedText = text);
+
+        LogService.instance.log('[WTT_WEB_PLAYER] web diagnostics entry');
+        // Pump without an external Scaffold to match production MaterialPageRoute.
+        await tester.pumpWidget(
+          const MaterialApp(home: DiagnosticsScreen(isWeb: true)),
+        );
+        await tester.pump();
+
+        expect(find.text('WEB'), findsOneWidget);
+        expect(find.text('Share Link'), findsNothing);
+        expect(find.byKey(const Key('share_logs_button')), findsNothing);
+        expect(find.byKey(const Key('copy_logs_button')), findsOneWidget);
+        expect(find.text('Copy Logs'), findsOneWidget);
+
+        await tester.tap(find.byKey(const Key('copy_logs_button')));
+        await tester.pump();
+
+        expect(copiedText, contains('[WTT_WEB_PLAYER] web diagnostics entry'));
+        expect(find.text('Copied!'), findsOneWidget);
+        expect(find.byIcon(Icons.check), findsOneWidget);
+        expect(find.text('Logs copied to clipboard'), findsOneWidget);
+
+        await tester.pump(const Duration(seconds: 2));
+        expect(find.text('Copy Logs'), findsOneWidget);
+        expect(find.byIcon(Icons.copy), findsOneWidget);
+      },
+    );
+
+    testWidgets('Native shows Share Link and Copy Logs icon button', (
+      WidgetTester tester,
+    ) async {
+      String? copiedText;
+      mockClipboard(tester, (text) => copiedText = text);
+
+      LogService.instance.log('[WTT_PLAYER] native diagnostics entry');
+      await tester.pumpWidget(
+        const MaterialApp(home: DiagnosticsScreen(isWeb: false)),
+      );
+      await tester.pump();
+
+      expect(find.byKey(const Key('share_logs_button')), findsOneWidget);
+      expect(find.text('Share Link'), findsOneWidget);
+      expect(find.byKey(const Key('copy_logs_button')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('copy_logs_button')));
+      await tester.pump();
+
+      expect(copiedText, contains('[WTT_PLAYER] native diagnostics entry'));
+      expect(find.text('Logs copied to clipboard'), findsOneWidget);
     });
   });
 }

@@ -148,6 +148,9 @@ VideoPlayerWidget createVideoPlayer({
   int? startSq,
   required void Function() onDoubleTap,
   bool autoPlay = true,
+  bool isFullscreen = false,
+  bool isBrowserFullscreen = false,
+  VoidCallback? onBack,
   void Function(Duration position)? onSeek,
 }) {
   return _DesktopVideoPlayerWidget(
@@ -162,6 +165,9 @@ VideoPlayerWidget createVideoPlayer({
     startSq: startSq,
     onDoubleTap: onDoubleTap,
     autoPlay: autoPlay,
+    isFullscreen: isFullscreen,
+    isBrowserFullscreen: isBrowserFullscreen,
+    onBack: onBack,
     onSeek: onSeek,
   );
 }
@@ -181,6 +187,9 @@ class _DesktopVideoPlayerWidget extends VideoPlayerWidget {
     super.startSq,
     required super.onDoubleTap,
     super.autoPlay = true,
+    super.isFullscreen = false,
+    super.isBrowserFullscreen = false,
+    super.onBack,
     super.onSeek,
   });
 

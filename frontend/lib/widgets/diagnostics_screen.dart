@@ -1,13 +1,17 @@
-import 'dart:io';
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import '../services/log_service.dart';
 import 'tv_focusable.dart';
 
 class DiagnosticsScreen extends StatefulWidget {
   final VoidCallback? onClose;
+  final bool isWeb;
 
-  const DiagnosticsScreen({super.key, this.onClose});
+  const DiagnosticsScreen({super.key, this.onClose, this.isWeb = kIsWeb});
 
   @override
   State<DiagnosticsScreen> createState() => _DiagnosticsScreenState();
@@ -17,6 +21,8 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
   final ScrollController _scrollController = ScrollController();
   final bool _autoScroll = true;
   bool _isUploading = false;
+  bool _justCopied = false;
+  Timer? _copiedResetTimer;
   String? _filterQuery;
   String _activeFilter = 'All';
 
@@ -28,20 +34,64 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
 
   @override
   void dispose() {
+    _copiedResetTimer?.cancel();
     LogService.instance.removeListener(_onLogsUpdated);
     _scrollController.dispose();
     super.dispose();
   }
 
   void _onLogsUpdated() {
-    if (mounted) {
-      setState(() {});
-      if (_autoScroll && _scrollController.hasClients) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (_scrollController.hasClients) {
-            _scrollController.jumpTo(_scrollController.position.maxScrollExtent);
-          }
+    if (!mounted) return;
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        setState(() {});
+        if (_autoScroll && _scrollController.hasClients) {
+          _scrollController.jumpTo(_scrollController.position.maxScrollExtent);
+        }
+      });
+      return;
+    }
+    setState(() {});
+    if (_autoScroll && _scrollController.hasClients) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_scrollController.hasClients) {
+          _scrollController.jumpTo(_scrollController.position.maxScrollExtent);
+        }
+      });
+    }
+  }
+
+  Future<void> _handleCopyLogs() async {
+    try {
+      final text = LogService.instance.exportFormattedLogs();
+      await LogService.instance.copyToClipboard(text);
+      if (mounted) {
+        _copiedResetTimer?.cancel();
+        setState(() => _justCopied = true);
+        _copiedResetTimer = Timer(const Duration(seconds: 2), () {
+          if (mounted) setState(() => _justCopied = false);
         });
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            const SnackBar(
+              content: Text('Logs copied to clipboard'),
+              duration: Duration(seconds: 2),
+            ),
+          );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: Text('Failed to copy logs: $e'),
+              backgroundColor: Colors.red[800],
+            ),
+          );
       }
     }
   }
@@ -80,7 +130,11 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
             SizedBox(width: 10),
             Text(
               'Logs Uploaded Successfully',
-              style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold),
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: 18,
+                fontWeight: FontWeight.bold,
+              ),
             ),
           ],
         ),
@@ -108,7 +162,10 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
               ),
               const SizedBox(height: 16),
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 8,
+                ),
                 decoration: BoxDecoration(
                   color: const Color(0xFF0D1319),
                   borderRadius: BorderRadius.circular(8),
@@ -131,15 +188,30 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
             icon: const Icon(Icons.copy, size: 18),
             label: const Text('Copy Link'),
             onPressed: () async {
-              await LogService.instance.copyToClipboard(url);
-              if (context.mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    content: Text('Link copied to clipboard!'),
-                    duration: Duration(seconds: 2),
-                  ),
-                );
-                Navigator.of(context).pop();
+              try {
+                await LogService.instance.copyToClipboard(url);
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context)
+                    ..hideCurrentSnackBar()
+                    ..showSnackBar(
+                      const SnackBar(
+                        content: Text('Link copied to clipboard!'),
+                        duration: Duration(seconds: 2),
+                      ),
+                    );
+                  Navigator.of(context).pop();
+                }
+              } catch (e) {
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context)
+                    ..hideCurrentSnackBar()
+                    ..showSnackBar(
+                      SnackBar(
+                        content: Text('Failed to copy link: $e'),
+                        backgroundColor: Colors.red[800],
+                      ),
+                    );
+                }
               }
             },
           ),
@@ -156,7 +228,9 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
   }
 
   Color _getLogColor(String msg) {
-    if (msg.contains('EXCEPTION') || msg.contains('error') || msg.contains('Failed')) {
+    if (msg.contains('EXCEPTION') ||
+        msg.contains('error') ||
+        msg.contains('Failed')) {
       return const Color(0xFFFF5252);
     }
     if (msg.contains('[AV_SYNC]')) {
@@ -165,7 +239,7 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
     if (msg.contains('[MPV]')) {
       return const Color(0xFF69F0AE);
     }
-    if (msg.contains('[WTT_PLAYER]')) {
+    if (msg.contains('[WTT_PLAYER]') || msg.contains('[WTT_WEB_PLAYER]')) {
       return const Color(0xFFFFD740);
     }
     return Colors.white70;
@@ -175,8 +249,14 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
   Widget build(BuildContext context) {
     final allLogs = LogService.instance.logs;
     final filteredLogs = allLogs.where((entry) {
-      if (_activeFilter == 'MPV' && !entry.message.contains('[MPV]')) return false;
-      if (_activeFilter == 'A/V Sync' && !entry.message.contains('[AV_SYNC]')) return false;
+      if (_activeFilter == 'MPV' &&
+          !(entry.message.contains('[MPV]') ||
+              entry.message.contains('[WTT_WEB_PLAYER]'))) {
+        return false;
+      }
+      if (_activeFilter == 'A/V Sync' && !entry.message.contains('[AV_SYNC]')) {
+        return false;
+      }
       if (_activeFilter == 'Errors' &&
           !(entry.message.contains('error') ||
               entry.message.contains('EXCEPTION') ||
@@ -184,14 +264,16 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
         return false;
       }
       if (_filterQuery != null && _filterQuery!.isNotEmpty) {
-        return entry.message.toLowerCase().contains(_filterQuery!.toLowerCase());
+        return entry.message.toLowerCase().contains(
+          _filterQuery!.toLowerCase(),
+        );
       }
       return true;
     }).toList();
 
-    return Container(
-      color: const Color(0xFF090D12),
-      child: SafeArea(
+    return Scaffold(
+      backgroundColor: const Color(0xFF090D12),
+      body: SafeArea(
         child: Column(
           children: [
             // Header Bar
@@ -207,19 +289,32 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
                   const SizedBox(width: 8),
                   const Text(
                     'Diagnostics & Logs',
-                    style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold),
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 18,
+                      fontWeight: FontWeight.bold,
+                    ),
                   ),
                   const Spacer(),
                   // Device Badge
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 4,
+                    ),
                     decoration: BoxDecoration(
                       color: const Color(0xFF223649),
                       borderRadius: BorderRadius.circular(6),
                     ),
                     child: Text(
-                      Platform.operatingSystem.toUpperCase(),
-                      style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
+                      LogService.platformLabelFor(
+                        isWeb: widget.isWeb,
+                      ).toUpperCase(),
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -244,51 +339,132 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
               color: const Color(0xFF0D1319),
               child: Row(
                 children: [
-                  _buildFilterChip('All'),
-                  const SizedBox(width: 6),
-                  _buildFilterChip('A/V Sync'),
-                  const SizedBox(width: 6),
-                  _buildFilterChip('MPV'),
-                  const SizedBox(width: 6),
-                  _buildFilterChip('Errors'),
-                  const Spacer(),
-                  // Upload & Share Button
-                  TvFocusable(
-                    borderRadius: BorderRadius.circular(8),
-                    onTap: () {
-                      if (!_isUploading) {
-                        _handleUpload();
-                      }
-                    },
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF0D7FF2),
-                        borderRadius: BorderRadius.circular(8),
+                  Expanded(
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          _buildFilterChip('All'),
+                          const SizedBox(width: 6),
+                          _buildFilterChip('A/V Sync'),
+                          const SizedBox(width: 6),
+                          _buildFilterChip('MPV'),
+                          const SizedBox(width: 6),
+                          _buildFilterChip('Errors'),
+                        ],
                       ),
-                      child: _isUploading
-                          ? const SizedBox(
-                              width: 16,
-                              height: 16,
-                              child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
-                            )
-                          : Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: const [
-                                Icon(Icons.cloud_upload, color: Colors.white, size: 16),
-                                SizedBox(width: 6),
-                                Text(
-                                  'Share Link',
-                                  style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
-                                ),
-                              ],
-                            ),
                     ),
                   ),
                   const SizedBox(width: 8),
+                  if (widget.isWeb)
+                    ElevatedButton.icon(
+                      key: const Key('copy_logs_button'),
+                      onPressed: _handleCopyLogs,
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: _justCopied
+                            ? const Color(0xFF2E7D32)
+                            : const Color(0xFF0D7FF2),
+                        foregroundColor: Colors.white,
+                        overlayColor: Colors.white.withValues(alpha: 0.16),
+                        elevation: 0,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 10,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        enabledMouseCursor: SystemMouseCursors.click,
+                      ),
+                      icon: Icon(
+                        _justCopied ? Icons.check : Icons.copy,
+                        size: 16,
+                      ),
+                      label: Text(
+                        _justCopied ? 'Copied!' : 'Copy Logs',
+                        style: const TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 13,
+                        ),
+                      ),
+                    )
+                  else ...[
+                    IconButton(
+                      key: const Key('copy_logs_button'),
+                      icon: Icon(
+                        _justCopied ? Icons.check : Icons.copy,
+                        color: _justCopied
+                            ? const Color(0xFF69F0AE)
+                            : Colors.white70,
+                        size: 18,
+                      ),
+                      tooltip: _justCopied ? 'Copied!' : 'Copy Logs',
+                      onPressed: _handleCopyLogs,
+                    ),
+                    const SizedBox(width: 6),
+                    // Upload & Share Button
+                    TvFocusable(
+                      key: const Key('share_logs_button'),
+                      borderRadius: BorderRadius.circular(8),
+                      onTap: () {
+                        if (!_isUploading) {
+                          _handleUpload();
+                        }
+                      },
+                      child: Material(
+                        color: const Color(0xFF0D7FF2),
+                        borderRadius: BorderRadius.circular(8),
+                        child: InkWell(
+                          canRequestFocus: false,
+                          borderRadius: BorderRadius.circular(8),
+                          mouseCursor: SystemMouseCursors.click,
+                          onTap: _isUploading ? null : _handleUpload,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 8,
+                            ),
+                            child: _isUploading
+                                ? const SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(
+                                      color: Colors.white,
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.cloud_upload,
+                                        color: Colors.white,
+                                        size: 16,
+                                      ),
+                                      SizedBox(width: 6),
+                                      Text(
+                                        'Share Link',
+                                        style: TextStyle(
+                                          color: Colors.white,
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 13,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(width: 8),
                   // Clear Button
                   IconButton(
-                    icon: const Icon(Icons.delete_outline, color: Colors.grey, size: 20),
+                    icon: const Icon(
+                      Icons.delete_outline,
+                      color: Colors.grey,
+                      size: 20,
+                    ),
                     tooltip: 'Clear Logs',
                     onPressed: () => LogService.instance.clear(),
                   ),
@@ -323,7 +499,10 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
                               children: [
                                 TextSpan(
                                   text: '[${entry.formattedTime}] ',
-                                  style: TextStyle(color: Colors.grey[600], fontSize: 12),
+                                  style: TextStyle(
+                                    color: Colors.grey[600],
+                                    fontSize: 12,
+                                  ),
                                 ),
                                 TextSpan(
                                   text: entry.message,
@@ -334,7 +513,13 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
                                 ),
                               ],
                             ),
-                            style: const TextStyle(fontFamily: 'monospace'),
+                            style: widget.isWeb
+                                ? const TextStyle(
+                                    fontFeatures: [
+                                      FontFeature.tabularFigures(),
+                                    ],
+                                  )
+                                : const TextStyle(fontFamily: 'monospace'),
                           );
                         },
                       ),
@@ -351,24 +536,26 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
     return Material(
       type: MaterialType.transparency,
       child: InkWell(
-      onTap: () => setState(() => _activeFilter = label),
-      borderRadius: BorderRadius.circular(6),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-        decoration: BoxDecoration(
-          color: isSelected ? const Color(0xFF0D7FF2) : const Color(0xFF1E2D3D),
-          borderRadius: BorderRadius.circular(6),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            color: isSelected ? Colors.white : Colors.grey[400],
-            fontSize: 12,
-            fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+        onTap: () => setState(() => _activeFilter = label),
+        borderRadius: BorderRadius.circular(6),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          decoration: BoxDecoration(
+            color: isSelected
+                ? const Color(0xFF0D7FF2)
+                : const Color(0xFF1E2D3D),
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              color: isSelected ? Colors.white : Colors.grey[400],
+              fontSize: 12,
+              fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+            ),
           ),
         ),
       ),
-    ),
     );
   }
 }

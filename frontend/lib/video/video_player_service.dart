@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'video_player_desktop.dart' if (dart.library.html) 'video_player_web.dart' as impl;
+import 'video_player_desktop.dart' if (dart.library.js_interop) 'video_player_web.dart' as impl;
 
 abstract class VideoPlayerWidget extends StatefulWidget {
   final ValueNotifier<bool>? resizingNotifier;
@@ -12,6 +12,9 @@ abstract class VideoPlayerWidget extends StatefulWidget {
   final int? startSq;
   final void Function() onDoubleTap;
   final bool autoPlay;
+  final bool isFullscreen;
+  final bool isBrowserFullscreen;
+  final VoidCallback? onBack;
   final void Function(Duration position)? onSeek;
 
   const VideoPlayerWidget({
@@ -26,6 +29,9 @@ abstract class VideoPlayerWidget extends StatefulWidget {
     this.startSq,
     required this.onDoubleTap,
     this.autoPlay = true,
+    this.isFullscreen = false,
+    this.isBrowserFullscreen = false,
+    this.onBack,
     this.onSeek,
   });
 
@@ -41,6 +47,9 @@ abstract class VideoPlayerWidget extends StatefulWidget {
     int? startSq,
     required void Function() onDoubleTap,
     bool autoPlay = true,
+    bool isFullscreen = false,
+    bool isBrowserFullscreen = false,
+    VoidCallback? onBack,
     void Function(Duration position)? onSeek,
   }) {
     return impl.createVideoPlayer(
@@ -55,6 +64,9 @@ abstract class VideoPlayerWidget extends StatefulWidget {
       startSq: startSq,
       onDoubleTap: onDoubleTap,
       autoPlay: autoPlay,
+      isFullscreen: isFullscreen,
+      isBrowserFullscreen: isBrowserFullscreen,
+      onBack: onBack,
       onSeek: onSeek,
     );
   }
