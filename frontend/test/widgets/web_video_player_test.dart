@@ -16,6 +16,7 @@ class _FakeWebYoutubeBridge implements WebYoutubeBridge {
   final _durationController = StreamController<Duration>.broadcast();
   final _errorController = StreamController<yt.YoutubeError>.broadcast();
   final _qualityController = StreamController<String?>.broadcast();
+  final _rawMessageController = StreamController<String>.broadcast();
 
   final List<String> loadedVideoIds = [];
   final List<double> loadedStartSeconds = [];
@@ -29,6 +30,8 @@ class _FakeWebYoutubeBridge implements WebYoutubeBridge {
   bool disposed = false;
 
   @override
+  String? get playerId => 'YoutubeTest1';
+  @override
   Stream<yt.PlayerState> get playerStateStream => _stateController.stream;
   @override
   Stream<Duration> get positionStream => _positionController.stream;
@@ -38,12 +41,15 @@ class _FakeWebYoutubeBridge implements WebYoutubeBridge {
   Stream<yt.YoutubeError> get errorStream => _errorController.stream;
   @override
   Stream<String?> get playbackQualityStream => _qualityController.stream;
+  @override
+  Stream<String> get rawIframeMessageStream => _rawMessageController.stream;
 
   void emitState(yt.PlayerState s) => _stateController.add(s);
   void emitPosition(Duration p) => _positionController.add(p);
   void emitDuration(Duration d) => _durationController.add(d);
   void emitError(yt.YoutubeError e) => _errorController.add(e);
   void emitQuality(String? q) => _qualityController.add(q);
+  void emitRawMessage(String raw) => _rawMessageController.add(raw);
 
   @override
   Future<void> loadVideoById({
@@ -93,6 +99,7 @@ class _FakeWebYoutubeBridge implements WebYoutubeBridge {
     _durationController.close();
     _errorController.close();
     _qualityController.close();
+    _rawMessageController.close();
   }
 }
 
@@ -745,7 +752,7 @@ void main() {
           tester,
           () => bridge.emitError(yt.YoutubeError.notEmbeddable),
         );
-        expect(find.textContaining('(notEmbeddable)'), findsOneWidget);
+        expect(find.textContaining('Error 101'), findsOneWidget);
 
         final pauseBefore = bridge.pauseCalls;
         await pumpWebPlayer(
@@ -761,6 +768,459 @@ void main() {
 
         await tester.pumpWidget(const SizedBox.shrink());
         expect(bridge.disposed, isTrue);
+      },
+    );
+  });
+
+  group('Web player error diagnostics and recovery UX', () {
+    test(
+      'parseWebIframeMessage filters playerId, rejects invalid codes, and parses PlayerError/AutoplayBlocked',
+      () {
+        final err5 = parseWebIframeMessage(
+          '{"PlayerError":5,"playerId":"YoutubeTest1"}',
+          expectedPlayerId: 'YoutubeTest1',
+        );
+        expect(err5?.rawErrorCode, 5);
+        expect(err5?.autoplayBlocked, isFalse);
+
+        final err153 = parseWebIframeMessage(
+          '{"PlayerError":"153","playerId":"YoutubeTest1"}',
+          expectedPlayerId: 'YoutubeTest1',
+        );
+        expect(err153?.rawErrorCode, 153);
+        expect(err153?.autoplayBlocked, isFalse);
+
+        final autoplay = parseWebIframeMessage(
+          '{"AutoplayBlocked":"","playerId":"YoutubeTest1"}',
+          expectedPlayerId: 'YoutubeTest1',
+        );
+        expect(autoplay?.rawErrorCode, isNull);
+        expect(autoplay?.autoplayBlocked, isTrue);
+
+        expect(
+          parseWebIframeMessage(
+            '{"PlayerError":153,"playerId":"OtherPlayer"}',
+            expectedPlayerId: 'YoutubeTest1',
+          ),
+          isNull,
+        );
+        expect(
+          parseWebIframeMessage('{"PlayerError":"abc","playerId":"Y1"}'),
+          isNull,
+        );
+        expect(
+          parseWebIframeMessage('{"PlayerError":0,"playerId":"Y1"}'),
+          isNull,
+        );
+        expect(
+          parseWebIframeMessage('{"PlayerError":-1,"playerId":"Y1"}'),
+          isNull,
+        );
+        expect(
+          parseWebIframeMessage('{"PlayerError":5,"playerId":""}'),
+          isNull,
+        );
+        expect(
+          parseWebIframeMessage('{"PlayerError":5,"playerId":123}'),
+          isNull,
+        );
+        expect(parseWebIframeMessage('not-json'), isNull);
+        expect(parseWebIframeMessage('{"PlayerError":5}'), isNull);
+        expect(
+          parseWebIframeMessage('{"StateChange":1,"playerId":"YoutubeTest1"}'),
+          isNull,
+        );
+      },
+    );
+
+    test(
+      'describeWebYoutubeError returns clean titles, prefers authoritative codes, and builds watch URI',
+      () {
+        final html5 = describeWebYoutubeError(
+          yt.YoutubeError.html5Error,
+          rawCode: 153,
+        );
+        expect(html5.code, 5);
+        expect(html5.title, contains('Error 5'));
+        expect(html5.title, isNot(contains('(html5Error)')));
+        expect(html5.hint, contains('Show YouTube'));
+
+        final err153 = describeWebYoutubeError(
+          yt.YoutubeError.unknown,
+          rawCode: 153,
+        );
+        expect(err153.code, 153);
+        expect(err153.title, contains('Error 153'));
+        expect(err153.title, isNot(contains('(unknown)')));
+        expect(err153.hint, contains('Referer'));
+
+        final unknown = describeWebYoutubeError(yt.YoutubeError.unknown);
+        expect(unknown.hint, contains('Open on YouTube'));
+
+        final notEmbed = describeWebYoutubeError(yt.YoutubeError.notEmbeddable);
+        expect(notEmbed.code, 101);
+        expect(notEmbed.title, contains('Error 101'));
+
+        final notFound = describeWebYoutubeError(yt.YoutubeError.videoNotFound);
+        expect(notFound.code, 100);
+        expect(notFound.title, contains('Error 100'));
+
+        expect(
+          buildYoutubeWatchUri('KsEpi_OfBfo', 828).toString(),
+          'https://www.youtube.com/watch?v=KsEpi_OfBfo&t=828s',
+        );
+        expect(
+          buildYoutubeWatchUri('KsEpi_OfBfo', -5).toString(),
+          'https://www.youtube.com/watch?v=KsEpi_OfBfo',
+        );
+      },
+    );
+
+    testWidgets(
+      'error banner hides raw enum suffix, hides inert controls, supports Show YouTube -> Done, and logs rich diagnostics',
+      (tester) async {
+        final bridge = _FakeWebYoutubeBridge();
+        await pumpWebPlayer(
+          tester,
+          bridge: bridge,
+          size: const Size(1280, 720),
+          matchId: 'match_123',
+          youtubeId: 'yt_abc',
+          offsetSeconds: 60,
+        );
+
+        await emitAndPump(
+          tester,
+          () => bridge.emitError(yt.YoutubeError.html5Error),
+        );
+
+        expect(
+          find.byKey(const Key('web_player_error_banner')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('Error 5'), findsOneWidget);
+        expect(find.textContaining('(html5Error)'), findsNothing);
+        expect(find.textContaining('Show YouTube to inspect'), findsOneWidget);
+        expect(find.byKey(const Key('web_retry_button')), findsOneWidget);
+        expect(
+          find.byKey(const Key('web_error_show_youtube_button')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('web_error_open_youtube_button')),
+          findsOneWidget,
+        );
+        expect(find.byKey(const Key('draggable_progress_bar')), findsNothing);
+        expect(find.byKey(const Key('player_diagnostics_badge')), findsNothing);
+        expect(
+          LogService.instance.logs.any(
+            (l) => l.message.contains(
+              '[WTT_WEB_PLAYER] error=html5Error code=5 yt=yt_abc match=match_123 offset=60s',
+            ),
+          ),
+          isTrue,
+        );
+
+        // Show YouTube hides our error banner so the iframe message is visible.
+        await tester.tap(
+          find.byKey(const Key('web_error_show_youtube_button')),
+        );
+        await tester.pump();
+        expect(find.byKey(const Key('web_player_error_banner')), findsNothing);
+        expect(
+          find.byKey(const Key('web_youtube_controls_done_button')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('Inspect YouTube player'), findsOneWidget);
+
+        // Clicking Done brings the error banner back cleanly.
+        await tester.tap(
+          find.byKey(const Key('web_youtube_controls_done_button')),
+        );
+        await tester.pump();
+        expect(
+          find.byKey(const Key('web_player_error_banner')),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'raw PlayerError 153 updates banner in either arrival order and ignores foreign playerId',
+      (tester) async {
+        final bridge = _FakeWebYoutubeBridge();
+        await pumpWebPlayer(
+          tester,
+          bridge: bridge,
+          size: const Size(1280, 720),
+          matchId: 'match_a',
+          youtubeId: 'yt_a',
+        );
+
+        // Foreign playerId must be ignored.
+        await emitAndPump(
+          tester,
+          () => bridge.emitRawMessage(
+            '{"PlayerError":153,"playerId":"ForeignPlayer"}',
+          ),
+        );
+        await emitAndPump(
+          tester,
+          () => bridge.emitError(yt.YoutubeError.unknown),
+        );
+        expect(find.textContaining('Error 153'), findsNothing);
+
+        // Arriving AFTER errorStream(unknown) refines the banner to Error 153.
+        await emitAndPump(
+          tester,
+          () => bridge.emitRawMessage(
+            '{"PlayerError":153,"playerId":"YoutubeTest1"}',
+          ),
+        );
+        expect(find.textContaining('Error 153'), findsOneWidget);
+
+        // Match switch clears stale rawErrorCode; arriving BEFORE errorStream works too.
+        await pumpWebPlayer(
+          tester,
+          bridge: bridge,
+          size: const Size(1280, 720),
+          matchId: 'match_b',
+          youtubeId: 'yt_b',
+        );
+        await emitAndPump(
+          tester,
+          () => bridge.emitRawMessage(
+            '{"PlayerError":153,"playerId":"YoutubeTest1"}',
+          ),
+        );
+        await emitAndPump(
+          tester,
+          () => bridge.emitError(yt.YoutubeError.unknown),
+        );
+        expect(find.textContaining('Error 153'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'AutoplayBlocked shows compact hint, ignores active playback, and clears on position advance',
+      (tester) async {
+        final bridge = _FakeWebYoutubeBridge();
+        await pumpWebPlayer(
+          tester,
+          bridge: bridge,
+          size: const Size(360, 202),
+          matchId: 'match_auto',
+          youtubeId: 'yt_auto',
+          offsetSeconds: 60,
+        );
+
+        await emitAndPump(
+          tester,
+          () => bridge.emitRawMessage(
+            '{"AutoplayBlocked":"","playerId":"YoutubeTest1"}',
+          ),
+        );
+        expect(find.byKey(const Key('web_buffering_indicator')), findsNothing);
+        expect(find.byKey(const Key('web_player_status_hint')), findsOneWidget);
+        expect(
+          LogService.instance.logs.any(
+            (l) => l.message.contains('autoplay_blocked'),
+          ),
+          isTrue,
+        );
+
+        // Playing state clears hint and ignores late AutoplayBlocked.
+        await emitAndPump(
+          tester,
+          () => bridge.emitState(yt.PlayerState.playing),
+        );
+        expect(find.byKey(const Key('web_player_status_hint')), findsNothing);
+
+        await emitAndPump(
+          tester,
+          () => bridge.emitRawMessage(
+            '{"AutoplayBlocked":"","playerId":"YoutubeTest1"}',
+          ),
+        );
+        expect(find.byKey(const Key('web_player_status_hint')), findsNothing);
+
+        // Position advance during loading clears stale rawErrorCode.
+        await pumpWebPlayer(
+          tester,
+          bridge: bridge,
+          size: const Size(1280, 720),
+          matchId: 'match_pos',
+          youtubeId: 'yt_pos',
+          offsetSeconds: 60,
+        );
+        await emitAndPump(
+          tester,
+          () => bridge.emitRawMessage(
+            '{"PlayerError":153,"playerId":"YoutubeTest1"}',
+          ),
+        );
+        await emitAndPump(
+          tester,
+          () => bridge.emitState(yt.PlayerState.buffering),
+        );
+        await emitAndPump(
+          tester,
+          () => bridge.emitPosition(const Duration(seconds: 62)),
+        );
+        await emitAndPump(
+          tester,
+          () => bridge.emitError(yt.YoutubeError.unknown),
+        );
+        expect(find.textContaining('Error 153'), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'Open on YouTube button launches watch URL and logs when launch returns false',
+      (tester) async {
+        const channel = MethodChannel('plugins.flutter.io/url_launcher');
+        final launchedUrls = <String>[];
+        var nextResult = true;
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, (call) async {
+              if (call.method == 'launch' || call.method == 'launchUrl') {
+                final args = call.arguments;
+                if (args is Map && args['url'] is String) {
+                  launchedUrls.add(args['url'] as String);
+                }
+                return nextResult;
+              }
+              return false;
+            });
+        addTearDown(() {
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(channel, null);
+        });
+
+        final bridge = _FakeWebYoutubeBridge();
+        await pumpWebPlayer(
+          tester,
+          bridge: bridge,
+          size: const Size(1280, 720),
+          youtubeId: 'yt_abc',
+          offsetSeconds: 60,
+        );
+
+        await emitAndPump(
+          tester,
+          () => bridge.emitError(yt.YoutubeError.notEmbeddable),
+        );
+        await tester.tap(
+          find.byKey(const Key('web_error_open_youtube_button')),
+        );
+        await tester.pump();
+
+        expect(launchedUrls, ['https://www.youtube.com/watch?v=yt_abc&t=60s']);
+        expect(
+          LogService.instance.logs.any(
+            (l) => l.message.contains('open_external_youtube'),
+          ),
+          isTrue,
+        );
+
+        nextResult = false;
+        await tester.tap(
+          find.byKey(const Key('web_error_open_youtube_button')),
+        );
+        await tester.pump();
+        expect(
+          LogService.instance.logs.any(
+            (l) => l.message.contains('returned false'),
+          ),
+          isTrue,
+        );
+      },
+    );
+
+    testWidgets(
+      'compact 360x202 fullscreen error banner fits cleanly without overlapping Back and retries',
+      (tester) async {
+        final bridge = _FakeWebYoutubeBridge();
+        await pumpWebPlayer(
+          tester,
+          bridge: bridge,
+          size: const Size(360, 202),
+          isFullscreen: true,
+        );
+
+        await emitAndPump(
+          tester,
+          () => bridge.emitError(yt.YoutubeError.html5Error),
+        );
+
+        expect(tester.takeException(), isNull);
+        expect(find.byKey(const Key('web_retry_button')), findsOneWidget);
+        expect(
+          find.byKey(const Key('web_error_show_youtube_button')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('web_error_open_youtube_button')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('Often caused by'), findsNothing);
+        expect(
+          tester
+              .getRect(find.byKey(const Key('web_back_button')))
+              .overlaps(
+                tester.getRect(
+                  find.byKey(const Key('web_player_error_banner')),
+                ),
+              ),
+          isFalse,
+        );
+
+        await tester.tap(find.byKey(const Key('web_retry_button')));
+        await tester.pump();
+        expect(find.byKey(const Key('web_player_error_banner')), findsNothing);
+        expect(bridge.loadedVideoIds.length, 2);
+      },
+    );
+
+    testWidgets(
+      'loading timeout logs video context and shows status hint with current quality',
+      (tester) async {
+        final bridge = _FakeWebYoutubeBridge();
+        await pumpWebPlayer(
+          tester,
+          bridge: bridge,
+          size: const Size(1280, 720),
+          matchId: 'match_123',
+          youtubeId: 'yt_abc',
+        );
+
+        await emitAndPump(tester, () => bridge.emitQuality('hd720'));
+        await emitAndPump(
+          tester,
+          () => bridge.emitState(yt.PlayerState.buffering),
+        );
+        await emitAndPump(
+          tester,
+          () => bridge.emitState(yt.PlayerState.unStarted),
+        );
+        await tester.pump(const Duration(milliseconds: 8100));
+
+        expect(find.byKey(const Key('web_player_status_hint')), findsOneWidget);
+        expect(find.textContaining('720p • HTML5'), findsOneWidget);
+        expect(
+          LogService.instance.logs.any(
+            (l) => l.message.contains(
+              'loading_timeout (8s) yt=yt_abc match=match_123 lastState=unStarted',
+            ),
+          ),
+          isTrue,
+        );
+
+        await emitAndPump(
+          tester,
+          () => bridge.emitState(yt.PlayerState.playing),
+        );
+        expect(find.byKey(const Key('web_player_status_hint')), findsNothing);
       },
     );
   });

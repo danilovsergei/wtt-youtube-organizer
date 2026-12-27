@@ -158,6 +158,7 @@ class WebYoutubeUnlockBanner extends StatelessWidget {
   final bool isCompact;
   final String qualityLabel;
   final bool hasBackButton;
+  final String? promptText;
   final VoidCallback onDone;
 
   const WebYoutubeUnlockBanner({
@@ -165,6 +166,7 @@ class WebYoutubeUnlockBanner extends StatelessWidget {
     required this.isCompact,
     required this.qualityLabel,
     this.hasBackButton = false,
+    this.promptText,
     required this.onDone,
   });
 
@@ -201,7 +203,8 @@ class WebYoutubeUnlockBanner extends StatelessWidget {
                 if (!isCompact) ...[
                   Flexible(
                     child: Text(
-                      '$qualityLabel • Pick quality in YouTube ⚙, then click',
+                      promptText ??
+                          '$qualityLabel • Pick quality in YouTube ⚙, then click',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
@@ -220,7 +223,7 @@ class WebYoutubeUnlockBanner extends StatelessWidget {
                     key: const Key('web_youtube_controls_done_button'),
                     onPressed: onDone,
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFF0D7FF2),
+                      backgroundColor: const Color(0xFF0B69D4),
                       foregroundColor: Colors.white,
                       overlayColor: Colors.white.withValues(alpha: 0.16),
                       elevation: 0,
@@ -255,56 +258,158 @@ class WebYoutubeUnlockBanner extends StatelessWidget {
 }
 
 class WebPlayerErrorBanner extends StatelessWidget {
-  final String message;
+  final String title;
+  final String? hint;
+  final bool isCompact;
   final VoidCallback onRetry;
-  final bool wrapPointerInterceptor;
+  final VoidCallback? onShowYoutube;
+  final VoidCallback? onOpenYoutube;
 
   const WebPlayerErrorBanner({
     super.key,
-    required this.message,
+    required this.title,
+    this.hint,
+    required this.isCompact,
     required this.onRetry,
-    this.wrapPointerInterceptor = false,
+    this.onShowYoutube,
+    this.onOpenYoutube,
   });
 
   @override
   Widget build(BuildContext context) {
-    final banner = Container(
-      key: const Key('web_player_error_banner'),
-      margin: const EdgeInsets.symmetric(horizontal: 24),
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-      decoration: BoxDecoration(
-        color: Colors.black.withValues(alpha: 0.85),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: const Color(0xFFEF5350)),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(
-            message,
-            textAlign: TextAlign.center,
-            style: const TextStyle(color: Colors.white, fontSize: 13),
-          ),
-          const SizedBox(height: 10),
-          ElevatedButton.icon(
-            key: const Key('web_retry_button'),
-            onPressed: onRetry,
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFF0D7FF2),
-              foregroundColor: Colors.white,
-              elevation: 0,
+    final compactPadding = EdgeInsets.symmetric(
+      horizontal: isCompact ? 8 : 14,
+      vertical: isCompact ? 6 : 8,
+    );
+    final compactMinSize = Size(0, isCompact ? 30 : 34);
+    final labelStyle = TextStyle(fontSize: isCompact ? 11 : 12);
+
+    final banner = ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 460),
+      child: Container(
+        key: const Key('web_player_error_banner'),
+        margin: EdgeInsets.symmetric(horizontal: isCompact ? 10 : 24),
+        padding: isCompact
+            ? const EdgeInsets.symmetric(horizontal: 10, vertical: 8)
+            : const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+        decoration: BoxDecoration(
+          color: Colors.black.withValues(alpha: 0.90),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: const Color(0xFFEF5350)),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Icon(
+                  Icons.error_outline_rounded,
+                  color: const Color(0xFFEF5350),
+                  size: isCompact ? 15 : 18,
+                ),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    title,
+                    textAlign: TextAlign.center,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w600,
+                      fontSize: isCompact ? 12 : 14,
+                    ),
+                  ),
+                ),
+              ],
             ),
-            icon: const Icon(Icons.refresh_rounded, size: 16),
-            label: const Text('Retry'),
-          ),
-        ],
+            if (!isCompact && hint != null && hint!.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text(
+                hint!,
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  color: Color(0xFFCBD5E1),
+                  fontSize: 12,
+                  height: 1.35,
+                ),
+              ),
+            ],
+            SizedBox(height: isCompact ? 8 : 12),
+            Wrap(
+              spacing: isCompact ? 6 : 8,
+              runSpacing: 6,
+              alignment: WrapAlignment.center,
+              children: [
+                ElevatedButton.icon(
+                  key: const Key('web_retry_button'),
+                  onPressed: onRetry,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF0B69D4),
+                    foregroundColor: Colors.white,
+                    elevation: 0,
+                    padding: compactPadding,
+                    minimumSize: compactMinSize,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  icon: Icon(Icons.refresh_rounded, size: isCompact ? 14 : 16),
+                  label: Text('Retry', style: labelStyle),
+                ),
+                if (onShowYoutube != null)
+                  Tooltip(
+                    message: 'Show YouTube player',
+                    child: OutlinedButton.icon(
+                      key: const Key('web_error_show_youtube_button'),
+                      onPressed: onShowYoutube,
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.white,
+                        side: const BorderSide(color: Colors.white38),
+                        padding: compactPadding,
+                        minimumSize: compactMinSize,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      icon: Icon(
+                        Icons.visibility_rounded,
+                        size: isCompact ? 14 : 16,
+                      ),
+                      label: Text(
+                        isCompact ? 'YouTube' : 'Show YouTube',
+                        style: labelStyle,
+                      ),
+                    ),
+                  ),
+                if (onOpenYoutube != null)
+                  Tooltip(
+                    message: 'Open match on YouTube',
+                    child: OutlinedButton.icon(
+                      key: const Key('web_error_open_youtube_button'),
+                      onPressed: onOpenYoutube,
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.white,
+                        side: const BorderSide(color: Colors.white38),
+                        padding: compactPadding,
+                        minimumSize: compactMinSize,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      icon: Icon(
+                        Icons.open_in_new_rounded,
+                        size: isCompact ? 14 : 16,
+                      ),
+                      label: Text(
+                        isCompact ? 'Open' : 'Open on YouTube',
+                        style: labelStyle,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
 
-    return Center(
-      child: wrapPointerInterceptor
-          ? PointerInterceptor(child: banner)
-          : banner,
-    );
+    return Center(child: banner);
   }
 }

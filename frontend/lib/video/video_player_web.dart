@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:pointer_interceptor/pointer_interceptor.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:youtube_player_iframe/youtube_player_iframe.dart';
 
 import '../services/log_service.dart';
@@ -101,6 +102,10 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget> {
   bool _isDraggingProgress = false;
   bool _youtubeControlsUnlocked = false;
   YoutubeError _playerError = YoutubeError.none;
+  int? _rawErrorCode;
+  PlayerState? _lastPlayerState;
+  int _retryCount = 0;
+  String? _statusHint;
   String? _playbackQuality;
   int _loadGen = 0;
 
@@ -155,6 +160,10 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget> {
         _onQualityChanged,
         onError: (Object error) => _log('quality stream error: $error'),
       ),
+      _bridge.rawIframeMessageStream.listen(
+        _onRawIframeMessage,
+        onError: (Object error) => _log('raw iframe stream error: $error'),
+      ),
     ]);
     _loadCurrentVideo();
   }
@@ -172,6 +181,8 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget> {
     }
 
     if (!oldWidget.autoPlay && widget.autoPlay && _hasVideo && !_isPlaying) {
+      _rawErrorCode = null;
+      _statusHint = null;
       _phase = _PlaybackPhase.loading;
       _startLoadingTimers();
       _ensureAudible();
@@ -202,7 +213,7 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget> {
 
   void _cancelPendingSingleClick() => _singleClickTimer?.cancel();
 
-  void _resetAndLoad() {
+  void _resetAndLoad({bool isRetry = false}) {
     _loadGen++;
     _cancelAllTimers();
     _phase = _PlaybackPhase.idle;
@@ -211,6 +222,12 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget> {
     _youtubeControlsUnlocked = false;
     _showControls = true;
     _playerError = YoutubeError.none;
+    _rawErrorCode = null;
+    _lastPlayerState = null;
+    _statusHint = null;
+    if (!isRetry) {
+      _retryCount = 0;
+    }
     _playbackQuality = null;
     _streamPosition = Duration.zero;
     _streamDuration = Duration.zero;
@@ -220,8 +237,68 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget> {
 
   void _retryCurrentVideo() {
     _cancelPendingSingleClick();
-    _resetAndLoad();
+    _retryCount++;
+    _log(
+      'retry attempt=$_retryCount yt=${widget.youtubeId} '
+      'match=${widget.matchId} offset=${widget.offsetSeconds}s',
+    );
+    _resetAndLoad(isRetry: true);
     setState(() {});
+  }
+
+  void _onRawIframeMessage(String raw) {
+    if (!mounted) return;
+    final event = parseWebIframeMessage(
+      raw,
+      expectedPlayerId: _bridge.playerId,
+    );
+    if (event == null) return;
+    if (event.rawErrorCode != null) {
+      if (_rawErrorCode == event.rawErrorCode) return;
+      _rawErrorCode = event.rawErrorCode;
+      _log(
+        'raw_iframe_error code=${event.rawErrorCode} '
+        'yt=${widget.youtubeId} match=${widget.matchId}',
+      );
+      if (_playerError != YoutubeError.none) {
+        setState(() {});
+      }
+      return;
+    }
+    if (event.autoplayBlocked) {
+      if (!_hasVideo || _isPlaying || _playerError != YoutubeError.none) return;
+      _log(
+        'autoplay_blocked yt=${widget.youtubeId} match=${widget.matchId} '
+        '-> waiting for user Play',
+      );
+      _cancelLoadingTimers();
+      setState(() {
+        _phase = _PlaybackPhase.idle;
+        _isBuffering = false;
+        _showControls = true;
+        _statusHint = 'Browser blocked autoplay — click Play to start';
+      });
+    }
+  }
+
+  void _openOnYoutube() {
+    final videoId = widget.youtubeId;
+    if (videoId == null || videoId.isEmpty) return;
+    final uri = buildYoutubeWatchUri(videoId, widget.offsetSeconds);
+    _log('open_external_youtube url=$uri');
+    unawaited(
+      launchUrl(uri, mode: LaunchMode.externalApplication)
+          .then((launched) {
+            if (!launched) {
+              _log(
+                'open_external_youtube returned false (popup blocked?) url=$uri',
+              );
+            }
+          })
+          .catchError((Object error) {
+            _log('open_external_youtube failed: $error');
+          }),
+    );
   }
 
   void _unlockYoutubeControls() {
@@ -275,10 +352,15 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget> {
           gen == _loadGen &&
           (_isLoading || _isBuffering) &&
           !_isPlaying) {
-        _log('loading_timeout (8s) -> showing play button');
+        _log(
+          'loading_timeout (8s) yt=${widget.youtubeId} match=${widget.matchId} '
+          'lastState=${_lastPlayerState?.name ?? 'none'} -> showing play button',
+        );
         setState(() {
           if (_isLoading) _phase = _PlaybackPhase.idle;
           _isBuffering = false;
+          _statusHint =
+              "Stream didn't start automatically — click Play or top-right ${formatYoutubeQuality(_playbackQuality)} • HTML5 to check YouTube";
         });
       }
     });
@@ -328,6 +410,7 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget> {
     if (_phase == _PlaybackPhase.loadingInitial) {
       _phase = _PlaybackPhase.loading;
     }
+    _lastPlayerState = state;
     _log('state=${state.name} isLoading=$_isLoading isPlaying=$_isPlaying');
     if (state == PlayerState.playing) {
       _cancelLoadingTimers();
@@ -335,6 +418,8 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget> {
         _phase = _PlaybackPhase.playing;
         _isBuffering = false;
         _playerError = YoutubeError.none;
+        _rawErrorCode = null;
+        _statusHint = null;
       });
       _ensureAudible();
       _resetControlsTimer();
@@ -408,6 +493,8 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget> {
         _phase = _PlaybackPhase.playing;
         _isBuffering = false;
         _playerError = YoutubeError.none;
+        _rawErrorCode = null;
+        _statusHint = null;
       });
       _ensureAudible();
       _resetControlsTimer();
@@ -434,7 +521,13 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget> {
   void _onErrorChanged(YoutubeError error) {
     if (!mounted || error == _playerError) return;
     if (error != YoutubeError.none) {
-      _log('error=${error.name}');
+      final code = describeWebYoutubeError(error, rawCode: _rawErrorCode).code;
+      _log(
+        'error=${error.name} code=${code ?? 'unknown'} '
+        'yt=${widget.youtubeId} match=${widget.matchId} '
+        'offset=${widget.offsetSeconds}s '
+        'lastState=${_lastPlayerState?.name ?? 'none'} attempt=$_retryCount',
+      );
       _cancelLoadingTimers();
     }
     setState(() {
@@ -442,6 +535,7 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget> {
       if (error != YoutubeError.none) {
         _phase = _PlaybackPhase.idle;
         _isBuffering = false;
+        _statusHint = null;
         _showControls = true;
       }
     });
@@ -505,7 +599,10 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget> {
       _log('user_replay');
       _ensureAudible();
       _runBridgeCommand('playVideo', _bridge.playVideo());
-      setState(() => _phase = _PlaybackPhase.playing);
+      setState(() {
+        _phase = _PlaybackPhase.playing;
+        _statusHint = null;
+      });
       _resetControlsTimer();
       return;
     }
@@ -523,7 +620,10 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget> {
       _log('user_play');
       _ensureAudible();
       _runBridgeCommand('playVideo', _bridge.playVideo());
-      setState(() => _phase = _PlaybackPhase.playing);
+      setState(() {
+        _phase = _PlaybackPhase.playing;
+        _statusHint = null;
+      });
       _resetControlsTimer();
     }
   }
@@ -642,25 +742,6 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget> {
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
-  }
-
-  String _describeYoutubeError(YoutubeError error) {
-    switch (error) {
-      case YoutubeError.videoNotFound:
-        return 'Video unavailable or removed on YouTube.';
-      case YoutubeError.notEmbeddable:
-      case YoutubeError.sameAsNotEmbeddable:
-        return 'YouTube disabled embedded playback for this video.';
-      case YoutubeError.cannotFindVideo:
-        return 'Could not load this video in the web player.';
-      case YoutubeError.html5Error:
-        return 'HTML5 player error while playing this stream.';
-      case YoutubeError.invalidParam:
-        return 'Invalid YouTube video ID.';
-      case YoutubeError.none:
-      case YoutubeError.unknown:
-        return 'Playback failed in the YouTube web player.';
-    }
   }
 
   Widget _buildThumbnail() {
@@ -797,40 +878,72 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget> {
     );
   }
 
-  Widget _buildCenterControl() {
+  Widget _buildCenterControl(bool isCompact) {
     final showSpinner =
         (_isLoading || _isBuffering) && _playerError == YoutubeError.none;
+    if (showSpinner) {
+      return const Center(
+        child: CircularProgressIndicator(
+          key: Key('web_buffering_indicator'),
+          color: Color(0xFF0D7FF2),
+        ),
+      );
+    }
     return Center(
-      child: showSpinner
-          ? const CircularProgressIndicator(
-              key: Key('web_buffering_indicator'),
-              color: Color(0xFF0D7FF2),
-            )
-          : Semantics(
-              button: true,
-              label: _isEnded ? 'Replay' : 'Play',
-              child: Material(
-                color: Colors.black.withValues(alpha: 0.65),
-                shape: const CircleBorder(
-                  side: BorderSide(color: Colors.white24),
-                ),
-                child: InkWell(
-                  key: const Key('web_center_play_button'),
-                  customBorder: const CircleBorder(),
-                  onTap: _togglePlayPause,
-                  child: Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Icon(
-                      _isEnded
-                          ? Icons.replay_rounded
-                          : Icons.play_arrow_rounded,
-                      color: Colors.white,
-                      size: 44,
-                    ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Semantics(
+            button: true,
+            label: _isEnded ? 'Replay' : 'Play',
+            child: Material(
+              color: Colors.black.withValues(alpha: 0.65),
+              shape: const CircleBorder(
+                side: BorderSide(color: Colors.white24),
+              ),
+              child: InkWell(
+                key: const Key('web_center_play_button'),
+                customBorder: const CircleBorder(),
+                onTap: _togglePlayPause,
+                child: Padding(
+                  padding: EdgeInsets.all(isCompact ? 10 : 16),
+                  child: Icon(
+                    _isEnded ? Icons.replay_rounded : Icons.play_arrow_rounded,
+                    color: Colors.white,
+                    size: isCompact ? 32 : 44,
                   ),
                 ),
               ),
             ),
+          ),
+          if (_statusHint != null && _playerError == YoutubeError.none) ...[
+            SizedBox(height: isCompact ? 6 : 10),
+            Container(
+              key: const Key('web_player_status_hint'),
+              constraints: BoxConstraints(maxWidth: isCompact ? 320 : 440),
+              padding: EdgeInsets.symmetric(
+                horizontal: isCompact ? 10 : 12,
+                vertical: isCompact ? 4 : 6,
+              ),
+              decoration: BoxDecoration(
+                color: Colors.black.withValues(alpha: 0.78),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: Colors.white38),
+              ),
+              child: Text(
+                _statusHint!,
+                textAlign: TextAlign.center,
+                maxLines: isCompact ? 2 : 3,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: isCompact ? 11 : 12,
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
     );
   }
 
@@ -838,8 +951,11 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget> {
   Widget build(BuildContext context) {
     final inFullscreen = widget.isFullscreen || widget.isBrowserFullscreen;
     final qualityLabel = formatYoutubeQuality(_playbackQuality);
-    final errorMessage =
-        '${_describeYoutubeError(_playerError)} (${_playerError.name})';
+    final errorInfo = describeWebYoutubeError(
+      _playerError,
+      rawCode: _rawErrorCode,
+    );
+    final errorTitle = errorInfo.title;
     final showSpinner =
         (_isLoading || _isBuffering) && _playerError == YoutubeError.none;
 
@@ -849,7 +965,7 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget> {
         builder: (context, constraints) {
           final isCompact = constraints.maxWidth < 600;
           final showCenterPlay =
-              !isCompact &&
+              (!isCompact || _statusHint != null) &&
               !showSpinner &&
               (!_isPlaying || _isEnded) &&
               _playerError == YoutubeError.none;
@@ -878,12 +994,6 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget> {
                       child: PointerInterceptor(child: _buildThumbnail()),
                     )
                   else if (_youtubeControlsUnlocked) ...[
-                    if (_playerError != YoutubeError.none)
-                      WebPlayerErrorBanner(
-                        message: errorMessage,
-                        onRetry: _retryCurrentVideo,
-                        wrapPointerInterceptor: true,
-                      ),
                     if (inFullscreen)
                       WebBackButton(
                         isCompact: isCompact,
@@ -894,6 +1004,9 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget> {
                       isCompact: isCompact,
                       qualityLabel: qualityLabel,
                       hasBackButton: inFullscreen,
+                      promptText: _playerError != YoutubeError.none
+                          ? 'Inspect YouTube player, then click'
+                          : null,
                       onDone: () => _lockYoutubeControls(reason: 'done'),
                     ),
                   ] else
@@ -925,17 +1038,19 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget> {
                                                   widget.onDoubleTap)();
                                             },
                                           ),
-                                        WebQualityPill(
-                                          isCompact: isCompact,
-                                          qualityLabel: qualityLabel,
-                                          onTap: _unlockYoutubeControls,
-                                        ),
+                                        if (_playerError == YoutubeError.none)
+                                          WebQualityPill(
+                                            isCompact: isCompact,
+                                            qualityLabel: qualityLabel,
+                                            onTap: _unlockYoutubeControls,
+                                          ),
                                         if (showSpinner || showCenterPlay)
-                                          _buildCenterControl(),
-                                        _buildBottomControls(
-                                          isCompact,
-                                          inFullscreen,
-                                        ),
+                                          _buildCenterControl(isCompact),
+                                        if (_playerError == YoutubeError.none)
+                                          _buildBottomControls(
+                                            isCompact,
+                                            inFullscreen,
+                                          ),
                                       ],
                                     ),
                                   ),
@@ -945,8 +1060,14 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget> {
                               // never swallow taps intended for Retry.
                               if (_playerError != YoutubeError.none)
                                 WebPlayerErrorBanner(
-                                  message: errorMessage,
+                                  title: errorTitle,
+                                  hint: errorInfo.hint,
+                                  isCompact: isCompact,
                                   onRetry: _retryCurrentVideo,
+                                  onShowYoutube: _unlockYoutubeControls,
+                                  onOpenYoutube: _hasVideo
+                                      ? _openOnYoutube
+                                      : null,
                                 ),
                             ],
                           ),

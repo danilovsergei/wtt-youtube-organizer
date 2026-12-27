@@ -1,9 +1,11 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:youtube_player_iframe/youtube_player_iframe.dart';
 
 import '../services/log_service.dart';
+import 'web_iframe_messages.dart';
 
 const _qualityLabels = <String, String>{
   'highres': '4K',
@@ -41,14 +43,144 @@ bool isHighDefYoutubeQuality(String? raw) {
   return false;
 }
 
+/// Parsed diagnostic event from a raw YouTube IFrame `postMessage` payload.
+class WebIframeRawEvent {
+  final int? rawErrorCode;
+  final bool autoplayBlocked;
+
+  const WebIframeRawEvent({this.rawErrorCode, this.autoplayBlocked = false});
+}
+
+/// Extracts raw `PlayerError` codes (e.g. `153`) and `AutoplayBlocked` events
+/// that `youtube_player_iframe` otherwise collapses to `unknown` or drops.
+WebIframeRawEvent? parseWebIframeMessage(
+  String raw, {
+  String? expectedPlayerId,
+}) {
+  final Object? decoded;
+  try {
+    decoded = jsonDecode(raw);
+  } catch (_) {
+    // Non-JSON window.postMessage payloads from browser extensions or Flutter.
+    return null;
+  }
+  if (decoded is! Map) return null;
+  final playerId = decoded['playerId'];
+  if (playerId is! String || playerId.isEmpty) return null;
+  if (expectedPlayerId != null && playerId != expectedPlayerId) return null;
+
+  if (decoded.containsKey('PlayerError')) {
+    final value = decoded['PlayerError'];
+    final code = value is num
+        ? value.toInt()
+        : int.tryParse(value?.toString() ?? '');
+    if (code == null || code <= 0) return null;
+    return WebIframeRawEvent(rawErrorCode: code);
+  }
+  if (decoded.containsKey('AutoplayBlocked')) {
+    return const WebIframeRawEvent(autoplayBlocked: true);
+  }
+  return null;
+}
+
+/// Structured user-facing error details for the Web player overlay.
+class WebYoutubeErrorInfo {
+  final String title;
+  final String hint;
+  final int? code;
+
+  const WebYoutubeErrorInfo({
+    required this.title,
+    required this.hint,
+    this.code,
+  });
+}
+
+/// Maps a [YoutubeError] (plus optional raw iframe error code) to clear copy.
+WebYoutubeErrorInfo describeWebYoutubeError(
+  YoutubeError error, {
+  int? rawCode,
+}) {
+  final validRaw = (rawCode != null && rawCode > 0) ? rawCode : null;
+  final isKnownError =
+      error != YoutubeError.unknown && error != YoutubeError.none;
+  // Known enum errors carry the authoritative YouTube code; rawCode only
+  // refines unknown codes (such as Error 153) so stale raw messages cannot
+  // mislabel a later known error.
+  final effectiveCode = isKnownError
+      ? (error.code > 0 ? error.code : validRaw)
+      : validRaw;
+  if (!isKnownError && effectiveCode == 153) {
+    return const WebYoutubeErrorInfo(
+      title: 'YouTube embed configuration error (Error 153)',
+      hint:
+          'Your browser or privacy extension blocked the Referer header required by YouTube embeds. Try disabling strict referrer blocking or open the video on YouTube.',
+      code: 153,
+    );
+  }
+  switch (error) {
+    case YoutubeError.html5Error:
+      return WebYoutubeErrorInfo(
+        title:
+            'YouTube HTML5 player failed to load this video (Error ${effectiveCode ?? error.code})',
+        hint:
+            'Often caused by a temporary YouTube glitch, ad-blocker/privacy extension, or browser media error. Try Retry, Show YouTube to inspect YouTube\'s message, or Open on YouTube.',
+        code: effectiveCode,
+      );
+    case YoutubeError.notEmbeddable:
+    case YoutubeError.sameAsNotEmbeddable:
+      return WebYoutubeErrorInfo(
+        title:
+            'Embedded playback is disabled for this video (Error ${effectiveCode ?? error.code})',
+        hint:
+            'YouTube or the uploader restricted embedding for this stream. Watch it directly on YouTube.',
+        code: effectiveCode,
+      );
+    case YoutubeError.videoNotFound:
+    case YoutubeError.cannotFindVideo:
+      return WebYoutubeErrorInfo(
+        title:
+            'Video unavailable on YouTube (Error ${effectiveCode ?? error.code})',
+        hint: 'The video may be private, removed, or temporarily unavailable.',
+        code: effectiveCode,
+      );
+    case YoutubeError.invalidParam:
+      return WebYoutubeErrorInfo(
+        title: 'Invalid YouTube video ID (Error ${effectiveCode ?? 2})',
+        hint: 'This match entry has an invalid video link.',
+        code: effectiveCode,
+      );
+    case YoutubeError.none:
+    case YoutubeError.unknown:
+      final suffix = effectiveCode != null ? ' (Error $effectiveCode)' : '';
+      return WebYoutubeErrorInfo(
+        title: 'YouTube playback failed$suffix',
+        hint:
+            'Try Retry, Show YouTube to view YouTube\'s message, or Open on YouTube.',
+        code: effectiveCode,
+      );
+  }
+}
+
+/// Builds a direct YouTube watch URL anchored to the match start offset.
+Uri buildYoutubeWatchUri(String videoId, int offsetSeconds) {
+  final clamped = offsetSeconds < 0 ? 0 : offsetSeconds;
+  return Uri.https('www.youtube.com', '/watch', {
+    'v': videoId,
+    if (clamped > 0) 't': '${clamped}s',
+  });
+}
+
 /// Abstraction over the YouTube IFrame controller so widget tests can drive
 /// playback state, position updates, quality changes, errors, and seeks.
 abstract class WebYoutubeBridge {
+  String? get playerId;
   Stream<PlayerState> get playerStateStream;
   Stream<Duration> get positionStream;
   Stream<Duration> get durationStream;
   Stream<YoutubeError> get errorStream;
   Stream<String?> get playbackQualityStream;
+  Stream<String> get rawIframeMessageStream;
   Future<void> loadVideoById({
     required String videoId,
     double startSeconds = 0,
@@ -190,6 +322,9 @@ class YoutubeValueFilter {
 }
 
 class YoutubeIframeBridge implements WebYoutubeBridge {
+  static int _nextControllerKey = 0;
+
+  final String _controllerKey;
   final YoutubePlayerController _controller;
   final YoutubeValueFilter _filter = YoutubeValueFilter();
   final StreamController<PlayerState> _stateController =
@@ -202,8 +337,15 @@ class YoutubeIframeBridge implements WebYoutubeBridge {
       StreamController<String?>.broadcast();
   StreamSubscription<YoutubePlayerValue>? _valueSub;
 
-  YoutubeIframeBridge()
-    : _controller = YoutubePlayerController(
+  factory YoutubeIframeBridge() {
+    final key = 'wtt_${_nextControllerKey++}';
+    return YoutubeIframeBridge._(key);
+  }
+
+  YoutubeIframeBridge._(String key)
+    : _controllerKey = key,
+      _controller = YoutubePlayerController(
+        key: key,
         params: const YoutubePlayerParams(
           // Keep YouTube's native gear menu available when unlocked while
           // preventing iframe-only fullscreen or F-key hijacking.
@@ -240,6 +382,9 @@ class YoutubeIframeBridge implements WebYoutubeBridge {
   }
 
   @override
+  String? get playerId => 'Youtube$_controllerKey';
+
+  @override
   Stream<PlayerState> get playerStateStream => _stateController.stream;
 
   @override
@@ -254,6 +399,9 @@ class YoutubeIframeBridge implements WebYoutubeBridge {
 
   @override
   Stream<String?> get playbackQualityStream => _qualityController.stream;
+
+  @override
+  Stream<String> get rawIframeMessageStream => watchWebIframeMessages();
 
   @override
   Future<void> loadVideoById({
