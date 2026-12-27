@@ -1,12 +1,14 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:pointer_interceptor/pointer_interceptor.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:youtube_player_iframe/youtube_player_iframe.dart';
 
 import '../services/log_service.dart';
+import '../services/playback_progress_service.dart';
 import 'video_player_service.dart';
 import 'web_player_overlays.dart';
 import 'web_progress_bar.dart';
@@ -78,13 +80,15 @@ class WebVideoPlayerWidget extends VideoPlayerWidget {
 
 enum _PlaybackPhase { idle, loadingInitial, loading, playing, ended }
 
-class _WebVideoPlayerState extends State<WebVideoPlayerWidget> {
+class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
+    with WidgetsBindingObserver {
   static const Duration _autoHideDelay = Duration(seconds: 3);
   static const Duration _seekHoldDelay = Duration(milliseconds: 500);
   static const Duration _doubleClickThreshold = Duration(milliseconds: 300);
   static const Duration _keyboardSeekStep = Duration(seconds: 10);
   static const Duration _loadingTimeout = Duration(seconds: 8);
   static const Duration _initialPauseGrace = Duration(milliseconds: 2500);
+  static const Duration _progressSaveInterval = Duration(seconds: 5);
 
   late final WebYoutubeBridge _bridge;
   final FocusNode _playerFocusNode = FocusNode(debugLabel: 'web_video_player');
@@ -94,6 +98,7 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget> {
   Timer? _singleClickTimer;
   Timer? _loadingTimeoutTimer;
   Timer? _initialPauseGraceTimer;
+  Timer? _progressSaveTimer;
 
   _PlaybackPhase _phase = _PlaybackPhase.idle;
   bool _isBuffering = false;
@@ -101,6 +106,7 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget> {
   bool _showControls = true;
   bool _isDraggingProgress = false;
   bool _youtubeControlsUnlocked = false;
+  bool _hasPlaybackStarted = false;
   YoutubeError _playerError = YoutubeError.none;
   int? _rawErrorCode;
   PlayerState? _lastPlayerState;
@@ -108,7 +114,10 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget> {
   String? _statusHint;
   String? _playbackQuality;
   int _loadGen = 0;
+  String? _lastSavedMatchId;
+  int? _lastSavedPositionSeconds;
 
+  Duration _loadStartPosition = Duration.zero;
   Duration _streamPosition = Duration.zero;
   Duration _streamDuration = Duration.zero;
   Duration? _pendingSeekPosition;
@@ -138,6 +147,7 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _bridge = widget.createBridge?.call() ?? YoutubeIframeBridge();
     _subs.addAll([
       _bridge.playerStateStream.listen(
@@ -176,6 +186,7 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget> {
         oldWidget.youtubeId != widget.youtubeId ||
         oldWidget.offsetSeconds != widget.offsetSeconds;
     if (videoChanged) {
+      _saveCurrentProgress(sourceWidget: oldWidget);
       _resetAndLoad();
       return;
     }
@@ -191,7 +202,19 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      _saveCurrentProgress();
+    }
+  }
+
+  @override
   void dispose() {
+    _saveCurrentProgress();
+    WidgetsBinding.instance.removeObserver(this);
     _loadGen++;
     for (final sub in _subs) {
       sub.cancel();
@@ -209,6 +232,88 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget> {
     _singleClickTimer?.cancel();
     _loadingTimeoutTimer?.cancel();
     _initialPauseGraceTimer?.cancel();
+    _stopProgressSaveTimer();
+  }
+
+  void _startProgressSaveTimer() {
+    if (_progressSaveTimer?.isActive ?? false) return;
+    _progressSaveTimer = Timer.periodic(_progressSaveInterval, (_) {
+      if (mounted && _isPlaying) {
+        _saveCurrentProgress();
+      }
+    });
+  }
+
+  void _stopProgressSaveTimer() {
+    _progressSaveTimer?.cancel();
+    _progressSaveTimer = null;
+  }
+
+  void _persistProgress({
+    required String matchId,
+    required int positionSeconds,
+    required int defaultOffsetSeconds,
+    int? matchDurationSeconds,
+    String? youtubeId,
+  }) {
+    final deferNotify =
+        WidgetsBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks;
+    unawaited(
+      PlaybackProgressService.instance
+          .saveProgress(
+            matchId: matchId,
+            positionSeconds: positionSeconds,
+            defaultOffsetSeconds: defaultOffsetSeconds,
+            matchDurationSeconds: matchDurationSeconds,
+            youtubeId: youtubeId,
+            notify: !deferNotify,
+          )
+          .catchError((Object error) {
+            _log('saveProgress failed: $error');
+          }),
+    );
+    if (deferNotify) {
+      // Defer only sibling ListenableBuilder rebuilds past the active build/dispose frame
+      // so same-frame didUpdateWidget -> getResumePositionSync reads the fresh cache.
+      scheduleMicrotask(
+        PlaybackProgressService.instance.notifyProgressListeners,
+      );
+    }
+  }
+
+  void _saveCurrentProgress({
+    WebVideoPlayerWidget? sourceWidget,
+    Duration? explicitPosition,
+  }) {
+    if (!_hasPlaybackStarted && explicitPosition == null) return;
+    if (sourceWidget == null && _isLoading && explicitPosition == null) return;
+    final target = sourceWidget ?? widget;
+    final mId = target.matchId;
+    final ytId = target.youtubeId;
+    if (mId == null || mId.isEmpty || ytId == null || ytId.isEmpty) return;
+    final defOffset = target.offsetSeconds < 0 ? 0 : target.offsetSeconds;
+    final effectivePosition =
+        explicitPosition ??
+        (_isDraggingProgress
+            ? _streamPosition
+            : (_pendingSeekPosition ?? _streamPosition));
+    final currentPos = effectivePosition.inSeconds;
+    if (currentPos < defOffset) return;
+    if (explicitPosition == null &&
+        mId == _lastSavedMatchId &&
+        currentPos == _lastSavedPositionSeconds) {
+      return;
+    }
+    _lastSavedMatchId = mId;
+    _lastSavedPositionSeconds = currentPos;
+    _persistProgress(
+      matchId: mId,
+      positionSeconds: currentPos,
+      defaultOffsetSeconds: defOffset,
+      matchDurationSeconds: target.matchDurationSeconds,
+      youtubeId: ytId,
+    );
   }
 
   void _cancelPendingSingleClick() => _singleClickTimer?.cancel();
@@ -220,6 +325,7 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget> {
     _isBuffering = false;
     _isDraggingProgress = false;
     _youtubeControlsUnlocked = false;
+    _hasPlaybackStarted = false;
     _showControls = true;
     _playerError = YoutubeError.none;
     _rawErrorCode = null;
@@ -229,6 +335,9 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget> {
       _retryCount = 0;
     }
     _playbackQuality = null;
+    _lastSavedMatchId = null;
+    _lastSavedPositionSeconds = null;
+    _loadStartPosition = Duration.zero;
     _streamPosition = Duration.zero;
     _streamDuration = Duration.zero;
     _pendingSeekPosition = null;
@@ -237,6 +346,7 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget> {
 
   void _retryCurrentVideo() {
     _cancelPendingSingleClick();
+    _saveCurrentProgress();
     _retryCount++;
     _log(
       'retry attempt=$_retryCount yt=${widget.youtubeId} '
@@ -376,10 +486,20 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget> {
       return;
     }
     final clampedOffset = widget.offsetSeconds < 0 ? 0 : widget.offsetSeconds;
-    _streamPosition = Duration(seconds: clampedOffset);
+    final resumeOffset = PlaybackProgressService.instance.getResumePositionSync(
+      matchId: widget.matchId,
+      defaultOffsetSeconds: clampedOffset,
+      matchDurationSeconds: widget.matchDurationSeconds,
+      youtubeId: videoId,
+    );
+    _loadStartPosition = Duration(seconds: resumeOffset);
+    _streamPosition = _loadStartPosition;
+    _lastSavedMatchId = widget.matchId;
+    _lastSavedPositionSeconds = resumeOffset;
     _log(
       'load match=${widget.matchId} yt=$videoId offset=${clampedOffset}s '
-      'dur=${widget.matchDurationSeconds}s autoPlay=${widget.autoPlay}',
+      'resume=${resumeOffset}s dur=${widget.matchDurationSeconds}s '
+      'autoPlay=${widget.autoPlay}',
     );
     if (widget.autoPlay) {
       _phase = _PlaybackPhase.loadingInitial;
@@ -389,7 +509,7 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget> {
         'loadVideoById',
         _bridge.loadVideoById(
           videoId: videoId,
-          startSeconds: clampedOffset.toDouble(),
+          startSeconds: resumeOffset.toDouble(),
         ),
       );
     } else {
@@ -399,7 +519,7 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget> {
         'cueVideoById',
         _bridge.cueVideoById(
           videoId: videoId,
-          startSeconds: clampedOffset.toDouble(),
+          startSeconds: resumeOffset.toDouble(),
         ),
       );
     }
@@ -414,6 +534,8 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget> {
     _log('state=${state.name} isLoading=$_isLoading isPlaying=$_isPlaying');
     if (state == PlayerState.playing) {
       _cancelLoadingTimers();
+      _hasPlaybackStarted = true;
+      _startProgressSaveTimer();
       setState(() {
         _phase = _PlaybackPhase.playing;
         _isBuffering = false;
@@ -436,11 +558,13 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget> {
     if (state == PlayerState.ended) {
       _cancelLoadingTimers();
       _controlsTimer?.cancel();
+      _stopProgressSaveTimer();
       setState(() {
         _phase = _PlaybackPhase.ended;
         _isBuffering = false;
         _showControls = true;
       });
+      _saveCurrentProgress();
       return;
     }
     if (_isLoading) {
@@ -456,15 +580,18 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget> {
     if (state == PlayerState.paused || state == PlayerState.cued) {
       _cancelLoadingTimers();
       _controlsTimer?.cancel();
+      _stopProgressSaveTimer();
       setState(() {
         _phase = _PlaybackPhase.idle;
         _isBuffering = false;
         _showControls = true;
       });
+      _saveCurrentProgress();
       return;
     }
     if (state == PlayerState.unStarted && !_isLoading) {
       _controlsTimer?.cancel();
+      _stopProgressSaveTimer();
       setState(() {
         _phase = _PlaybackPhase.idle;
         _isBuffering = false;
@@ -477,17 +604,16 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget> {
     if (!mounted || !_hasVideo || _isDraggingProgress) return;
     if (_phase == _PlaybackPhase.loadingInitial) return;
     final clamped = position < Duration.zero ? Duration.zero : position;
-    final offset = Duration(
-      seconds: widget.offsetSeconds < 0 ? 0 : widget.offsetSeconds,
-    );
     final startedAdvancing =
         _phase == _PlaybackPhase.loading &&
         _pendingSeekPosition == null &&
         clamped > _streamPosition &&
-        clamped > offset &&
-        (clamped - offset) <= const Duration(seconds: 15);
+        clamped > _loadStartPosition &&
+        (clamped - _loadStartPosition) <= const Duration(seconds: 15);
     if (startedAdvancing) {
       _cancelLoadingTimers();
+      _hasPlaybackStarted = true;
+      _startProgressSaveTimer();
       setState(() {
         _streamPosition = clamped;
         _phase = _PlaybackPhase.playing;
@@ -503,7 +629,8 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget> {
     if (_pendingSeekPosition != null) return;
     if (clamped != _streamPosition &&
         !(_isLoading &&
-            (clamped - offset).abs() > const Duration(seconds: 15))) {
+            (clamped - _loadStartPosition).abs() >
+                const Duration(seconds: 15))) {
       setState(() => _streamPosition = clamped);
     }
   }
@@ -529,6 +656,7 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget> {
         'lastState=${_lastPlayerState?.name ?? 'none'} attempt=$_retryCount',
       );
       _cancelLoadingTimers();
+      _stopProgressSaveTimer();
     }
     setState(() {
       _playerError = error;
@@ -539,6 +667,9 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget> {
         _showControls = true;
       }
     });
+    if (error != YoutubeError.none) {
+      _saveCurrentProgress();
+    }
   }
 
   void _onQualityChanged(String? quality) {
@@ -597,6 +728,8 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget> {
       _commitSeekTo(_hasMatchDuration ? _matchOffset : Duration.zero);
       _cancelLoadingTimers();
       _log('user_replay');
+      _hasPlaybackStarted = true;
+      _startProgressSaveTimer();
       _ensureAudible();
       _runBridgeCommand('playVideo', _bridge.playVideo());
       setState(() {
@@ -609,6 +742,8 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget> {
     if (_isPlaying) {
       _cancelLoadingTimers();
       _log('user_pause');
+      _stopProgressSaveTimer();
+      _saveCurrentProgress();
       _runBridgeCommand('pauseVideo', _bridge.pauseVideo());
       setState(() {
         _phase = _PlaybackPhase.idle;
@@ -618,6 +753,8 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget> {
     } else {
       _cancelLoadingTimers();
       _log('user_play');
+      _hasPlaybackStarted = true;
+      _startProgressSaveTimer();
       _ensureAudible();
       _runBridgeCommand('playVideo', _bridge.playVideo());
       setState(() {
@@ -690,6 +827,8 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget> {
       ),
     );
     widget.onSeek?.call(seekTarget);
+    _hasPlaybackStarted = true;
+    _saveCurrentProgress(explicitPosition: seekTarget);
     setState(() {
       _streamPosition = seekTarget;
       _pendingSeekPosition = seekTarget;

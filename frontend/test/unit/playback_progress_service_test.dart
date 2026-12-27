@@ -250,5 +250,77 @@ void main() {
         75,
       );
     });
+
+    test(
+      'getResumePositionSync loads Web storage synchronously and handles completion',
+      () async {
+        await PlaybackProgressService.instance.saveProgress(
+          matchId: 'm_web_sync',
+          positionSeconds: 320,
+          defaultOffsetSeconds: 100,
+          matchDurationSeconds: 1000,
+          youtubeId: 'yt_sync',
+        );
+        await PlaybackProgressService.instance.saveProgress(
+          matchId: 'm_web_sync_done',
+          positionSeconds: 1060,
+          defaultOffsetSeconds: 100,
+          matchDurationSeconds: 1000,
+          youtubeId: 'yt_sync_done',
+        );
+
+        PlaybackProgressService.instance.resetForTesting();
+        PlaybackProgressService.instance.webStorageOverride = fakeLocalStorage;
+
+        expect(
+          PlaybackProgressService.instance.getResumePositionSync(
+            matchId: 'm_web_sync',
+            defaultOffsetSeconds: 100,
+            matchDurationSeconds: 1000,
+            youtubeId: 'yt_sync',
+          ),
+          320,
+        );
+        expect(
+          PlaybackProgressService.instance.getResumePositionSync(
+            matchId: 'm_web_sync_done',
+            defaultOffsetSeconds: 100,
+            matchDurationSeconds: 1000,
+            youtubeId: 'yt_sync_done',
+          ),
+          100,
+        );
+        expect(
+          PlaybackProgressService.instance.getResumePositionSync(
+            matchId: null,
+            defaultOffsetSeconds: 45,
+          ),
+          45,
+        );
+        expect(
+          PlaybackProgressService.instance.getResumePositionSync(
+            matchId: '',
+            defaultOffsetSeconds: 45,
+          ),
+          45,
+        );
+      },
+    );
+
+    test('saveProgress writes Web localStorage synchronously', () async {
+      final future = PlaybackProgressService.instance.saveProgress(
+        matchId: 'm_web_immediate',
+        positionSeconds: 215,
+        defaultOffsetSeconds: 60,
+        matchDurationSeconds: 600,
+        youtubeId: 'yt_imm',
+      );
+
+      final encoded = fakeLocalStorage['wtt_playback_progress_v1'];
+      expect(encoded, isNotNull);
+      expect(encoded, contains('"m_web_immediate"'));
+      expect(encoded, contains('"position_seconds":215'));
+      await expectLater(future, completes);
+    });
   });
 }

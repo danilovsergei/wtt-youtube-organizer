@@ -22,12 +22,12 @@ class PlaybackProgressEntry {
   }) : updatedAt = updatedAt ?? DateTime.now().toUtc();
 
   Map<String, dynamic> toJson() => {
-        'position_seconds': positionSeconds,
-        'default_offset_seconds': defaultOffsetSeconds,
-        if (durationSeconds != null) 'duration_seconds': durationSeconds,
-        if (youtubeId != null) 'youtube_id': youtubeId,
-        'updated_at': updatedAt.toIso8601String(),
-      };
+    'position_seconds': positionSeconds,
+    'default_offset_seconds': defaultOffsetSeconds,
+    if (durationSeconds != null) 'duration_seconds': durationSeconds,
+    if (youtubeId != null) 'youtube_id': youtubeId,
+    'updated_at': updatedAt.toIso8601String(),
+  };
 
   factory PlaybackProgressEntry.fromJson(Map<String, dynamic> json) {
     return PlaybackProgressEntry(
@@ -92,7 +92,9 @@ class PlaybackProgressService extends ChangeNotifier {
         try {
           await dir.create(recursive: true);
         } catch (e) {
-          LogService.instance.log('[PROGRESS] Failed to create dir ${dir.path}: $e');
+          LogService.instance.log(
+            '[PROGRESS] Failed to create dir ${dir.path}: $e',
+          );
         }
       }
       return File('${dir.path}/playback_progress.json');
@@ -112,7 +114,9 @@ class PlaybackProgressService extends ChangeNotifier {
         try {
           await dir.create(recursive: true);
         } catch (_) {
-          final fallback = Directory('/data/data/com.example.flutter_app/files');
+          final fallback = Directory(
+            '/data/data/com.example.flutter_app/files',
+          );
           try {
             await fallback.create(recursive: true);
             return File('${fallback.path}/playback_progress.json');
@@ -139,8 +143,10 @@ class PlaybackProgressService extends ChangeNotifier {
         final progressEntry = PlaybackProgressEntry.fromJson(val);
         _progressCache[entry.key] = progressEntry.positionSeconds;
         _metadataCache[entry.key] = progressEntry;
-        if (progressEntry.youtubeId != null && progressEntry.youtubeId!.isNotEmpty) {
-          final compositeKey = '${progressEntry.youtubeId}_${progressEntry.defaultOffsetSeconds}';
+        if (progressEntry.youtubeId != null &&
+            progressEntry.youtubeId!.isNotEmpty) {
+          final compositeKey =
+              '${progressEntry.youtubeId}_${progressEntry.defaultOffsetSeconds}';
           _progressCache[compositeKey] = progressEntry.positionSeconds;
         }
       } else if (val is Map && val['position_seconds'] is int) {
@@ -171,43 +177,117 @@ class PlaybackProgressService extends ChangeNotifier {
     return jsonEncode(data);
   }
 
+  void _loadFromWebStorageSync() {
+    _isLoaded = true;
+    try {
+      final content = webStorageOverride != null
+          ? webStorageOverride![_webProgressKey]
+          : readWebStorage(_webProgressKey);
+      if (content != null) {
+        _decodeProgressContent(content);
+      }
+      LogService.instance.log(
+        '[PROGRESS] loadProgress (web) COMPLETE: loaded ${_progressCache.length} entries',
+      );
+    } catch (e, stack) {
+      LogService.instance.log(
+        '[PROGRESS] loadProgress (web) ERROR: $e\n$stack',
+      );
+    }
+  }
+
   Future<void> loadProgress() async {
     if (_isLoaded) return;
-    _isLoaded = true;
 
     if (_useWebStorage) {
-      try {
-        final content = webStorageOverride != null
-            ? webStorageOverride![_webProgressKey]
-            : readWebStorage(_webProgressKey);
-        if (content != null) {
-          _decodeProgressContent(content);
-        }
-        LogService.instance.log('[PROGRESS] loadProgress (web) COMPLETE: loaded ${_progressCache.length} entries');
-      } catch (e, stack) {
-        LogService.instance.log('[PROGRESS] loadProgress (web) ERROR: $e\n$stack');
-      }
+      _loadFromWebStorageSync();
       notifyListeners();
       return;
     }
 
+    _isLoaded = true;
     if (kIsWeb) return;
 
     try {
       final file = await _getFile();
       final exists = file != null && await file.exists();
-      LogService.instance.log('[PROGRESS] loadProgress: file=${file?.path}, exists=$exists');
+      LogService.instance.log(
+        '[PROGRESS] loadProgress: file=${file?.path}, exists=$exists',
+      );
 
       if (file != null && exists) {
         final content = await file.readAsString();
-        LogService.instance.log('[PROGRESS] Raw file content (${content.length} chars): ${content.trim().isEmpty ? "<EMPTY>" : content}');
+        LogService.instance.log(
+          '[PROGRESS] Raw file content (${content.length} chars): ${content.trim().isEmpty ? "<EMPTY>" : content}',
+        );
         _decodeProgressContent(content);
       }
-      LogService.instance.log('[PROGRESS] loadProgress COMPLETE: loaded ${_progressCache.length} entries: $_progressCache');
+      LogService.instance.log(
+        '[PROGRESS] loadProgress COMPLETE: loaded ${_progressCache.length} entries: $_progressCache',
+      );
     } catch (e, stack) {
       LogService.instance.log('[PROGRESS] loadProgress ERROR: $e\n$stack');
     }
     notifyListeners();
+  }
+
+  int _computeResumePosition({
+    required String matchId,
+    required int defaultOffsetSeconds,
+    int? matchDurationSeconds,
+    String? youtubeId,
+  }) {
+    final fallbackKey = youtubeId != null
+        ? '${youtubeId}_$defaultOffsetSeconds'
+        : null;
+    final savedPos =
+        _progressCache[matchId] ??
+        (fallbackKey != null ? _progressCache[fallbackKey] : null);
+
+    LogService.instance.log(
+      '[PROGRESS] getResumePosition: matchId=$matchId, fallbackKey=$fallbackKey, savedPos=$savedPos, defaultOffset=$defaultOffsetSeconds',
+    );
+
+    if (savedPos == null) return defaultOffsetSeconds;
+
+    // Must be at least the initial match offset
+    if (savedPos < defaultOffsetSeconds) return defaultOffsetSeconds;
+
+    // Check completion (> 95% watched)
+    if (matchDurationSeconds != null && matchDurationSeconds > 0) {
+      final matchEnd = defaultOffsetSeconds + matchDurationSeconds;
+      final ninetyFivePercent =
+          defaultOffsetSeconds + (matchDurationSeconds * 0.95);
+      if (savedPos >= ninetyFivePercent || savedPos >= matchEnd) {
+        LogService.instance.log(
+          '[PROGRESS] getResumePosition: match completed ($savedPos >= $ninetyFivePercent), restarting from $defaultOffsetSeconds',
+        );
+        return defaultOffsetSeconds;
+      }
+    }
+
+    return savedPos;
+  }
+
+  /// Returns the saved resume position synchronously.
+  /// Lazy-loads from storage automatically only when using Web `localStorage`;
+  /// on native platforms callers must await [loadProgress] first.
+  int getResumePositionSync({
+    required String? matchId,
+    required int defaultOffsetSeconds,
+    int? matchDurationSeconds,
+    String? youtubeId,
+  }) {
+    if (matchId == null || matchId.isEmpty) return defaultOffsetSeconds;
+    if (!_isLoaded && _useWebStorage) {
+      _loadFromWebStorageSync();
+    }
+    return _computeResumePosition(
+      matchId: matchId,
+      defaultOffsetSeconds: defaultOffsetSeconds,
+      matchDurationSeconds: matchDurationSeconds,
+      youtubeId: youtubeId,
+    );
   }
 
   Future<int> getResumePosition({
@@ -220,29 +300,12 @@ class PlaybackProgressService extends ChangeNotifier {
     if (!_isLoaded) {
       await loadProgress();
     }
-
-    final fallbackKey = youtubeId != null ? '${youtubeId}_$defaultOffsetSeconds' : null;
-    final savedPos = _progressCache[matchId] ??
-        (fallbackKey != null ? _progressCache[fallbackKey] : null);
-
-    LogService.instance.log('[PROGRESS] getResumePosition: matchId=$matchId, fallbackKey=$fallbackKey, savedPos=$savedPos, defaultOffset=$defaultOffsetSeconds');
-
-    if (savedPos == null) return defaultOffsetSeconds;
-
-    // Must be at least the initial match offset
-    if (savedPos < defaultOffsetSeconds) return defaultOffsetSeconds;
-
-    // Check completion (> 95% watched)
-    if (matchDurationSeconds != null && matchDurationSeconds > 0) {
-      final matchEnd = defaultOffsetSeconds + matchDurationSeconds;
-      final ninetyFivePercent = defaultOffsetSeconds + (matchDurationSeconds * 0.95);
-      if (savedPos >= ninetyFivePercent || savedPos >= matchEnd) {
-        LogService.instance.log('[PROGRESS] getResumePosition: match completed ($savedPos >= $ninetyFivePercent), restarting from $defaultOffsetSeconds');
-        return defaultOffsetSeconds;
-      }
-    }
-
-    return savedPos;
+    return _computeResumePosition(
+      matchId: matchId,
+      defaultOffsetSeconds: defaultOffsetSeconds,
+      matchDurationSeconds: matchDurationSeconds,
+      youtubeId: youtubeId,
+    );
   }
 
   /// Returns progress ratio (0.01 - 0.95) if match is in progress, or null if unstarted/finished.
@@ -252,8 +315,11 @@ class PlaybackProgressService extends ChangeNotifier {
     int? matchDurationSeconds,
     String? youtubeId,
   }) {
-    final fallbackKey = youtubeId != null ? '${youtubeId}_$defaultOffsetSeconds' : null;
-    final savedPos = _progressCache[matchId] ??
+    final fallbackKey = youtubeId != null
+        ? '${youtubeId}_$defaultOffsetSeconds'
+        : null;
+    final savedPos =
+        _progressCache[matchId] ??
         (fallbackKey != null ? _progressCache[fallbackKey] : null);
 
     if (savedPos != null) {
@@ -275,14 +341,18 @@ class PlaybackProgressService extends ChangeNotifier {
       final logKey = '$matchId:$savedPos';
       if (!_loggedMisses.contains(logKey)) {
         _loggedMisses.add(logKey);
-        LogService.instance.log('[PROGRESS] getProgressRatio HIT: matchId=$matchId (key=$fallbackKey) -> pos=$savedPos, ratio=${(clamped * 100).round()}%');
+        LogService.instance.log(
+          '[PROGRESS] getProgressRatio HIT: matchId=$matchId (key=$fallbackKey) -> pos=$savedPos, ratio=${(clamped * 100).round()}%',
+        );
       }
       return clamped;
     } else if (_progressCache.isNotEmpty) {
       final missKey = '$matchId:$fallbackKey';
       if (!_loggedMisses.contains(missKey)) {
         _loggedMisses.add(missKey);
-        LogService.instance.log('[PROGRESS] getProgressRatio MISS: queried matchId=$matchId, fallbackKey=$fallbackKey. Cache has ${_progressCache.length} keys: ${_progressCache.keys.toList()}');
+        LogService.instance.log(
+          '[PROGRESS] getProgressRatio MISS: queried matchId=$matchId, fallbackKey=$fallbackKey. Cache has ${_progressCache.length} keys: ${_progressCache.keys.toList()}',
+        );
       }
     }
 
@@ -297,7 +367,10 @@ class PlaybackProgressService extends ChangeNotifier {
     return _metadataCache[matchId];
   }
 
-  Future<void> adoptRemoteProgress(String matchId, PlaybackProgressEntry entry) {
+  Future<void> adoptRemoteProgress(
+    String matchId,
+    PlaybackProgressEntry entry,
+  ) {
     _isLoaded = true;
     _progressCache[matchId] = entry.positionSeconds;
     _metadataCache[matchId] = entry;
@@ -307,11 +380,38 @@ class PlaybackProgressService extends ChangeNotifier {
       _metadataCache[compositeKey] = entry;
     }
     notifyListeners();
+    return _scheduleSave();
+  }
+
+  Future<void>? _pendingSave;
+
+  void _writeWebStorageSync() {
+    try {
+      final encoded = _encodeProgressContent();
+      if (webStorageOverride != null) {
+        webStorageOverride![_webProgressKey] = encoded;
+      } else if (!writeWebStorage(_webProgressKey, encoded)) {
+        LogService.instance.log(
+          '[PROGRESS] _writeWebStorageSync: writeWebStorage returned false',
+        );
+      }
+    } catch (e, stack) {
+      LogService.instance.log(
+        '[PROGRESS] _writeWebStorageSync ERROR: $e\n$stack',
+      );
+    }
+  }
+
+  Future<void> _scheduleSave() {
+    if (_useWebStorage) {
+      _writeWebStorageSync();
+      return Future.value();
+    }
     _pendingSave = (_pendingSave ?? Future.value()).then((_) => _doSave());
     return _pendingSave!;
   }
 
-  Future<void>? _pendingSave;
+  void notifyProgressListeners() => notifyListeners();
 
   Future<void> saveProgress({
     required String? matchId,
@@ -319,6 +419,7 @@ class PlaybackProgressService extends ChangeNotifier {
     required int defaultOffsetSeconds,
     int? matchDurationSeconds,
     String? youtubeId,
+    bool notify = true,
   }) {
     if (matchId == null || matchId.isEmpty) return Future.value();
     if (positionSeconds < defaultOffsetSeconds) return Future.value();
@@ -338,17 +439,25 @@ class PlaybackProgressService extends ChangeNotifier {
       _metadataCache[compositeKey] = entry;
     }
 
-    LogService.instance.log('[PROGRESS] saveProgress: matchId=$matchId, yt=$youtubeId, defOffset=$defaultOffsetSeconds, pos=$positionSeconds');
-    notifyListeners();
-    _pendingSave = (_pendingSave ?? Future.value()).then((_) => _doSave());
+    LogService.instance.log(
+      '[PROGRESS] saveProgress: matchId=$matchId, yt=$youtubeId, defOffset=$defaultOffsetSeconds, pos=$positionSeconds',
+    );
+    if (notify) {
+      notifyListeners();
+    }
+    final saveFuture = _scheduleSave();
 
     // Non-blocking cloud sync if user configured personal Supabase database
     UserDatabaseSyncService.instance.pushSingleMatchProgress(entry, matchId);
 
-    return _pendingSave!;
+    return saveFuture;
   }
 
-  Future<void> clearProgress(String matchId, {String? youtubeId, int? defaultOffsetSeconds}) {
+  Future<void> clearProgress(
+    String matchId, {
+    String? youtubeId,
+    int? defaultOffsetSeconds,
+  }) {
     _progressCache.remove(matchId);
     _metadataCache.remove(matchId);
     if (youtubeId != null && defaultOffsetSeconds != null) {
@@ -356,24 +465,16 @@ class PlaybackProgressService extends ChangeNotifier {
       _progressCache.remove(compositeKey);
       _metadataCache.remove(compositeKey);
     }
-    LogService.instance.log('[PROGRESS] clearProgress: matchId=$matchId, yt=$youtubeId');
+    LogService.instance.log(
+      '[PROGRESS] clearProgress: matchId=$matchId, yt=$youtubeId',
+    );
     notifyListeners();
-    _pendingSave = (_pendingSave ?? Future.value()).then((_) => _doSave());
-    return _pendingSave!;
+    return _scheduleSave();
   }
 
   Future<void> _doSave() async {
     if (_useWebStorage) {
-      try {
-        final encoded = _encodeProgressContent();
-        if (webStorageOverride != null) {
-          webStorageOverride![_webProgressKey] = encoded;
-        } else {
-          writeWebStorage(_webProgressKey, encoded);
-        }
-      } catch (e, stack) {
-        LogService.instance.log('[PROGRESS] _doSave (web) ERROR: $e\n$stack');
-      }
+      _writeWebStorageSync();
       return;
     }
 
@@ -391,7 +492,9 @@ class PlaybackProgressService extends ChangeNotifier {
       final tmpFile = File('${file.path}.tmp');
       await tmpFile.writeAsString(_encodeProgressContent(), flush: true);
       await tmpFile.rename(file.path);
-      LogService.instance.log('[PROGRESS] _doSave SUCCESS: wrote ${_progressCache.length} entries to ${file.path} (${await file.length()} bytes)');
+      LogService.instance.log(
+        '[PROGRESS] _doSave SUCCESS: wrote ${_progressCache.length} entries to ${file.path} (${await file.length()} bytes)',
+      );
     } catch (e, stack) {
       LogService.instance.log('[PROGRESS] _doSave ERROR: $e\n$stack');
     }

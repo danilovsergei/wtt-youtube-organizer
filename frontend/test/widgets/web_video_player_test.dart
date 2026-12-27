@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_app/services/log_service.dart';
+import 'package:flutter_app/services/playback_progress_service.dart';
 import 'package:flutter_app/video/video_player_web.dart';
 import 'package:flutter_app/video/web_progress_bar.dart';
 import 'package:flutter_app/video/web_youtube_bridge.dart';
@@ -104,8 +106,20 @@ class _FakeWebYoutubeBridge implements WebYoutubeBridge {
 }
 
 void main() {
-  setUp(LogService.instance.clear);
-  tearDown(LogService.instance.clear);
+  late Map<String, String> fakeWebStorage;
+
+  setUp(() {
+    LogService.instance.clear();
+    fakeWebStorage = {};
+    PlaybackProgressService.instance.resetForTesting();
+    PlaybackProgressService.instance.webStorageOverride = fakeWebStorage;
+  });
+
+  tearDown(() {
+    LogService.instance.clear();
+    PlaybackProgressService.instance.webStorageOverride = null;
+    PlaybackProgressService.instance.resetForTesting();
+  });
 
   Future<void> emitAndPump(WidgetTester tester, VoidCallback emit) async {
     emit();
@@ -1223,5 +1237,635 @@ void main() {
         expect(find.byKey(const Key('web_player_status_hint')), findsNothing);
       },
     );
+  });
+
+  group('Playback progress persistence & resume', () {
+    testWidgets(
+      'resumes from saved position on load and accepts ticks near resumed position while loading',
+      (tester) async {
+        await PlaybackProgressService.instance.saveProgress(
+          matchId: 'match_resume',
+          positionSeconds: 240,
+          defaultOffsetSeconds: 60,
+          matchDurationSeconds: 600,
+          youtubeId: 'yt_resume',
+        );
+
+        final bridge = _FakeWebYoutubeBridge();
+        await pumpWebPlayer(
+          tester,
+          bridge: bridge,
+          matchId: 'match_resume',
+          youtubeId: 'yt_resume',
+          offsetSeconds: 60,
+          matchDurationSeconds: 600,
+        );
+
+        expect(bridge.loadedStartSeconds, equals([240.0]));
+        expect(find.text('03:00'), findsOneWidget);
+
+        await emitAndPump(
+          tester,
+          () => bridge.emitState(yt.PlayerState.buffering),
+        );
+        expect(
+          find.byKey(const Key('web_buffering_indicator')),
+          findsOneWidget,
+        );
+        await emitAndPump(
+          tester,
+          () => bridge.emitPosition(const Duration(seconds: 242)),
+        );
+
+        expect(find.byKey(const Key('web_buffering_indicator')), findsNothing);
+        expect(find.text('03:02'), findsOneWidget);
+      },
+    );
+
+    testWidgets('restarts completed match (>= 95%) from default offset', (
+      tester,
+    ) async {
+      await PlaybackProgressService.instance.saveProgress(
+        matchId: 'match_done',
+        positionSeconds: 650,
+        defaultOffsetSeconds: 60,
+        matchDurationSeconds: 600,
+        youtubeId: 'yt_done',
+      );
+
+      final bridge = _FakeWebYoutubeBridge();
+      await pumpWebPlayer(
+        tester,
+        bridge: bridge,
+        matchId: 'match_done',
+        youtubeId: 'yt_done',
+        offsetSeconds: 60,
+        matchDurationSeconds: 600,
+      );
+
+      expect(bridge.loadedStartSeconds, equals([60.0]));
+    });
+
+    testWidgets('saves periodically every 5s during playback', (tester) async {
+      final bridge = _FakeWebYoutubeBridge();
+      await pumpWebPlayer(
+        tester,
+        bridge: bridge,
+        matchId: 'match_periodic',
+        youtubeId: 'yt_periodic',
+        offsetSeconds: 60,
+        matchDurationSeconds: 600,
+      );
+
+      await emitAndPump(tester, () => bridge.emitState(yt.PlayerState.playing));
+      await emitAndPump(
+        tester,
+        () => bridge.emitPosition(const Duration(seconds: 125)),
+      );
+      await tester.pump(const Duration(seconds: 5));
+
+      expect(
+        PlaybackProgressService.instance
+            .getMetadata('match_periodic')
+            ?.positionSeconds,
+        equals(125),
+      );
+      expect(
+        PlaybackProgressService.instance.getProgressRatio(
+          matchId: 'match_periodic',
+          defaultOffsetSeconds: 60,
+          matchDurationSeconds: 600,
+          youtubeId: 'yt_periodic',
+        ),
+        closeTo(65 / 600, 0.001),
+      );
+    });
+
+    testWidgets('deduplicates unchanged save on UI pause', (tester) async {
+      final bridge = _FakeWebYoutubeBridge();
+      await pumpWebPlayer(
+        tester,
+        bridge: bridge,
+        matchId: 'match_dedup',
+        youtubeId: 'yt_dedup',
+        offsetSeconds: 60,
+        matchDurationSeconds: 600,
+      );
+
+      await emitAndPump(tester, () => bridge.emitState(yt.PlayerState.playing));
+      await emitAndPump(
+        tester,
+        () => bridge.emitPosition(const Duration(seconds: 125)),
+      );
+      await tester.pump(const Duration(seconds: 5));
+
+      // Controls auto-hide after 3s during the 5s timer pump; tap body to reveal them first.
+      await tester.tap(find.byType(WebVideoPlayerWidget));
+      await tester.pump(const Duration(milliseconds: 350));
+
+      final savesBeforePause = LogService.instance.logs
+          .where((l) => l.message.contains('[PROGRESS] saveProgress:'))
+          .length;
+      await tester.tap(find.byKey(const Key('web_play_pause_button')));
+      await tester.pump();
+      expect(
+        LogService.instance.logs.any((l) => l.message.contains('user_pause')),
+        isTrue,
+      );
+      final savesAfterPause = LogService.instance.logs
+          .where((l) => l.message.contains('[PROGRESS] saveProgress:'))
+          .length;
+      expect(savesAfterPause, equals(savesBeforePause));
+    });
+
+    testWidgets('saves immediately on external PlayerState.paused', (
+      tester,
+    ) async {
+      final bridge = _FakeWebYoutubeBridge();
+      await pumpWebPlayer(
+        tester,
+        bridge: bridge,
+        matchId: 'match_ext_pause',
+        youtubeId: 'yt_ext_pause',
+        offsetSeconds: 60,
+        matchDurationSeconds: 600,
+      );
+
+      await emitAndPump(tester, () => bridge.emitState(yt.PlayerState.playing));
+      await emitAndPump(
+        tester,
+        () => bridge.emitPosition(const Duration(seconds: 190)),
+      );
+      await emitAndPump(tester, () => bridge.emitState(yt.PlayerState.paused));
+
+      expect(
+        PlaybackProgressService.instance
+            .getMetadata('match_ext_pause')
+            ?.positionSeconds,
+        equals(190),
+      );
+    });
+
+    testWidgets('saves immediately on keyboard seek', (tester) async {
+      final bridge = _FakeWebYoutubeBridge();
+      await pumpWebPlayer(
+        tester,
+        bridge: bridge,
+        matchId: 'match_seek',
+        youtubeId: 'yt_seek',
+        offsetSeconds: 60,
+        matchDurationSeconds: 600,
+      );
+
+      await emitAndPump(tester, () => bridge.emitState(yt.PlayerState.playing));
+      await emitAndPump(
+        tester,
+        () => bridge.emitPosition(const Duration(seconds: 190)),
+      );
+      await tester.tapAt(
+        tester.getCenter(find.byKey(const Key('fake_youtube_iframe'))),
+      );
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+
+      expect(
+        PlaybackProgressService.instance
+            .getMetadata('match_seek')
+            ?.positionSeconds,
+        equals(200),
+      );
+    });
+
+    testWidgets('saves on PlayerState.ended and clears in-progress ratio', (
+      tester,
+    ) async {
+      final bridge = _FakeWebYoutubeBridge();
+      await pumpWebPlayer(
+        tester,
+        bridge: bridge,
+        matchId: 'match_ended',
+        youtubeId: 'yt_ended',
+        offsetSeconds: 60,
+        matchDurationSeconds: 600,
+      );
+
+      await emitAndPump(tester, () => bridge.emitState(yt.PlayerState.playing));
+      await emitAndPump(
+        tester,
+        () => bridge.emitPosition(const Duration(seconds: 655)),
+      );
+      await emitAndPump(tester, () => bridge.emitState(yt.PlayerState.ended));
+
+      expect(
+        PlaybackProgressService.instance
+            .getMetadata('match_ended')
+            ?.positionSeconds,
+        equals(655),
+      );
+      expect(
+        PlaybackProgressService.instance.getProgressRatio(
+          matchId: 'match_ended',
+          defaultOffsetSeconds: 60,
+          matchDurationSeconds: 600,
+          youtubeId: 'yt_ended',
+        ),
+        isNull,
+      );
+    });
+
+    testWidgets(
+      'ignores uncommitted drag preview on 5s timer and AppLifecycleState.hidden',
+      (tester) async {
+        final bridge = _FakeWebYoutubeBridge();
+        await pumpWebPlayer(
+          tester,
+          bridge: bridge,
+          matchId: 'match_drag',
+          youtubeId: 'yt_drag',
+          offsetSeconds: 60,
+          matchDurationSeconds: 600,
+        );
+
+        await emitAndPump(
+          tester,
+          () => bridge.emitState(yt.PlayerState.playing),
+        );
+        await emitAndPump(
+          tester,
+          () => bridge.emitPosition(const Duration(seconds: 120)),
+        );
+
+        final barRect = tester.getRect(
+          find.byKey(const Key('draggable_progress_bar')),
+        );
+        final gesture = await tester.startGesture(
+          Offset(barRect.left + barRect.width * 0.1, barRect.center.dy),
+        );
+        await gesture.moveTo(
+          Offset(barRect.left + barRect.width * 0.9, barRect.center.dy),
+        );
+        await tester.pump();
+
+        await tester.pump(const Duration(seconds: 5));
+        expect(
+          PlaybackProgressService.instance
+              .getMetadata('match_drag')
+              ?.positionSeconds,
+          equals(120),
+        );
+
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        await tester.pump();
+        expect(
+          PlaybackProgressService.instance
+              .getMetadata('match_drag')
+              ?.positionSeconds,
+          equals(120),
+        );
+
+        await gesture.cancel();
+        await tester.pump();
+      },
+    );
+
+    testWidgets(
+      'saves outgoing match and resumes incoming match on switch while updating sibling listener safely',
+      (tester) async {
+        await PlaybackProgressService.instance.saveProgress(
+          matchId: 'match_b',
+          positionSeconds: 420,
+          defaultOffsetSeconds: 60,
+          matchDurationSeconds: 600,
+          youtubeId: 'yt_b',
+        );
+
+        final bridge = _FakeWebYoutubeBridge();
+        Widget buildHost({required String matchId, required String youtubeId}) {
+          return MaterialApp(
+            home: Scaffold(
+              body: Column(
+                children: [
+                  ListenableBuilder(
+                    listenable: PlaybackProgressService.instance,
+                    builder: (context, _) {
+                      final ratio = PlaybackProgressService.instance
+                          .getProgressRatio(
+                            matchId: 'match_a',
+                            defaultOffsetSeconds: 60,
+                            matchDurationSeconds: 600,
+                            youtubeId: 'yt_a',
+                          );
+                      return Text(
+                        'ratio:${ratio?.toStringAsFixed(2) ?? 'none'}',
+                      );
+                    },
+                  ),
+                  Expanded(
+                    child: WebVideoPlayerWidget(
+                      matchId: matchId,
+                      youtubeId: youtubeId,
+                      imageUrl: '',
+                      offsetSeconds: 60,
+                      matchDurationSeconds: 600,
+                      onDoubleTap: () {},
+                      createBridge: () => bridge,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        }
+
+        await tester.pumpWidget(
+          buildHost(matchId: 'match_a', youtubeId: 'yt_a'),
+        );
+        await tester.pump();
+        await emitAndPump(
+          tester,
+          () => bridge.emitState(yt.PlayerState.playing),
+        );
+        await emitAndPump(
+          tester,
+          () => bridge.emitPosition(const Duration(seconds: 180)),
+        );
+
+        await tester.pumpWidget(
+          buildHost(matchId: 'match_b', youtubeId: 'yt_b'),
+        );
+        await tester.pump();
+        await tester.pump();
+
+        expect(tester.takeException(), isNull);
+        expect(
+          PlaybackProgressService.instance
+              .getMetadata('match_a')
+              ?.positionSeconds,
+          equals(180),
+        );
+        expect(find.text('ratio:0.20'), findsOneWidget);
+        expect(bridge.loadedStartSeconds.last, equals(420.0));
+      },
+    );
+
+    testWidgets(
+      'saves progress on dispose without triggering build-phase errors on sibling listener',
+      (tester) async {
+        final bridge = _FakeWebYoutubeBridge();
+        Widget buildHost({required bool showPlayer}) {
+          return MaterialApp(
+            home: Scaffold(
+              body: Column(
+                children: [
+                  ListenableBuilder(
+                    listenable: PlaybackProgressService.instance,
+                    builder: (context, _) {
+                      final ratio = PlaybackProgressService.instance
+                          .getProgressRatio(
+                            matchId: 'match_disp',
+                            defaultOffsetSeconds: 60,
+                            matchDurationSeconds: 600,
+                            youtubeId: 'yt_disp',
+                          );
+                      return Text(
+                        'ratio:${ratio?.toStringAsFixed(2) ?? 'none'}',
+                      );
+                    },
+                  ),
+                  if (showPlayer)
+                    Expanded(
+                      child: WebVideoPlayerWidget(
+                        matchId: 'match_disp',
+                        youtubeId: 'yt_disp',
+                        imageUrl: '',
+                        offsetSeconds: 60,
+                        matchDurationSeconds: 600,
+                        onDoubleTap: () {},
+                        createBridge: () => bridge,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          );
+        }
+
+        await tester.pumpWidget(buildHost(showPlayer: true));
+        await tester.pump();
+        await emitAndPump(
+          tester,
+          () => bridge.emitState(yt.PlayerState.playing),
+        );
+        await emitAndPump(
+          tester,
+          () => bridge.emitPosition(const Duration(seconds: 450)),
+        );
+
+        await tester.pumpWidget(buildHost(showPlayer: false));
+        await tester.pump();
+        await tester.pump();
+
+        expect(tester.takeException(), isNull);
+        expect(
+          PlaybackProgressService.instance
+              .getMetadata('match_disp')
+              ?.positionSeconds,
+          equals(450),
+        );
+        expect(find.text('ratio:0.65'), findsOneWidget);
+      },
+    );
+
+    testWidgets('saves outgoing offset when offsetSeconds changes', (
+      tester,
+    ) async {
+      final bridge = _FakeWebYoutubeBridge();
+      await pumpWebPlayer(
+        tester,
+        bridge: bridge,
+        matchId: 'match_offset',
+        youtubeId: 'yt_offset',
+        offsetSeconds: 60,
+        matchDurationSeconds: 600,
+      );
+      await emitAndPump(tester, () => bridge.emitState(yt.PlayerState.playing));
+      await emitAndPump(
+        tester,
+        () => bridge.emitPosition(const Duration(seconds: 150)),
+      );
+
+      await pumpWebPlayer(
+        tester,
+        bridge: bridge,
+        matchId: 'match_offset',
+        youtubeId: 'yt_offset',
+        offsetSeconds: 200,
+        matchDurationSeconds: 600,
+      );
+      await tester.pump();
+
+      expect(
+        PlaybackProgressService.instance
+            .getMetadata('match_offset')
+            ?.positionSeconds,
+        equals(150),
+      );
+      expect(bridge.loadedStartSeconds.last, equals(200.0));
+    });
+
+    testWidgets(
+      'preserves watched position immediately when offsetSeconds shifts below current position',
+      (tester) async {
+        final bridge = _FakeWebYoutubeBridge();
+        await pumpWebPlayer(
+          tester,
+          bridge: bridge,
+          matchId: 'match_offset_keep',
+          youtubeId: 'yt_offset_keep',
+          offsetSeconds: 60,
+          matchDurationSeconds: 600,
+        );
+        await emitAndPump(
+          tester,
+          () => bridge.emitState(yt.PlayerState.playing),
+        );
+        await emitAndPump(
+          tester,
+          () => bridge.emitPosition(const Duration(seconds: 150)),
+        );
+
+        await pumpWebPlayer(
+          tester,
+          bridge: bridge,
+          matchId: 'match_offset_keep',
+          youtubeId: 'yt_offset_keep',
+          offsetSeconds: 100,
+          matchDurationSeconds: 600,
+        );
+        await tester.pump();
+
+        expect(
+          PlaybackProgressService.instance
+              .getMetadata('match_offset_keep')
+              ?.positionSeconds,
+          equals(150),
+        );
+        expect(bridge.loadedStartSeconds.last, equals(150.0));
+      },
+    );
+
+    testWidgets('saves immediately on AppLifecycleState.hidden', (
+      tester,
+    ) async {
+      final bridge = _FakeWebYoutubeBridge();
+      await pumpWebPlayer(
+        tester,
+        bridge: bridge,
+        matchId: 'match_lifecycle',
+        youtubeId: 'yt_life',
+        offsetSeconds: 60,
+        matchDurationSeconds: 600,
+      );
+
+      await emitAndPump(tester, () => bridge.emitState(yt.PlayerState.playing));
+      await emitAndPump(
+        tester,
+        () => bridge.emitPosition(const Duration(seconds: 210)),
+      );
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      await tester.pump();
+
+      final raw = fakeWebStorage['wtt_playback_progress_v1'];
+      expect(raw, isNotNull);
+      final decoded = jsonDecode(raw!) as Map<String, dynamic>;
+      final entry = decoded['match_lifecycle'] as Map<String, dynamic>;
+      expect(entry['position_seconds'], equals(210));
+    });
+
+    testWidgets(
+      'never clobbers saved progress for unstarted or immediately errored match',
+      (tester) async {
+        await PlaybackProgressService.instance.saveProgress(
+          matchId: 'match_keep',
+          positionSeconds: 300,
+          defaultOffsetSeconds: 60,
+          matchDurationSeconds: 600,
+          youtubeId: 'yt_keep',
+        );
+
+        final cueBridge = _FakeWebYoutubeBridge();
+        await pumpWebPlayer(
+          tester,
+          bridge: cueBridge,
+          matchId: 'match_keep',
+          youtubeId: 'yt_keep',
+          offsetSeconds: 60,
+          matchDurationSeconds: 600,
+          autoPlay: false,
+        );
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+        expect(
+          PlaybackProgressService.instance
+              .getMetadata('match_keep')
+              ?.positionSeconds,
+          equals(300),
+        );
+
+        final errBridge = _FakeWebYoutubeBridge();
+        await pumpWebPlayer(
+          tester,
+          bridge: errBridge,
+          matchId: 'match_keep',
+          youtubeId: 'yt_keep',
+          offsetSeconds: 60,
+          matchDurationSeconds: 600,
+          autoPlay: true,
+        );
+        await emitAndPump(
+          tester,
+          () => errBridge.emitError(yt.YoutubeError.html5Error),
+        );
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+        expect(
+          PlaybackProgressService.instance
+              .getMetadata('match_keep')
+              ?.positionSeconds,
+          equals(300),
+        );
+      },
+    );
+
+    testWidgets('retry after mid-match error resumes from watched position', (
+      tester,
+    ) async {
+      final bridge = _FakeWebYoutubeBridge();
+      await pumpWebPlayer(
+        tester,
+        bridge: bridge,
+        matchId: 'match_retry',
+        youtubeId: 'yt_retry',
+        offsetSeconds: 60,
+        matchDurationSeconds: 600,
+      );
+
+      await emitAndPump(tester, () => bridge.emitState(yt.PlayerState.playing));
+      await emitAndPump(
+        tester,
+        () => bridge.emitPosition(const Duration(seconds: 180)),
+      );
+      await emitAndPump(
+        tester,
+        () => bridge.emitError(yt.YoutubeError.html5Error),
+      );
+
+      await tester.tap(find.byKey(const Key('web_retry_button')));
+      await tester.pump();
+
+      expect(bridge.loadedStartSeconds.last, equals(180.0));
+    });
   });
 }
