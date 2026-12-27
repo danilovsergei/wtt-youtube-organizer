@@ -261,12 +261,17 @@ class FilterController extends ChangeNotifier {
   List<Match> _allMatches = [];
   bool _isLoading = true;
   bool _isLoadingMoreTournaments = false;
-  bool _hasMoreTournaments = true;
+  bool _hasMoreTournaments = false;
+  int _fetchedTournamentOffset = 0;
+  int _fetchGeneration = 0;
+  bool _lastLoadMoreFailed = false;
   bool _isLoadingTournamentMatches = false;
   final Set<String> _loadedTournamentIds = {};
   static const int _tournamentPageSize = 20;
 
   bool get isLoadingMoreTournaments => _isLoadingMoreTournaments;
+  bool get hasMoreTournaments => _hasMoreTournaments;
+  bool get lastLoadMoreFailed => _lastLoadMoreFailed;
   bool get isLoadingTournamentMatches => _isLoadingTournamentMatches;
 
   Set<int> _selectedYears = {2025, 2026}; // Default years
@@ -313,9 +318,14 @@ class FilterController extends ChangeNotifier {
   }
 
   void setDebugData(List<Tournament> tournaments, List<Match> matches) {
+    _fetchGeneration++;
     _allTournaments = tournaments;
     _allMatches = matches;
     _isLoading = false;
+    _isLoadingMoreTournaments = false;
+    _hasMoreTournaments = false;
+    _fetchedTournamentOffset = 0;
+    _lastLoadMoreFailed = false;
     notifyListeners();
   }
 
@@ -556,18 +566,26 @@ class FilterController extends ChangeNotifier {
   }
 
   Future<void> fetchData() async {
+    final gen = ++_fetchGeneration;
     _isLoading = true;
+    _isLoadingMoreTournaments = false;
+    _lastLoadMoreFailed = false;
     notifyListeners();
     try {
       if (customDataFetcher != null) {
         final List<dynamic> response = await customDataFetcher!();
+        if (gen != _fetchGeneration) return;
         _parseScheduleRows(response);
+        _hasMoreTournaments = false;
+        _fetchedTournamentOffset = 0;
       } else {
         final rows = await DatabaseService.instance.fetchTournaments(
           limit: _tournamentPageSize,
           offset: 0,
         );
+        if (gen != _fetchGeneration) return;
         _parseTournamentRows(rows, append: false);
+        _fetchedTournamentOffset = rows.length;
         _hasMoreTournaments = rows.length == _tournamentPageSize;
 
         // Reset loaded tournaments cache on refresh so fresh match data is retrieved
@@ -596,6 +614,7 @@ class FilterController extends ChangeNotifier {
               tournament.name,
               tournament.year,
             );
+            if (gen != _fetchGeneration) return;
             _allMatches.removeWhere((m) => m.tournamentId == tId);
             _parseMatchRows(matchRows);
             _loadedTournamentIds.add(tId);
@@ -611,35 +630,46 @@ class FilterController extends ChangeNotifier {
         }
       }
     } catch (e) {
+      if (gen != _fetchGeneration) return;
+      _lastLoadMoreFailed = true;
       debugPrint('Error fetching tournaments: $e');
     } finally {
-      _isLoading = false;
-      notifyListeners();
+      if (gen == _fetchGeneration) {
+        _isLoading = false;
+        notifyListeners();
+      }
     }
   }
 
   Future<void> loadMoreTournaments() async {
-    final isHeadlessWidgetTest =
-        WidgetsBinding.instance.runtimeType.toString().contains('Automated');
-    if (isHeadlessWidgetTest) return;
-
-    if (_isLoadingMoreTournaments || !_hasMoreTournaments || customDataFetcher != null) {
+    if (_isLoading ||
+        _isLoadingMoreTournaments ||
+        !_hasMoreTournaments ||
+        customDataFetcher != null) {
       return;
     }
+    final gen = _fetchGeneration;
     _isLoadingMoreTournaments = true;
+    _lastLoadMoreFailed = false;
     notifyListeners();
     try {
       final rows = await DatabaseService.instance.fetchTournaments(
         limit: _tournamentPageSize,
-        offset: _allTournaments.length,
+        offset: _fetchedTournamentOffset,
       );
+      if (gen != _fetchGeneration) return;
       _parseTournamentRows(rows, append: true);
+      _fetchedTournamentOffset += rows.length;
       _hasMoreTournaments = rows.length == _tournamentPageSize;
     } catch (e) {
+      if (gen != _fetchGeneration) return;
+      _lastLoadMoreFailed = true;
       debugPrint('Error loading more tournaments: $e');
     } finally {
-      _isLoadingMoreTournaments = false;
-      notifyListeners();
+      if (gen == _fetchGeneration) {
+        _isLoadingMoreTournaments = false;
+        notifyListeners();
+      }
     }
   }
   
@@ -783,6 +813,7 @@ class FilterController extends ChangeNotifier {
     } else {
       _selectedYears.add(year);
     }
+    _lastLoadMoreFailed = false;
     notifyListeners();
   }
 
@@ -812,6 +843,7 @@ class FilterController extends ChangeNotifier {
     } else {
       _selectedTypes.add(type);
     }
+    _lastLoadMoreFailed = false;
     _persistSelectedTypes();
     notifyListeners();
   }
@@ -994,6 +1026,7 @@ class FilterController extends ChangeNotifier {
     _searchQuery = '';
     _selectedMatch = null;
     _hasUserSelectedMatch = false;
+    _lastLoadMoreFailed = false;
     _persistSelectedTypes();
     notifyListeners();
   }
@@ -2776,24 +2809,49 @@ class Sidebar extends StatefulWidget {
 class _SidebarState extends State<Sidebar> {
   final ScrollController _scrollController = ScrollController();
   final TextEditingController _searchController = TextEditingController();
+  bool _fillCheckScheduled = false;
 
   @override
   void initState() {
     super.initState();
     _searchController.text = filterController.searchQuery;
     _scrollController.addListener(_onScroll);
+    filterController.addListener(_scheduleViewportFillCheck);
+    _scheduleViewportFillCheck();
   }
 
-  void _onScroll() {
-    if (_scrollController.hasClients &&
-        _scrollController.position.pixels >=
-            _scrollController.position.maxScrollExtent - 200) {
+  void _onScroll() => _checkViewportFill();
+
+  void _scheduleViewportFillCheck() {
+    if (_fillCheckScheduled || !mounted) return;
+    _fillCheckScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _fillCheckScheduled = false;
+      if (!mounted) return;
+      _checkViewportFill();
+    });
+  }
+
+  void _checkViewportFill() {
+    if (filterController.selectedTournamentId.isNotEmpty ||
+        filterController.searchQuery.trim().isNotEmpty ||
+        filterController.isLoading ||
+        filterController.isLoadingMoreTournaments ||
+        !filterController.hasMoreTournaments ||
+        filterController.lastLoadMoreFailed ||
+        !_scrollController.hasClients) {
+      return;
+    }
+    final position = _scrollController.position;
+    if (!position.hasContentDimensions) return;
+    if (position.pixels >= position.maxScrollExtent - 200) {
       filterController.loadMoreTournaments();
     }
   }
 
   @override
   void dispose() {
+    filterController.removeListener(_scheduleViewportFillCheck);
     _searchController.dispose();
     _scrollController.dispose();
     super.dispose();
@@ -2982,8 +3040,14 @@ class _SidebarState extends State<Sidebar> {
                   ),
                 ),
               Expanded(
-                child: SingleChildScrollView(
-                  controller: _scrollController,
+                child: NotificationListener<ScrollMetricsNotification>(
+                  onNotification: (notification) {
+                    if (notification.depth != 0) return false;
+                    _scheduleViewportFillCheck();
+                    return false;
+                  },
+                  child: SingleChildScrollView(
+                    controller: _scrollController,
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -3837,6 +3901,7 @@ class _SidebarState extends State<Sidebar> {
                       ],
                     ],
                   ),
+                ),
                 ),
               ),
               // Cloud Sync (Supabase)
