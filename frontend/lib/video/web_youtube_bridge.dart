@@ -31,18 +31,6 @@ String formatYoutubeQuality(String? raw) {
   return 'Auto';
 }
 
-/// Returns true for 1080p and higher so background 480p->720p ramps do not
-/// prematurely re-lock YouTube's quality menu before the user picks 1080p.
-bool isHighDefYoutubeQuality(String? raw) {
-  final key = raw?.trim().toLowerCase() ?? '';
-  if (key == 'highres') return true;
-  if (key.startsWith('hd')) {
-    final height = int.tryParse(key.substring(2));
-    return height != null && height >= 1080;
-  }
-  return false;
-}
-
 /// Parsed diagnostic event from a raw YouTube IFrame `postMessage` payload.
 class WebIframeRawEvent {
   final int? rawErrorCode;
@@ -175,12 +163,14 @@ Uri buildYoutubeWatchUri(String videoId, int offsetSeconds) {
 /// playback state, position updates, quality changes, errors, and seeks.
 abstract class WebYoutubeBridge {
   String? get playerId;
+  bool get showYoutubeControls;
   Stream<PlayerState> get playerStateStream;
   Stream<Duration> get positionStream;
   Stream<Duration> get durationStream;
   Stream<YoutubeError> get errorStream;
   Stream<String?> get playbackQualityStream;
   Stream<String> get rawIframeMessageStream;
+  void setShowYoutubeControls(bool show);
   Future<void> loadVideoById({
     required String videoId,
     double startSeconds = 0,
@@ -324,11 +314,15 @@ class YoutubeValueFilter {
 class YoutubeIframeBridge implements WebYoutubeBridge {
   static int _nextControllerKey = 0;
 
-  final String _controllerKey;
-  final YoutubePlayerController _controller;
+  late String _controllerKey;
+  late YoutubePlayerController _controller;
+  bool _showYoutubeControls = false;
+  bool _disposed = false;
   final YoutubeValueFilter _filter = YoutubeValueFilter();
   final StreamController<PlayerState> _stateController =
       StreamController<PlayerState>.broadcast();
+  final StreamController<Duration> _positionController =
+      StreamController<Duration>.broadcast();
   final StreamController<Duration> _durationController =
       StreamController<Duration>.broadcast();
   final StreamController<YoutubeError> _errorController =
@@ -336,27 +330,25 @@ class YoutubeIframeBridge implements WebYoutubeBridge {
   final StreamController<String?> _qualityController =
       StreamController<String?>.broadcast();
   StreamSubscription<YoutubePlayerValue>? _valueSub;
+  StreamSubscription<YoutubeVideoState>? _positionSub;
 
-  factory YoutubeIframeBridge() {
-    final key = 'wtt_${_nextControllerKey++}';
-    return YoutubeIframeBridge._(key);
+  YoutubeIframeBridge() {
+    _attachNewController(showControls: false);
   }
 
-  YoutubeIframeBridge._(String key)
-    : _controllerKey = key,
-      _controller = YoutubePlayerController(
-        key: key,
-        params: const YoutubePlayerParams(
-          // Keep YouTube's native gear menu available when unlocked while
-          // preventing iframe-only fullscreen or F-key hijacking.
-          showControls: true,
-          showFullscreenButton: false,
-          mute: false,
-          strictRelatedVideos: true,
-          enableKeyboard: false,
-          pointerEvents: PointerEvents.auto,
-        ),
-      ) {
+  void _attachNewController({required bool showControls}) {
+    _controllerKey = 'wtt_${_nextControllerKey++}';
+    _controller = YoutubePlayerController(
+      key: _controllerKey,
+      params: YoutubePlayerParams(
+        showControls: showControls,
+        showFullscreenButton: false,
+        mute: false,
+        strictRelatedVideos: true,
+        enableKeyboard: false,
+        pointerEvents: PointerEvents.auto,
+      ),
+    );
     // Use controller.listen() instead of controller.stream directly so the
     // controller's internal _value stays updated across metaData updates.
     _valueSub = _controller.listen(
@@ -379,17 +371,55 @@ class YoutubeIframeBridge implements WebYoutubeBridge {
         '[WTT_WEB_PLAYER] value stream error: $error',
       ),
     );
+    _positionSub = _controller.videoStateStream.listen(
+      (state) {
+        if (!_positionController.isClosed) {
+          _positionController.add(state.position);
+        }
+      },
+      onError: (Object error) => LogService.instance.log(
+        '[WTT_WEB_PLAYER] position stream error: $error',
+      ),
+    );
   }
 
   @override
   String? get playerId => 'Youtube$_controllerKey';
 
   @override
+  bool get showYoutubeControls => _showYoutubeControls;
+
+  void _closeController(YoutubePlayerController controller) {
+    unawaited(
+      controller.close().timeout(const Duration(seconds: 2)).catchError((
+        Object error,
+      ) {
+        // Upstream youtube_player_iframe-5.2.2 close() awaits stopVideo() -> isReady
+        // (which can stall if swapped before onReady), and youtube_player_iframe_web-3.1.3
+        // treats removeJavaScriptChannel as a no-op so window.onMessage listeners stay
+        // attached until tab close. Timeout prevents hanging futures; removing hd1080
+        // auto-lock limits swap frequency to explicit user toggles.
+        LogService.instance.log('[WTT_WEB_PLAYER] close error: $error');
+      }),
+    );
+  }
+
+  @override
+  void setShowYoutubeControls(bool show) {
+    if (_disposed || show == _showYoutubeControls) return;
+    _showYoutubeControls = show;
+    _valueSub?.cancel();
+    _positionSub?.cancel();
+    final oldController = _controller;
+    _attachNewController(showControls: show);
+    _closeController(oldController);
+  }
+
+  @override
   Stream<PlayerState> get playerStateStream => _stateController.stream;
 
   @override
-  Stream<Duration> get positionStream =>
-      _controller.videoStateStream.map((state) => state.position);
+  Stream<Duration> get positionStream => _positionController.stream;
 
   @override
   Stream<Duration> get durationStream => _durationController.stream;
@@ -449,20 +479,18 @@ class YoutubeIframeBridge implements WebYoutubeBridge {
 
   @override
   Widget buildPlayer(BuildContext context) =>
-      YoutubePlayer(controller: _controller);
+      YoutubePlayer(key: ValueKey(_controllerKey), controller: _controller);
 
   @override
   void dispose() {
+    _disposed = true;
     _valueSub?.cancel();
+    _positionSub?.cancel();
     _stateController.close();
+    _positionController.close();
     _durationController.close();
     _errorController.close();
     _qualityController.close();
-    unawaited(
-      _controller.close().catchError((Object error) {
-        // Iframe may already be detached or never reached onReady during dispose.
-        LogService.instance.log('[WTT_WEB_PLAYER] close error: $error');
-      }),
-    );
+    _closeController(_controller);
   }
 }

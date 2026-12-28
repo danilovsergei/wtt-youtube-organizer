@@ -106,7 +106,10 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
   bool _showControls = true;
   bool _isDraggingProgress = false;
   bool _youtubeControlsUnlocked = false;
+  bool _pauseAfterControlsReload = false;
+  bool _temporarilyMutedForPauseReload = false;
   bool _hasPlaybackStarted = false;
+  bool _lastTapRevealedControls = false;
   YoutubeError _playerError = YoutubeError.none;
   int? _rawErrorCode;
   PlayerState? _lastPlayerState;
@@ -192,6 +195,8 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
     }
 
     if (!oldWidget.autoPlay && widget.autoPlay && _hasVideo && !_isPlaying) {
+      _pauseAfterControlsReload = false;
+      _temporarilyMutedForPauseReload = false;
       _rawErrorCode = null;
       _statusHint = null;
       _phase = _PlaybackPhase.loading;
@@ -229,7 +234,7 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
   void _cancelAllTimers() {
     _controlsTimer?.cancel();
     _seekCommitTimer?.cancel();
-    _singleClickTimer?.cancel();
+    _cancelPendingSingleClick();
     _loadingTimeoutTimer?.cancel();
     _initialPauseGraceTimer?.cancel();
     _stopProgressSaveTimer();
@@ -316,7 +321,10 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
     );
   }
 
-  void _cancelPendingSingleClick() => _singleClickTimer?.cancel();
+  void _cancelPendingSingleClick() {
+    _singleClickTimer?.cancel();
+    _lastTapRevealedControls = false;
+  }
 
   void _resetAndLoad({bool isRetry = false}) {
     _loadGen++;
@@ -325,6 +333,8 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
     _isBuffering = false;
     _isDraggingProgress = false;
     _youtubeControlsUnlocked = false;
+    _pauseAfterControlsReload = false;
+    _temporarilyMutedForPauseReload = false;
     _hasPlaybackStarted = false;
     _showControls = true;
     _playerError = YoutubeError.none;
@@ -341,6 +351,9 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
     _streamPosition = Duration.zero;
     _streamDuration = Duration.zero;
     _pendingSeekPosition = null;
+    if (_bridge.showYoutubeControls) {
+      _bridge.setShowYoutubeControls(false);
+    }
     _loadCurrentVideo();
   }
 
@@ -377,6 +390,8 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
     }
     if (event.autoplayBlocked) {
       if (!_hasVideo || _isPlaying || _playerError != YoutubeError.none) return;
+      _pauseAfterControlsReload = false;
+      _restoreTemporaryMuteIfNeeded();
       _log(
         'autoplay_blocked yt=${widget.youtubeId} match=${widget.matchId} '
         '-> waiting for user Play',
@@ -411,10 +426,98 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
     );
   }
 
+  void _restoreTemporaryMuteIfNeeded() {
+    if (!_temporarilyMutedForPauseReload) return;
+    _temporarilyMutedForPauseReload = false;
+    _ensureAudible();
+  }
+
+  void _completePausedControlsReload() {
+    _pauseAfterControlsReload = false;
+    _cancelLoadingTimers();
+    _stopProgressSaveTimer();
+    _log('pause_after_controls_reload -> pausing YouTube');
+    _runBridgeCommand('pauseVideo', _bridge.pauseVideo());
+    setState(() {
+      _phase = _PlaybackPhase.idle;
+      _isBuffering = false;
+      _playerError = YoutubeError.none;
+      _rawErrorCode = null;
+      _statusHint = null;
+      _showControls = true;
+    });
+  }
+
+  void _reloadForYoutubeControls({required bool showControls}) {
+    final videoId = widget.youtubeId;
+    if (videoId == null || videoId.isEmpty) return;
+    if (_bridge.showYoutubeControls == showControls) return;
+    // Always load (not cue) when unlocking YouTube controls so the player
+    // renders its active control bar and settings gear even if currently paused;
+    // pause immediately after load when the player was not actively playing.
+    final wasActive = (_isPlaying || _isLoading) && !_pauseAfterControlsReload;
+    final shouldAutoPlay = showControls || wasActive;
+    final pauseAfterLoad = showControls && !wasActive;
+    final clampedOffset = widget.offsetSeconds < 0 ? 0 : widget.offsetSeconds;
+    final rawPos = (_pendingSeekPosition ?? _streamPosition).inSeconds;
+    final startSeconds = rawPos >= clampedOffset ? rawPos : clampedOffset;
+    _loadGen++;
+    _cancelLoadingTimers();
+    _stopProgressSaveTimer();
+    _pauseAfterControlsReload = pauseAfterLoad;
+    _temporarilyMutedForPauseReload = pauseAfterLoad && !_isMuted;
+    _bridge.setShowYoutubeControls(showControls);
+    _loadStartPosition = Duration(seconds: startSeconds);
+    _streamPosition = _loadStartPosition;
+    _pendingSeekPosition = null;
+    _lastPlayerState = null;
+    _rawErrorCode = null;
+    _playbackQuality = null;
+    _isBuffering = false;
+    _statusHint = null;
+    _log(
+      'reload_controls showControls=$showControls yt=$videoId '
+      'match=${widget.matchId} pos=${startSeconds}s autoPlay=$shouldAutoPlay '
+      'pauseAfterLoad=$pauseAfterLoad',
+    );
+    if (shouldAutoPlay) {
+      _phase = _PlaybackPhase.loadingInitial;
+      _startLoadingTimers();
+      if (_isMuted || _temporarilyMutedForPauseReload) {
+        _runBridgeCommand('mute', _bridge.mute());
+      } else {
+        _ensureAudible();
+      }
+      _runBridgeCommand(
+        'loadVideoById',
+        _bridge.loadVideoById(
+          videoId: videoId,
+          startSeconds: startSeconds.toDouble(),
+        ),
+      );
+    } else {
+      _phase = _PlaybackPhase.idle;
+      if (_isMuted) {
+        _runBridgeCommand('mute', _bridge.mute());
+      }
+      _runBridgeCommand(
+        'cueVideoById',
+        _bridge.cueVideoById(
+          videoId: videoId,
+          startSeconds: startSeconds.toDouble(),
+        ),
+      );
+    }
+  }
+
   void _unlockYoutubeControls() {
     _cancelPendingSingleClick();
     _controlsTimer?.cancel();
     _log('youtube_controls=unlocked');
+    if (_hasVideo && _playerError == YoutubeError.none) {
+      _saveCurrentProgress();
+      _reloadForYoutubeControls(showControls: true);
+    }
     setState(() {
       _youtubeControlsUnlocked = true;
       _showControls = true;
@@ -423,6 +526,11 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
 
   void _lockYoutubeControls({required String reason}) {
     _log('youtube_controls=locked reason=$reason');
+    // Keep errored iframe intact here; Retry resets showYoutubeControls via _resetAndLoad().
+    if (_hasVideo && _playerError == YoutubeError.none) {
+      _saveCurrentProgress();
+      _reloadForYoutubeControls(showControls: false);
+    }
     setState(() {
       _youtubeControlsUnlocked = false;
       _showControls = true;
@@ -466,11 +574,14 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
           'loading_timeout (8s) yt=${widget.youtubeId} match=${widget.matchId} '
           'lastState=${_lastPlayerState?.name ?? 'none'} -> showing play button',
         );
+        _pauseAfterControlsReload = false;
+        _restoreTemporaryMuteIfNeeded();
         setState(() {
           if (_isLoading) _phase = _PlaybackPhase.idle;
           _isBuffering = false;
-          _statusHint =
-              "Stream didn't start automatically — click Play or top-right ${formatYoutubeQuality(_playbackQuality)} • HTML5 to check YouTube";
+          _statusHint = _youtubeControlsUnlocked
+              ? "Stream didn't start automatically — press Play in YouTube or click Done"
+              : "Stream didn't start automatically — click Play or top-right ${formatYoutubeQuality(_playbackQuality)} • HTML5 to check YouTube";
         });
       }
     });
@@ -504,7 +615,11 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
     if (widget.autoPlay) {
       _phase = _PlaybackPhase.loadingInitial;
       _startLoadingTimers();
-      _ensureAudible();
+      if (_isMuted) {
+        _runBridgeCommand('mute', _bridge.mute());
+      } else {
+        _ensureAudible();
+      }
       _runBridgeCommand(
         'loadVideoById',
         _bridge.loadVideoById(
@@ -515,6 +630,9 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
     } else {
       _cancelLoadingTimers();
       _phase = _PlaybackPhase.idle;
+      if (_isMuted) {
+        _runBridgeCommand('mute', _bridge.mute());
+      }
       _runBridgeCommand(
         'cueVideoById',
         _bridge.cueVideoById(
@@ -533,6 +651,11 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
     _lastPlayerState = state;
     _log('state=${state.name} isLoading=$_isLoading isPlaying=$_isPlaying');
     if (state == PlayerState.playing) {
+      if (_pauseAfterControlsReload) {
+        _completePausedControlsReload();
+        return;
+      }
+      _temporarilyMutedForPauseReload = false;
       _cancelLoadingTimers();
       _hasPlaybackStarted = true;
       _startProgressSaveTimer();
@@ -556,6 +679,8 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
       return;
     }
     if (state == PlayerState.ended) {
+      _pauseAfterControlsReload = false;
+      _restoreTemporaryMuteIfNeeded();
       _cancelLoadingTimers();
       _controlsTimer?.cancel();
       _stopProgressSaveTimer();
@@ -578,6 +703,8 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
       }
     }
     if (state == PlayerState.paused || state == PlayerState.cued) {
+      _pauseAfterControlsReload = false;
+      _restoreTemporaryMuteIfNeeded();
       _cancelLoadingTimers();
       _controlsTimer?.cancel();
       _stopProgressSaveTimer();
@@ -611,6 +738,10 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
         clamped > _loadStartPosition &&
         (clamped - _loadStartPosition) <= const Duration(seconds: 15);
     if (startedAdvancing) {
+      if (_pauseAfterControlsReload) {
+        _completePausedControlsReload();
+        return;
+      }
       _cancelLoadingTimers();
       _hasPlaybackStarted = true;
       _startProgressSaveTimer();
@@ -648,6 +779,8 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
   void _onErrorChanged(YoutubeError error) {
     if (!mounted || error == _playerError) return;
     if (error != YoutubeError.none) {
+      _pauseAfterControlsReload = false;
+      _restoreTemporaryMuteIfNeeded();
       final code = describeWebYoutubeError(error, rawCode: _rawErrorCode).code;
       _log(
         'error=${error.name} code=${code ?? 'unknown'} '
@@ -675,22 +808,9 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
   void _onQualityChanged(String? quality) {
     if (!mounted || quality == _playbackQuality) return;
     _log('quality=${quality ?? 'auto'}');
-    final shouldAutoLock =
-        _youtubeControlsUnlocked && isHighDefYoutubeQuality(quality);
-    if (shouldAutoLock) {
-      _log('youtube_controls=locked reason=hd_selected');
-    }
     setState(() {
       _playbackQuality = quality;
-      if (shouldAutoLock) {
-        _youtubeControlsUnlocked = false;
-        _showControls = true;
-      }
     });
-    if (shouldAutoLock) {
-      _playerFocusNode.requestFocus();
-      _resetControlsTimer();
-    }
   }
 
   void _resetControlsTimer() {
@@ -785,14 +905,18 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
       widget.onDoubleTap();
       return;
     }
-    _singleClickTimer?.cancel();
+    _cancelPendingSingleClick();
     if (!_showControls) {
-      _singleClickTimer = Timer(_doubleClickThreshold, () {});
+      _lastTapRevealedControls = true;
+      _singleClickTimer = Timer(_doubleClickThreshold, () {
+        _lastTapRevealedControls = false;
+      });
       _revealControls();
       return;
     }
     final gen = _loadGen;
     _singleClickTimer = Timer(_doubleClickThreshold, () {
+      _lastTapRevealedControls = false;
       if (mounted && gen == _loadGen) _togglePlayPause();
     });
   }
@@ -896,30 +1020,14 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
     );
   }
 
-  Widget _buildIconPillButton({
-    required Key key,
-    required String tooltip,
-    required IconData icon,
-    required VoidCallback onPressed,
-    required bool isCompact,
-  }) {
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: Colors.black.withValues(alpha: 0.55),
-        shape: BoxShape.circle,
-      ),
-      child: IconButton(
-        key: key,
-        tooltip: tooltip,
-        onPressed: onPressed,
-        constraints: BoxConstraints(
-          minWidth: isCompact ? 36 : 42,
-          minHeight: isCompact ? 36 : 42,
-        ),
-        padding: EdgeInsets.all(isCompact ? 6 : 8),
-        icon: Icon(icon, color: Colors.white, size: isCompact ? 20 : 24),
-      ),
-    );
+  void _handleCenterPlayButtonTap() {
+    _playerFocusNode.requestFocus();
+    if (_inDoubleClickWindow && _lastTapRevealedControls) {
+      _cancelPendingSingleClick();
+      widget.onDoubleTap();
+      return;
+    }
+    _togglePlayPause();
   }
 
   Widget _buildBottomControls(bool isCompact, bool inFullscreen) {
@@ -933,156 +1041,28 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
         : (totalDuration > Duration.zero && rawElapsed > totalDuration
               ? totalDuration
               : rawElapsed);
-    final playIcon = _isEnded
-        ? Icons.replay_rounded
-        : (_isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded);
-    final playTooltip = _isEnded ? 'Replay' : (_isPlaying ? 'Pause' : 'Play');
 
-    return Positioned(
-      left: 0,
-      right: 0,
-      bottom: 0,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        // Absorb taps on gaps between controls so they do not toggle playback.
-        onTap: () {},
-        child: Container(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.bottomCenter,
-              end: Alignment.topCenter,
-              stops: const [0.0, 0.55, 1.0],
-              colors: [
-                Colors.black.withValues(alpha: 0.92),
-                Colors.black.withValues(alpha: 0.55),
-                Colors.transparent,
-              ],
-            ),
-          ),
-          padding: EdgeInsets.symmetric(
-            horizontal: isCompact ? 8 : 24,
-            vertical: isCompact ? 6 : 16,
-          ),
-          child: Row(
-            children: [
-              _buildIconPillButton(
-                key: const Key('web_play_pause_button'),
-                tooltip: playTooltip,
-                icon: playIcon,
-                onPressed: _togglePlayPause,
-                isCompact: isCompact,
-              ),
-              SizedBox(width: isCompact ? 4 : 8),
-              _buildIconPillButton(
-                key: const Key('web_mute_button'),
-                tooltip: _isMuted ? 'Unmute' : 'Mute',
-                icon: _isMuted
-                    ? Icons.volume_off_rounded
-                    : Icons.volume_up_rounded,
-                onPressed: _toggleMute,
-                isCompact: isCompact,
-              ),
-              SizedBox(width: isCompact ? 6 : 10),
-              Expanded(
-                child: WebMatchProgressBar(
-                  displayPosition: displayPosition,
-                  totalDuration: totalDuration,
-                  matchOffset: _matchOffset,
-                  showLiveBadge: widget.isLive && !_hasMatchDuration,
-                  isCompact: isCompact,
-                  isDragging: _isDraggingProgress,
-                  onSeekPreview: _handleSeekPreview,
-                  onSeekCommit: _commitSeekTo,
-                  onSeekCancel: _cancelSeekDrag,
-                ),
-              ),
-              SizedBox(width: isCompact ? 6 : 10),
-              _buildIconPillButton(
-                key: const Key('web_fullscreen_button'),
-                tooltip: inFullscreen ? 'Exit fullscreen' : 'Enter fullscreen',
-                icon: inFullscreen
-                    ? Icons.fullscreen_exit_rounded
-                    : Icons.fullscreen_rounded,
-                onPressed: () {
-                  _cancelPendingSingleClick();
-                  _revealControls();
-                  widget.onDoubleTap();
-                },
-                isCompact: isCompact,
-              ),
-            ],
-          ),
-        ),
+    return WebBottomControlsBar(
+      isCompact: isCompact,
+      isMuted: _isMuted,
+      inFullscreen: inFullscreen,
+      progressBar: WebMatchProgressBar(
+        displayPosition: displayPosition,
+        totalDuration: totalDuration,
+        matchOffset: _matchOffset,
+        showLiveBadge: widget.isLive && !_hasMatchDuration,
+        isCompact: isCompact,
+        isDragging: _isDraggingProgress,
+        onSeekPreview: _handleSeekPreview,
+        onSeekCommit: _commitSeekTo,
+        onSeekCancel: _cancelSeekDrag,
       ),
-    );
-  }
-
-  Widget _buildCenterControl(bool isCompact) {
-    final showSpinner =
-        (_isLoading || _isBuffering) && _playerError == YoutubeError.none;
-    if (showSpinner) {
-      return const Center(
-        child: CircularProgressIndicator(
-          key: Key('web_buffering_indicator'),
-          color: Color(0xFF0D7FF2),
-        ),
-      );
-    }
-    return Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Semantics(
-            button: true,
-            label: _isEnded ? 'Replay' : 'Play',
-            child: Material(
-              color: Colors.black.withValues(alpha: 0.65),
-              shape: const CircleBorder(
-                side: BorderSide(color: Colors.white24),
-              ),
-              child: InkWell(
-                key: const Key('web_center_play_button'),
-                customBorder: const CircleBorder(),
-                onTap: _togglePlayPause,
-                child: Padding(
-                  padding: EdgeInsets.all(isCompact ? 10 : 16),
-                  child: Icon(
-                    _isEnded ? Icons.replay_rounded : Icons.play_arrow_rounded,
-                    color: Colors.white,
-                    size: isCompact ? 32 : 44,
-                  ),
-                ),
-              ),
-            ),
-          ),
-          if (_statusHint != null && _playerError == YoutubeError.none) ...[
-            SizedBox(height: isCompact ? 6 : 10),
-            Container(
-              key: const Key('web_player_status_hint'),
-              constraints: BoxConstraints(maxWidth: isCompact ? 320 : 440),
-              padding: EdgeInsets.symmetric(
-                horizontal: isCompact ? 10 : 12,
-                vertical: isCompact ? 4 : 6,
-              ),
-              decoration: BoxDecoration(
-                color: Colors.black.withValues(alpha: 0.78),
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: Colors.white38),
-              ),
-              child: Text(
-                _statusHint!,
-                textAlign: TextAlign.center,
-                maxLines: isCompact ? 2 : 3,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: isCompact ? 11 : 12,
-                ),
-              ),
-            ),
-          ],
-        ],
-      ),
+      onToggleMute: _toggleMute,
+      onToggleFullscreen: () {
+        _cancelPendingSingleClick();
+        _revealControls();
+        widget.onDoubleTap();
+      },
     );
   }
 
@@ -1103,11 +1083,6 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
       child: LayoutBuilder(
         builder: (context, constraints) {
           final isCompact = constraints.maxWidth < 600;
-          final showCenterPlay =
-              (!isCompact || _statusHint != null) &&
-              !showSpinner &&
-              (!_isPlaying || _isEnded) &&
-              _playerError == YoutubeError.none;
           return Focus(
             focusNode: _playerFocusNode,
             onKeyEvent: _handleKeyEvent,
@@ -1133,6 +1108,30 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
                       child: PointerInterceptor(child: _buildThumbnail()),
                     )
                   else if (_youtubeControlsUnlocked) ...[
+                    if (showSpinner)
+                      const IgnorePointer(
+                        child: Center(
+                          child: CircularProgressIndicator(
+                            key: Key('web_buffering_indicator'),
+                            color: kWebPlayerBrandBlue,
+                          ),
+                        ),
+                      ),
+                    if (_statusHint != null &&
+                        _playerError == YoutubeError.none)
+                      Positioned(
+                        left: isCompact ? 12 : 24,
+                        right: isCompact ? 12 : 24,
+                        bottom: isCompact ? 60 : 68,
+                        child: IgnorePointer(
+                          child: Center(
+                            child: WebPlayerStatusHint(
+                              message: _statusHint!,
+                              isCompact: isCompact,
+                            ),
+                          ),
+                        ),
+                      ),
                     if (inFullscreen)
                       WebBackButton(
                         isCompact: isCompact,
@@ -1183,8 +1182,15 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
                                             qualityLabel: qualityLabel,
                                             onTap: _unlockYoutubeControls,
                                           ),
-                                        if (showSpinner || showCenterPlay)
-                                          _buildCenterControl(isCompact),
+                                        if (_playerError == YoutubeError.none)
+                                          WebCenterPlayControl(
+                                            isCompact: isCompact,
+                                            showSpinner: showSpinner,
+                                            isPlaying: _isPlaying,
+                                            isEnded: _isEnded,
+                                            statusHint: _statusHint,
+                                            onTap: _handleCenterPlayButtonTap,
+                                          ),
                                         if (_playerError == YoutubeError.none)
                                           _buildBottomControls(
                                             isCompact,

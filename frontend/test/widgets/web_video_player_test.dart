@@ -23,6 +23,7 @@ class _FakeWebYoutubeBridge implements WebYoutubeBridge {
   final List<String> loadedVideoIds = [];
   final List<double> loadedStartSeconds = [];
   final List<String> cuedVideoIds = [];
+  final List<bool> showControlsAtLoad = [];
   final List<double> seekCalls = [];
   final List<int> volumeCalls = [];
   int playCalls = 0;
@@ -30,6 +31,20 @@ class _FakeWebYoutubeBridge implements WebYoutubeBridge {
   int muteCalls = 0;
   int unMuteCalls = 0;
   bool disposed = false;
+  bool _showYoutubeControls = false;
+  final List<bool> showControlsCalls = [];
+  int _playerGeneration = 0;
+
+  @override
+  bool get showYoutubeControls => _showYoutubeControls;
+
+  @override
+  void setShowYoutubeControls(bool show) {
+    if (show == _showYoutubeControls) return;
+    _showYoutubeControls = show;
+    _playerGeneration++;
+    showControlsCalls.add(show);
+  }
 
   @override
   String? get playerId => 'YoutubeTest1';
@@ -60,6 +75,7 @@ class _FakeWebYoutubeBridge implements WebYoutubeBridge {
   }) async {
     loadedVideoIds.add(videoId);
     loadedStartSeconds.add(startSeconds);
+    showControlsAtLoad.add(_showYoutubeControls);
   }
 
   @override
@@ -69,6 +85,7 @@ class _FakeWebYoutubeBridge implements WebYoutubeBridge {
   }) async {
     cuedVideoIds.add(videoId);
     loadedStartSeconds.add(startSeconds);
+    showControlsAtLoad.add(_showYoutubeControls);
   }
 
   @override
@@ -88,9 +105,12 @@ class _FakeWebYoutubeBridge implements WebYoutubeBridge {
   Future<void> setVolume(int volume) async => volumeCalls.add(volume);
 
   @override
-  Widget buildPlayer(BuildContext context) => const ColoredBox(
-    key: Key('fake_youtube_iframe'),
-    color: Color(0xFF111111),
+  Widget buildPlayer(BuildContext context) => KeyedSubtree(
+    key: ValueKey('fake_iframe_gen_$_playerGeneration'),
+    child: const ColoredBox(
+      key: Key('fake_youtube_iframe'),
+      color: Color(0xFF111111),
+    ),
   );
 
   @override
@@ -274,28 +294,19 @@ void main() {
       },
     );
 
-    test(
-      'formatYoutubeQuality and isHighDefYoutubeQuality map codes accurately',
-      () {
-        expect(formatYoutubeQuality('highres'), equals('4K'));
-        expect(formatYoutubeQuality('hd2160'), equals('2160p'));
-        expect(formatYoutubeQuality('hd1440'), equals('1440p'));
-        expect(formatYoutubeQuality('hd1080'), equals('1080p'));
-        expect(formatYoutubeQuality('hd720'), equals('720p'));
-        expect(formatYoutubeQuality('large'), equals('480p'));
-        expect(formatYoutubeQuality('medium'), equals('360p'));
-        expect(formatYoutubeQuality('small'), equals('240p'));
-        expect(formatYoutubeQuality('tiny'), equals('144p'));
-        expect(formatYoutubeQuality('auto'), equals('Auto'));
-        expect(formatYoutubeQuality(null), equals('Auto'));
-        expect(isHighDefYoutubeQuality('highres'), isTrue);
-        expect(isHighDefYoutubeQuality('hd1440'), isTrue);
-        expect(isHighDefYoutubeQuality('hd1080'), isTrue);
-        expect(isHighDefYoutubeQuality('hd720'), isFalse);
-        expect(isHighDefYoutubeQuality('large'), isFalse);
-        expect(isHighDefYoutubeQuality(null), isFalse);
-      },
-    );
+    test('formatYoutubeQuality maps codes accurately', () {
+      expect(formatYoutubeQuality('highres'), equals('4K'));
+      expect(formatYoutubeQuality('hd2160'), equals('2160p'));
+      expect(formatYoutubeQuality('hd1440'), equals('1440p'));
+      expect(formatYoutubeQuality('hd1080'), equals('1080p'));
+      expect(formatYoutubeQuality('hd720'), equals('720p'));
+      expect(formatYoutubeQuality('large'), equals('480p'));
+      expect(formatYoutubeQuality('medium'), equals('360p'));
+      expect(formatYoutubeQuality('small'), equals('240p'));
+      expect(formatYoutubeQuality('tiny'), equals('144p'));
+      expect(formatYoutubeQuality('auto'), equals('Auto'));
+      expect(formatYoutubeQuality(null), equals('Auto'));
+    });
   });
 
   group('WebMatchProgressBar', () {
@@ -485,7 +496,7 @@ void main() {
 
         final pauseBefore = bridge.pauseCalls;
         final playBefore = bridge.playCalls;
-        await tester.tapAt(center);
+        await tester.tapAt(Offset(center.dx + 140, center.dy));
         await tester.pump(const Duration(milliseconds: 100));
         await tester.tap(find.byKey(const Key('web_play_pause_button')));
         await tester.pump(const Duration(milliseconds: 350));
@@ -553,7 +564,7 @@ void main() {
     );
 
     testWidgets(
-      'unlocks YouTube controls on pill tap, keeps unlocked on 720p, auto-locks on 1080p, and supports Done',
+      'unlocks YouTube controls on pill tap, stays unlocked on 720p and 1080p, and resets stale quality on Done',
       (tester) async {
         final bridge = _FakeWebYoutubeBridge();
         await pumpWebPlayer(
@@ -590,27 +601,21 @@ void main() {
         );
         expect(find.textContaining('720p'), findsOneWidget);
 
-        // 1080p auto-locks back into custom match controls.
+        // 1080p also stays unlocked so the iframe is never destroyed mid-selection.
         await emitAndPump(tester, () => bridge.emitQuality('hd1080'));
-        expect(find.byKey(const Key('draggable_progress_bar')), findsOneWidget);
-        expect(
-          find.byKey(const Key('web_youtube_controls_done_button')),
-          findsNothing,
-        );
-        expect(find.text('1080p'), findsOneWidget);
-
-        // Manual Done lock works too.
-        await tester.tap(find.byKey(const Key('player_diagnostics_badge')));
-        await tester.pump();
         expect(
           find.byKey(const Key('web_youtube_controls_done_button')),
           findsOneWidget,
         );
+        expect(find.textContaining('1080p'), findsOneWidget);
+
+        // Clicking Done locks back into custom controls and clears stale quality label.
         await tester.tap(
           find.byKey(const Key('web_youtube_controls_done_button')),
         );
         await tester.pump();
         expect(find.byKey(const Key('draggable_progress_bar')), findsOneWidget);
+        expect(find.text('Auto'), findsOneWidget);
       },
     );
 
@@ -1867,5 +1872,577 @@ void main() {
 
       expect(bridge.loadedStartSeconds.last, equals(180.0));
     });
+  });
+
+  group('Unified controls styling & YouTube controls=0 toggle', () {
+    testWidgets(
+      'starts with controls=0, toggles to controls=1 on pill tap, and back on Done at same timestamp',
+      (tester) async {
+        final bridge = _FakeWebYoutubeBridge();
+        await pumpWebPlayer(
+          tester,
+          bridge: bridge,
+          matchId: 'match_toggle',
+          youtubeId: 'yt_toggle',
+          offsetSeconds: 60,
+          matchDurationSeconds: 600,
+        );
+
+        expect(bridge.showYoutubeControls, isFalse);
+        expect(bridge.showControlsCalls, isEmpty);
+        expect(find.byKey(const ValueKey('fake_iframe_gen_0')), findsOneWidget);
+
+        await emitAndPump(
+          tester,
+          () => bridge.emitState(yt.PlayerState.playing),
+        );
+        await emitAndPump(
+          tester,
+          () => bridge.emitPosition(const Duration(seconds: 185)),
+        );
+
+        await tester.tap(find.byKey(const Key('player_diagnostics_badge')));
+        await tester.pump();
+
+        expect(bridge.showYoutubeControls, isTrue);
+        expect(bridge.showControlsCalls, equals([true]));
+        expect(find.byKey(const ValueKey('fake_iframe_gen_1')), findsOneWidget);
+        expect(
+          find.byKey(const Key('web_buffering_indicator')),
+          findsOneWidget,
+        );
+        expect(bridge.loadedStartSeconds.last, equals(185.0));
+        expect(
+          PlaybackProgressService.instance
+              .getMetadata('match_toggle')
+              ?.positionSeconds,
+          equals(185),
+        );
+
+        await emitAndPump(
+          tester,
+          () => bridge.emitState(yt.PlayerState.playing),
+        );
+        expect(find.byKey(const Key('web_buffering_indicator')), findsNothing);
+
+        await tester.tap(
+          find.byKey(const Key('web_youtube_controls_done_button')),
+        );
+        await tester.pump();
+
+        expect(bridge.showYoutubeControls, isFalse);
+        expect(bridge.showControlsCalls, equals([true, false]));
+        expect(find.byKey(const ValueKey('fake_iframe_gen_2')), findsOneWidget);
+        expect(bridge.loadedStartSeconds.last, equals(185.0));
+      },
+    );
+
+    testWidgets(
+      'loads (not cues) when unlocking while paused so YouTube gear shows, and preserves mute across toggles',
+      (tester) async {
+        final bridge = _FakeWebYoutubeBridge();
+        await pumpWebPlayer(
+          tester,
+          bridge: bridge,
+          matchId: 'match_paused',
+          youtubeId: 'yt_paused',
+          offsetSeconds: 60,
+          matchDurationSeconds: 600,
+        );
+
+        await emitAndPump(
+          tester,
+          () => bridge.emitState(yt.PlayerState.playing),
+        );
+        await emitAndPump(
+          tester,
+          () => bridge.emitPosition(const Duration(seconds: 140)),
+        );
+
+        await tester.tap(find.byKey(const Key('web_mute_button')));
+        await tester.pump();
+        await tester.tap(find.byKey(const Key('web_play_pause_button')));
+        await tester.pump();
+
+        final muteBeforeUnlock = bridge.muteCalls;
+        final unMuteBeforeUnlock = bridge.unMuteCalls;
+        final loadsBeforeUnlock = bridge.loadedVideoIds.length;
+        await tester.tap(find.byKey(const Key('player_diagnostics_badge')));
+        await tester.pump();
+
+        expect(bridge.showYoutubeControls, isTrue);
+        expect(bridge.loadedVideoIds.length, equals(loadsBeforeUnlock + 1));
+        expect(bridge.loadedVideoIds.last, equals('yt_paused'));
+        expect(bridge.loadedStartSeconds.last, equals(140.0));
+        expect(bridge.muteCalls, greaterThan(muteBeforeUnlock));
+        expect(bridge.unMuteCalls, equals(unMuteBeforeUnlock));
+
+        // Simulate unlocked player finishing load while muted and paused.
+        final pauseBeforePlaying = bridge.pauseCalls;
+        await emitAndPump(
+          tester,
+          () => bridge.emitState(yt.PlayerState.playing),
+        );
+        expect(bridge.pauseCalls, equals(pauseBeforePlaying + 1));
+        expect(find.byKey(const Key('web_buffering_indicator')), findsNothing);
+        expect(bridge.unMuteCalls, equals(unMuteBeforeUnlock));
+
+        await emitAndPump(
+          tester,
+          () => bridge.emitState(yt.PlayerState.paused),
+        );
+        expect(bridge.unMuteCalls, equals(unMuteBeforeUnlock));
+
+        final muteBeforeLock = bridge.muteCalls;
+        await tester.tap(
+          find.byKey(const Key('web_youtube_controls_done_button')),
+        );
+        await tester.pump();
+
+        expect(bridge.showYoutubeControls, isFalse);
+        expect(bridge.cuedVideoIds.last, equals('yt_paused'));
+        expect(bridge.loadedStartSeconds.last, equals(140.0));
+        expect(bridge.muteCalls, greaterThan(muteBeforeLock));
+        expect(bridge.unMuteCalls, equals(unMuteBeforeUnlock));
+      },
+    );
+
+    testWidgets(
+      'keeps match paused and restores audio when unlocking unmuted paused player',
+      (tester) async {
+        final bridge = _FakeWebYoutubeBridge();
+        await pumpWebPlayer(
+          tester,
+          bridge: bridge,
+          matchId: 'match_paused_unmuted',
+          youtubeId: 'yt_paused_unmuted',
+          offsetSeconds: 60,
+          matchDurationSeconds: 600,
+        );
+
+        await emitAndPump(
+          tester,
+          () => bridge.emitState(yt.PlayerState.playing),
+        );
+        await emitAndPump(
+          tester,
+          () => bridge.emitPosition(const Duration(seconds: 140)),
+        );
+
+        await tester.tap(find.byKey(const Key('web_play_pause_button')));
+        await tester.pump();
+
+        final muteBeforeUnlock = bridge.muteCalls;
+        final unMuteBeforeUnlock = bridge.unMuteCalls;
+        final loadsBeforeUnlock = bridge.loadedVideoIds.length;
+        await tester.tap(find.byKey(const Key('player_diagnostics_badge')));
+        await tester.pump();
+
+        expect(bridge.showYoutubeControls, isTrue);
+        expect(bridge.loadedVideoIds.length, equals(loadsBeforeUnlock + 1));
+        expect(bridge.loadedVideoIds.last, equals('yt_paused_unmuted'));
+        expect(bridge.loadedStartSeconds.last, equals(140.0));
+        expect(bridge.muteCalls, greaterThan(muteBeforeUnlock));
+        expect(bridge.unMuteCalls, equals(unMuteBeforeUnlock));
+
+        final pauseBeforePlaying = bridge.pauseCalls;
+        await emitAndPump(
+          tester,
+          () => bridge.emitState(yt.PlayerState.playing),
+        );
+        expect(bridge.pauseCalls, equals(pauseBeforePlaying + 1));
+        expect(find.byKey(const Key('web_buffering_indicator')), findsNothing);
+        expect(bridge.unMuteCalls, equals(unMuteBeforeUnlock));
+
+        await emitAndPump(
+          tester,
+          () => bridge.emitState(yt.PlayerState.paused),
+        );
+        expect(bridge.unMuteCalls, greaterThan(unMuteBeforeUnlock));
+
+        final cuedBeforeLock = bridge.cuedVideoIds.length;
+        await tester.tap(
+          find.byKey(const Key('web_youtube_controls_done_button')),
+        );
+        await tester.pump();
+
+        expect(bridge.showYoutubeControls, isFalse);
+        expect(bridge.cuedVideoIds.length, equals(cuedBeforeLock + 1));
+        expect(bridge.cuedVideoIds.last, equals('yt_paused_unmuted'));
+        expect(bridge.loadedStartSeconds.last, equals(140.0));
+      },
+    );
+
+    testWidgets(
+      'stays paused when Done is clicked before paused unlock finishes loading',
+      (tester) async {
+        final bridge = _FakeWebYoutubeBridge();
+        await pumpWebPlayer(
+          tester,
+          bridge: bridge,
+          matchId: 'match_done_mid_reload',
+          youtubeId: 'yt_done_mid_reload',
+          offsetSeconds: 60,
+          matchDurationSeconds: 600,
+        );
+
+        await emitAndPump(
+          tester,
+          () => bridge.emitState(yt.PlayerState.playing),
+        );
+        await emitAndPump(
+          tester,
+          () => bridge.emitPosition(const Duration(seconds: 120)),
+        );
+        await tester.tap(find.byKey(const Key('web_play_pause_button')));
+        await tester.pump();
+
+        await tester.tap(find.byKey(const Key('player_diagnostics_badge')));
+        await tester.pump();
+        expect(bridge.showYoutubeControls, isTrue);
+
+        final cuedBeforeLock = bridge.cuedVideoIds.length;
+        final loadsBeforeLock = bridge.loadedVideoIds.length;
+        await tester.tap(
+          find.byKey(const Key('web_youtube_controls_done_button')),
+        );
+        await tester.pump();
+
+        expect(bridge.showYoutubeControls, isFalse);
+        expect(bridge.cuedVideoIds.length, equals(cuedBeforeLock + 1));
+        expect(bridge.cuedVideoIds.last, equals('yt_done_mid_reload'));
+        expect(bridge.loadedVideoIds.length, equals(loadsBeforeLock));
+      },
+    );
+
+    testWidgets(
+      'shows status hint if unlocked iframe reload times out after 8s',
+      (tester) async {
+        final bridge = _FakeWebYoutubeBridge();
+        await pumpWebPlayer(
+          tester,
+          bridge: bridge,
+          matchId: 'match_unlock_timeout',
+          youtubeId: 'yt_unlock_timeout',
+        );
+
+        await tester.tap(find.byKey(const Key('player_diagnostics_badge')));
+        await tester.pump();
+        expect(
+          find.byKey(const Key('web_buffering_indicator')),
+          findsOneWidget,
+        );
+
+        await tester.pump(const Duration(milliseconds: 8100));
+        expect(find.byKey(const Key('web_buffering_indicator')), findsNothing);
+        expect(find.byKey(const Key('web_player_status_hint')), findsOneWidget);
+        expect(
+          find.textContaining('press Play in YouTube or click Done'),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'stays unlocked on hd1080 until Done and clears stale quality on reload',
+      (tester) async {
+        final bridge = _FakeWebYoutubeBridge();
+        await pumpWebPlayer(
+          tester,
+          bridge: bridge,
+          matchId: 'match_hd',
+          youtubeId: 'yt_hd',
+        );
+
+        await tester.tap(find.byKey(const Key('player_diagnostics_badge')));
+        await tester.pump();
+        expect(bridge.showYoutubeControls, isTrue);
+
+        await emitAndPump(tester, () => bridge.emitQuality('hd1080'));
+
+        expect(bridge.showYoutubeControls, isTrue);
+        expect(bridge.showControlsCalls, equals([true]));
+        expect(find.textContaining('1080p'), findsOneWidget);
+
+        await tester.tap(
+          find.byKey(const Key('web_youtube_controls_done_button')),
+        );
+        await tester.pump();
+
+        expect(bridge.showYoutubeControls, isFalse);
+        expect(bridge.showControlsCalls, equals([true, false]));
+        expect(find.text('Auto'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'match switch while unlocked resets controls back to controls=0 before loading new match',
+      (tester) async {
+        final bridge = _FakeWebYoutubeBridge();
+        await pumpWebPlayer(
+          tester,
+          bridge: bridge,
+          matchId: 'match_a',
+          youtubeId: 'yt_a',
+        );
+
+        await tester.tap(find.byKey(const Key('player_diagnostics_badge')));
+        await tester.pump();
+        expect(bridge.showYoutubeControls, isTrue);
+
+        await pumpWebPlayer(
+          tester,
+          bridge: bridge,
+          matchId: 'match_b',
+          youtubeId: 'yt_b',
+        );
+
+        expect(bridge.showYoutubeControls, isFalse);
+        expect(bridge.loadedVideoIds.last, equals('yt_b'));
+        expect(bridge.showControlsAtLoad.last, isFalse);
+      },
+    );
+
+    testWidgets(
+      'error banner Show YouTube and Done do not recreate the iframe',
+      (tester) async {
+        final bridge = _FakeWebYoutubeBridge();
+        await pumpWebPlayer(
+          tester,
+          bridge: bridge,
+          matchId: 'match_err',
+          youtubeId: 'yt_err',
+        );
+
+        await emitAndPump(
+          tester,
+          () => bridge.emitError(yt.YoutubeError.html5Error),
+        );
+        await tester.tap(
+          find.byKey(const Key('web_error_show_youtube_button')),
+        );
+        await tester.pump();
+        await tester.tap(
+          find.byKey(const Key('web_youtube_controls_done_button')),
+        );
+        await tester.pump();
+
+        expect(bridge.showControlsCalls, isEmpty);
+        expect(bridge.loadedVideoIds.length, equals(1));
+      },
+    );
+
+    testWidgets(
+      'centers native-sized blue #0D7FF2 Play/Pause button on desktop and switches icon on playback',
+      (tester) async {
+        final bridge = _FakeWebYoutubeBridge();
+        await pumpWebPlayer(
+          tester,
+          bridge: bridge,
+          matchId: 'match_style',
+          youtubeId: 'yt_style',
+          autoPlay: false,
+        );
+
+        final playerCenter = tester.getCenter(
+          find.byKey(const Key('fake_youtube_iframe')),
+        );
+        final buttonCenter = tester.getCenter(
+          find.byKey(const Key('web_play_pause_button')),
+        );
+        expect(buttonCenter.dx, closeTo(playerCenter.dx, 1.0));
+        expect(buttonCenter.dy, closeTo(playerCenter.dy, 1.0));
+        expect(find.byKey(const Key('web_center_play_button')), findsOneWidget);
+        expect(find.byKey(const Key('web_play_pause_button')), findsOneWidget);
+
+        final centerIcon = tester.widget<Icon>(
+          find.descendant(
+            of: find.byKey(const Key('web_center_play_button')),
+            matching: find.byType(Icon),
+          ),
+        );
+        expect(centerIcon.icon, equals(Icons.play_arrow));
+        expect(centerIcon.color, equals(Colors.white));
+        expect(centerIcon.size, equals(44));
+
+        final centerMaterial = tester.widget<Material>(
+          find
+              .ancestor(
+                of: find.byKey(const Key('web_play_pause_button')),
+                matching: find.byType(Material),
+              )
+              .first,
+        );
+        expect(centerMaterial.color, equals(const Color(0xFF0D7FF2)));
+        final centerShape = centerMaterial.shape! as CircleBorder;
+        expect(centerShape.side.color, equals(Colors.white));
+        expect(centerShape.side.width, equals(3.5));
+
+        await emitAndPump(
+          tester,
+          () => bridge.emitState(yt.PlayerState.playing),
+        );
+
+        final playingIcon = tester.widget<Icon>(
+          find.descendant(
+            of: find.byKey(const Key('web_center_play_button')),
+            matching: find.byType(Icon),
+          ),
+        );
+        expect(playingIcon.icon, equals(Icons.pause));
+        expect(playingIcon.size, equals(44));
+      },
+    );
+
+    testWidgets(
+      'places progress bar flush-left with Mute and Fullscreen controls on the right',
+      (tester) async {
+        final bridge = _FakeWebYoutubeBridge();
+        await pumpWebPlayer(
+          tester,
+          bridge: bridge,
+          matchId: 'match_bottom_bar',
+          youtubeId: 'yt_bottom_bar',
+          autoPlay: false,
+        );
+
+        final playerRect = tester.getRect(
+          find.byKey(const Key('fake_youtube_iframe')),
+        );
+        final barRect = tester.getRect(find.byType(WebMatchProgressBar));
+        final muteRect = tester.getRect(
+          find.byKey(const Key('web_mute_button')),
+        );
+        final fullscreenRect = tester.getRect(
+          find.byKey(const Key('web_fullscreen_button')),
+        );
+
+        expect(barRect.left - playerRect.left, lessThanOrEqualTo(32));
+        expect(barRect.right, lessThan(muteRect.left));
+        expect(muteRect.right, lessThan(fullscreenRect.left));
+      },
+    );
+
+    testWidgets(
+      'shows centered 32px Play/Pause button on compact 360x202 without overlapping top or bottom bars',
+      (tester) async {
+        final bridge = _FakeWebYoutubeBridge();
+        await pumpWebPlayer(
+          tester,
+          bridge: bridge,
+          size: const Size(360, 202),
+          matchId: 'match_compact_center',
+          youtubeId: 'yt_compact_center',
+          autoPlay: false,
+        );
+
+        final icon = tester.widget<Icon>(
+          find.descendant(
+            of: find.byKey(const Key('web_center_play_button')),
+            matching: find.byType(Icon),
+          ),
+        );
+        expect(icon.size, equals(32));
+
+        final buttonRect = tester.getRect(
+          find.byKey(const Key('web_play_pause_button')),
+        );
+        final pillRect = tester.getRect(
+          find.byKey(const Key('player_diagnostics_badge')),
+        );
+        final barCardRect = tester.getRect(find.byType(WebMatchProgressBar));
+        expect(buttonRect.overlaps(pillRect), isFalse);
+        expect(buttonRect.overlaps(barCardRect), isFalse);
+      },
+    );
+
+    testWidgets(
+      'preserves mute when switching matches or retrying while YouTube controls are unlocked',
+      (tester) async {
+        final bridge = _FakeWebYoutubeBridge();
+        await pumpWebPlayer(
+          tester,
+          bridge: bridge,
+          matchId: 'match_mute_a',
+          youtubeId: 'yt_mute_a',
+        );
+        await emitAndPump(
+          tester,
+          () => bridge.emitState(yt.PlayerState.playing),
+        );
+        await tester.tap(find.byKey(const Key('web_mute_button')));
+        await tester.pump();
+        await tester.tap(find.byKey(const Key('player_diagnostics_badge')));
+        await tester.pump();
+        expect(bridge.showYoutubeControls, isTrue);
+
+        final muteBeforeSwitch = bridge.muteCalls;
+        final unMuteBeforeSwitch = bridge.unMuteCalls;
+        await pumpWebPlayer(
+          tester,
+          bridge: bridge,
+          matchId: 'match_mute_b',
+          youtubeId: 'yt_mute_b',
+        );
+        expect(bridge.showYoutubeControls, isFalse);
+        expect(bridge.muteCalls, greaterThan(muteBeforeSwitch));
+        expect(bridge.unMuteCalls, equals(unMuteBeforeSwitch));
+
+        await tester.tap(find.byKey(const Key('player_diagnostics_badge')));
+        await tester.pump();
+        await emitAndPump(
+          tester,
+          () => bridge.emitError(yt.YoutubeError.html5Error),
+        );
+        await tester.tap(
+          find.byKey(const Key('web_youtube_controls_done_button')),
+        );
+        await tester.pump();
+        final muteBeforeRetry = bridge.muteCalls;
+        final unMuteBeforeRetry = bridge.unMuteCalls;
+        await tester.tap(find.byKey(const Key('web_retry_button')));
+        await tester.pump();
+        expect(bridge.showYoutubeControls, isFalse);
+        expect(bridge.muteCalls, greaterThan(muteBeforeRetry));
+        expect(bridge.unMuteCalls, equals(unMuteBeforeRetry));
+      },
+    );
+
+    testWidgets(
+      'Done after error recovery from Show YouTube does not reload an already controls=0 iframe',
+      (tester) async {
+        final bridge = _FakeWebYoutubeBridge();
+        await pumpWebPlayer(
+          tester,
+          bridge: bridge,
+          matchId: 'match_err_rec',
+          youtubeId: 'yt_err_rec',
+        );
+        await emitAndPump(
+          tester,
+          () => bridge.emitError(yt.YoutubeError.html5Error),
+        );
+        await tester.tap(
+          find.byKey(const Key('web_error_show_youtube_button')),
+        );
+        await tester.pump();
+        expect(bridge.showYoutubeControls, isFalse);
+
+        await emitAndPump(
+          tester,
+          () => bridge.emitState(yt.PlayerState.playing),
+        );
+        final loadsBeforeDone = bridge.loadedVideoIds.length;
+        final cuesBeforeDone = bridge.cuedVideoIds.length;
+        await tester.tap(
+          find.byKey(const Key('web_youtube_controls_done_button')),
+        );
+        await tester.pump();
+
+        expect(bridge.showControlsCalls, isEmpty);
+        expect(bridge.loadedVideoIds.length, equals(loadsBeforeDone));
+        expect(bridge.cuedVideoIds.length, equals(cuesBeforeDone));
+      },
+    );
   });
 }
