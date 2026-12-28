@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -28,6 +29,7 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
 
   bool _isProvisioning = false;
   int _provisioningGen = 0;
+  Completer<void>? _oauthCancelCompleter;
   String _provisioningStep = '';
   String _provisioningHint = '';
   String? _errorMessage;
@@ -44,8 +46,17 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
     return msg;
   }
 
+  void _abortActiveOAuth() {
+    final completer = _oauthCancelCompleter;
+    _oauthCancelCompleter = null;
+    if (completer != null && !completer.isCompleted) {
+      completer.complete();
+    }
+  }
+
   void _cancelProvisioning() {
     _provisioningGen++;
+    _abortActiveOAuth();
     setState(() {
       _isProvisioning = false;
       _provisioningStep = '';
@@ -472,6 +483,7 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
 
   @override
   void dispose() {
+    _abortActiveOAuth();
     _scrollController.dispose();
     _tokenController.dispose();
     _urlController.dispose();
@@ -552,7 +564,10 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
       return;
     }
     if (result.hasCode && result.redirectUri != null) {
-      await _completeWebOAuth(result.code!, result.redirectUri!);
+      await _provisionWithOAuthCode(
+        code: result.code!,
+        redirectUri: result.redirectUri!,
+      );
     }
   }
 
@@ -577,14 +592,18 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
     }
   }
 
-  Future<void> _completeWebOAuth(String code, String redirectUri) async {
-    final gen = ++_provisioningGen;
+  Future<void> _provisionWithOAuthCode({
+    required String code,
+    required String redirectUri,
+    int? existingGen,
+  }) async {
+    final gen = existingGen ?? ++_provisioningGen;
     setState(() {
       _isProvisioning = true;
       _errorMessage = null;
       _provisioningStep = 'Completing Supabase sign-in...';
       _provisioningHint =
-          'First-time database creation can take 2–4 minutes. Please keep this tab open — setup will finish automatically.';
+          'First-time database creation can take 2–4 minutes. Please keep this screen open — setup will finish automatically.';
     });
 
     try {
@@ -620,7 +639,10 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
     }
   }
 
-  Future<void> _handleOAuthLogin({bool autoLaunch = true}) async {
+  Future<void> _handleOAuthLogin({
+    bool autoLaunch = true,
+    String? oauthState,
+  }) async {
     if (_isWeb) {
       await _handleWebOAuthRedirect();
       return;
@@ -631,45 +653,31 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
     }
 
     final gen = ++_provisioningGen;
+    final state = oauthState ?? SupabaseManagementService.generateOAuthState();
+    _abortActiveOAuth();
+    final cancelCompleter = Completer<void>();
+    _oauthCancelCompleter = cancelCompleter;
     setState(() {
       _isProvisioning = true;
       _errorMessage = null;
       _provisioningStep = autoLaunch
           ? 'Starting browser SSO...'
           : 'Link copied! Waiting for authorization in your browser...';
+      _provisioningHint = '';
     });
 
+    final String code;
     try {
-      final token = await SupabaseManagementService.authenticateViaBrowserOAuth(
+      code = await SupabaseManagementService.captureNativeOAuthCode(
         autoLaunchBrowser: autoLaunch,
+        expectedState: state,
+        cancelFuture: cancelCompleter.future,
         onProgress: (step) {
           if (mounted && gen == _provisioningGen) {
             setState(() => _provisioningStep = step);
           }
         },
       );
-      if (!mounted || gen != _provisioningGen) return;
-
-      final config = await SupabaseManagementService.provisionAndSetupProject(
-        accessToken: token,
-        onProgress: (step) {
-          if (mounted && gen == _provisioningGen) {
-            setState(() => _provisioningStep = step);
-          }
-        },
-      );
-      if (!mounted || gen != _provisioningGen) return;
-
-      await UserDatabaseSyncService.instance.connectWithCredentials(
-        projectUrl: config['url']!,
-        anonKey: config['anon_key']!,
-        projectRef: config['project_ref'],
-      );
-
-      if (mounted && gen == _provisioningGen) {
-        setState(() => _isProvisioning = false);
-        _showSuccessSnackBar('Connected to personal Supabase database successfully!');
-      }
     } catch (e) {
       if (mounted && gen == _provisioningGen) {
         setState(() {
@@ -677,23 +685,35 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
           _errorMessage = _formatError(e);
         });
       }
+      return;
+    } finally {
+      if (identical(_oauthCancelCompleter, cancelCompleter)) {
+        _oauthCancelCompleter = null;
+      }
     }
+    if (!mounted || gen != _provisioningGen) return;
+
+    await _provisionWithOAuthCode(
+      code: code,
+      redirectUri: SupabaseManagementService.nativeOAuthRedirectUri,
+      existingGen: gen,
+    );
   }
 
   Future<void> _handleCopyOAuthLink() async {
-    final url = SupabaseManagementService.getOAuthAuthorizationUrl();
+    final state = SupabaseManagementService.generateOAuthState();
+    final url = SupabaseManagementService.getOAuthAuthorizationUrl(state: state);
     await Clipboard.setData(ClipboardData(text: url));
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('📋 Link copied to clipboard! Paste it into your private browser tab to authorize.'),
-          backgroundColor: Color(0xFF0D7FF2),
-          duration: Duration(seconds: 4),
-        ),
-      );
-    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('📋 Link copied to clipboard! Paste it into your private browser tab to authorize.'),
+        backgroundColor: Color(0xFF0D7FF2),
+        duration: Duration(seconds: 4),
+      ),
+    );
     // Automatically start listener so it waits for the code from the private window
-    _handleOAuthLogin(autoLaunch: false);
+    _handleOAuthLogin(autoLaunch: false, oauthState: state);
   }
 
   Future<void> _handleAutoSetup() async {
@@ -1192,8 +1212,9 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
   }
 
   Future<void> _handleMobileWebViewOAuth() async {
-    final authUrl = SupabaseManagementService.getOAuthAuthorizationUrl();
-    final code = await Navigator.of(context).push<String>(
+    final state = SupabaseManagementService.generateOAuthState();
+    final authUrl = SupabaseManagementService.getOAuthAuthorizationUrl(state: state);
+    final result = await Navigator.of(context).push<WebOAuthCallbackResult>(
       MaterialPageRoute(
         builder: (ctx) => Scaffold(
           appBar: AppBar(
@@ -1207,66 +1228,42 @@ class _CloudSyncScreenState extends State<CloudSyncScreen> {
           ),
           body: SupabaseOAuthWebView(
             authUrl: authUrl,
-            onCodeReceived: (code) => Navigator.of(ctx).pop(code),
+            expectedState: state,
+            onCallback: (callback) => Navigator.of(ctx).pop(callback),
           ),
         ),
       ),
     );
 
-    if (code == null || code.isEmpty) {
+    if (result == null || !mounted) {
+      return;
+    }
+    if (result.hasError) {
+      setState(() => _errorMessage = result.error);
+      return;
+    }
+    if (!result.hasCode) {
       return;
     }
 
-    final gen = ++_provisioningGen;
-    setState(() {
-      _isProvisioning = true;
-      _errorMessage = null;
-      _provisioningStep = 'Exchanging authorization code...';
-      _provisioningHint = 'Setting up your personal Supabase project.';
-    });
-
-    try {
-      final token = await SupabaseManagementService.exchangeCodeForAccessToken(code);
-      if (!mounted || gen != _provisioningGen) return;
-      final config = await SupabaseManagementService.provisionAndSetupProject(
-        accessToken: token,
-        onProgress: (step) {
-          if (mounted && gen == _provisioningGen) {
-            setState(() => _provisioningStep = step);
-          }
-        },
-      );
-      if (!mounted || gen != _provisioningGen) return;
-
-      await UserDatabaseSyncService.instance.connectWithCredentials(
-        projectUrl: config['url']!,
-        anonKey: config['anon_key']!,
-        projectRef: config['project_ref'],
-      );
-
-      if (mounted && gen == _provisioningGen) {
-        setState(() => _isProvisioning = false);
-        _showSuccessSnackBar('Connected to personal Supabase database successfully!');
-      }
-    } catch (e) {
-      if (mounted && gen == _provisioningGen) {
-        setState(() {
-          _isProvisioning = false;
-          _errorMessage = _formatError(e);
-        });
-      }
-    }
+    await _provisionWithOAuthCode(
+      code: result.code!,
+      redirectUri:
+          result.redirectUri ?? SupabaseManagementService.nativeOAuthRedirectUri,
+    );
   }
 }
 
 class SupabaseOAuthWebView extends StatefulWidget {
   final String authUrl;
-  final ValueChanged<String> onCodeReceived;
+  final String? expectedState;
+  final ValueChanged<WebOAuthCallbackResult> onCallback;
 
   const SupabaseOAuthWebView({
     super.key,
     required this.authUrl,
-    required this.onCodeReceived,
+    this.expectedState,
+    required this.onCallback,
   });
 
   @override
@@ -1276,6 +1273,7 @@ class SupabaseOAuthWebView extends StatefulWidget {
 class _SupabaseOAuthWebViewState extends State<SupabaseOAuthWebView> {
   late final WebViewController _controller;
   bool _isLoading = true;
+  bool _handled = false;
 
   @override
   void initState() {
@@ -1287,14 +1285,16 @@ class _SupabaseOAuthWebViewState extends State<SupabaseOAuthWebView> {
           onPageStarted: (_) => setState(() => _isLoading = true),
           onPageFinished: (_) => setState(() => _isLoading = false),
           onNavigationRequest: (NavigationRequest request) {
-            final url = request.url;
-            if (url.startsWith('http://localhost') && url.contains('code=')) {
-              final uri = Uri.parse(url);
-              final code = uri.queryParameters['code'];
-              if (code != null && code.isNotEmpty) {
-                widget.onCodeReceived(code);
-                return NavigationDecision.prevent;
+            final result = SupabaseManagementService.parseNativeOAuthCallback(
+              request.url,
+              expectedState: widget.expectedState,
+            );
+            if (result != null) {
+              if (!_handled) {
+                _handled = true;
+                widget.onCallback(result);
               }
+              return NavigationDecision.prevent;
             }
             return NavigationDecision.navigate;
           },

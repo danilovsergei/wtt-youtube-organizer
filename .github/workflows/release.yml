@@ -71,7 +71,6 @@ jobs:
         working-directory: ./frontend
         env:
           SUPABASE_OAUTH_CLIENT_ID: ${{ secrets.SUPABASE_OAUTH_CLIENT_ID }}
-          SUPABASE_OAUTH_CLIENT_SECRET: ${{ secrets.SUPABASE_OAUTH_CLIENT_SECRET }}
         run: |
           flutter config --enable-linux-desktop
           flutter pub get
@@ -79,9 +78,6 @@ jobs:
           EXTRA_DEFINES=""
           if [ -n "$SUPABASE_OAUTH_CLIENT_ID" ]; then
             EXTRA_DEFINES="$EXTRA_DEFINES --dart-define=SUPABASE_OAUTH_CLIENT_ID=$SUPABASE_OAUTH_CLIENT_ID"
-          fi
-          if [ -n "$SUPABASE_OAUTH_CLIENT_SECRET" ]; then
-            EXTRA_DEFINES="$EXTRA_DEFINES --dart-define=SUPABASE_OAUTH_CLIENT_SECRET=$SUPABASE_OAUTH_CLIENT_SECRET"
           fi
 
           flutter build linux --release \

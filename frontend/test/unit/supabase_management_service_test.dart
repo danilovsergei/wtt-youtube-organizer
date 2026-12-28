@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
@@ -532,6 +533,257 @@ void main() {
           ),
         ),
       );
+    });
+  });
+
+  group('Native OAuth Code Capture & Edge Function Unification', () {
+    test('getOAuthAuthorizationUrl includes client_id, localhost:45821 callback, and optional CSRF state', () {
+      final withoutState = Uri.parse(
+        SupabaseManagementService.getOAuthAuthorizationUrl(),
+      );
+      expect(
+        withoutState.queryParameters['client_id'],
+        SupabaseManagementService.oauthClientId,
+      );
+      expect(
+        withoutState.queryParameters['redirect_uri'],
+        SupabaseManagementService.nativeOAuthRedirectUri,
+      );
+      expect(withoutState.queryParameters.containsKey('state'), isFalse);
+
+      final state = SupabaseManagementService.generateOAuthState();
+      final withState = Uri.parse(
+        SupabaseManagementService.getOAuthAuthorizationUrl(state: state),
+      );
+      expect(withState.queryParameters['state'], state);
+    });
+
+    test('captureNativeOAuthCode rejects mismatched state with 400, accepts matching state code, and frees port', () async {
+      final probe = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final port = probe.port;
+      await probe.close(force: true);
+
+      final state = SupabaseManagementService.generateOAuthState();
+      final codeFuture = SupabaseManagementService.captureNativeOAuthCode(
+        autoLaunchBrowser: false,
+        expectedState: state,
+        port: port,
+      );
+
+      final client = HttpClient();
+      try {
+        final badReq = await client.getUrl(
+          Uri.parse('http://127.0.0.1:$port/callback?code=evil&state=wrong'),
+        );
+        final badResp = await badReq.close();
+        await badResp.drain<void>();
+        expect(badResp.statusCode, HttpStatus.badRequest);
+
+        final okReq = await client.getUrl(
+          Uri.parse('http://127.0.0.1:$port/callback?code=native_123&state=$state'),
+        );
+        final okResp = await okReq.close();
+        await okResp.drain<void>();
+        expect(okResp.statusCode, HttpStatus.ok);
+      } finally {
+        client.close(force: true);
+      }
+
+      expect(await codeFuture, 'native_123');
+
+      final rebound = await HttpServer.bind(InternetAddress.loopbackIPv4, port);
+      await rebound.close(force: true);
+    });
+
+    test('captureNativeOAuthCode closes loopback server immediately when cancelled', () async {
+      final probe = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final port = probe.port;
+      await probe.close(force: true);
+
+      final cancelCompleter = Completer<void>();
+      final codeFuture = SupabaseManagementService.captureNativeOAuthCode(
+        autoLaunchBrowser: false,
+        expectedState: 'cancel_state',
+        port: port,
+        cancelFuture: cancelCompleter.future,
+      );
+
+      // Give the loopback bind a brief turn to start listening before cancelling.
+      await Future<void>.delayed(Duration.zero);
+      cancelCompleter.complete();
+
+      await expectLater(
+        codeFuture,
+        throwsA(
+          isA<Exception>().having((e) => e.toString(), 'msg', contains('cancelled')),
+        ),
+      );
+
+      final rebound = await HttpServer.bind(InternetAddress.loopbackIPv4, port);
+      await rebound.close(force: true);
+    });
+
+    test('native localhost:45821 callback code provisions via Edge Function', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final mockBaseUrl = 'http://127.0.0.1:${server.port}';
+      SupabaseManagementService.customWebOAuthProvisionUrl =
+          '$mockBaseUrl/functions/v1/supabase-oauth-provision';
+      addTearDown(() async {
+        SupabaseManagementService.resetWebOAuthTestingHooks();
+        await server.close(force: true);
+      });
+
+      Map<String, dynamic>? receivedBody;
+      server.listen((HttpRequest request) async {
+        receivedBody = jsonDecode(await utf8.decodeStream(request)) as Map<String, dynamic>;
+        request.response.headers.contentType = ContentType.json;
+        request.response.write(jsonEncode({
+          'url': 'https://native_proj.supabase.co',
+          'anon_key': 'native_anon_key',
+          'project_ref': 'native_proj',
+        }));
+        await request.response.close();
+      });
+
+      final config = await SupabaseManagementService.completeWebOAuthProvision(
+        code: 'native_code_456',
+        redirectUri: SupabaseManagementService.nativeOAuthRedirectUri,
+      );
+
+      expect(receivedBody, {
+        'code': 'native_code_456',
+        'redirect_uri': 'http://localhost:45821/callback',
+      });
+      expect(config, {
+        'url': 'https://native_proj.supabase.co',
+        'anon_key': 'native_anon_key',
+        'project_ref': 'native_proj',
+      });
+    });
+
+    test('parseNativeOAuthCallback strictly matches localhost:45821/callback and rejects state mismatch or errors', () {
+      expect(
+        SupabaseManagementService.parseNativeOAuthCallback(
+          'https://api.supabase.com/v1/oauth/authorize',
+          expectedState: 'st_1',
+        ),
+        isNull,
+      );
+      expect(
+        SupabaseManagementService.parseNativeOAuthCallback(
+          'http://localhost.evil.com:45821/callback?code=x&state=st_1',
+          expectedState: 'st_1',
+        ),
+        isNull,
+      );
+      expect(
+        SupabaseManagementService.parseNativeOAuthCallback(
+          'http://localhost:9999/callback?code=x&state=st_1',
+          expectedState: 'st_1',
+        ),
+        isNull,
+      );
+
+      final valid = SupabaseManagementService.parseNativeOAuthCallback(
+        'http://localhost:45821/callback?code=abc_123&state=st_1',
+        expectedState: 'st_1',
+      );
+      expect(valid, isNotNull);
+      expect(valid!.hasCode, isTrue);
+      expect(valid.hasError, isFalse);
+      expect(valid.code, 'abc_123');
+      expect(valid.redirectUri, 'http://localhost:45821/callback');
+
+      final mismatch = SupabaseManagementService.parseNativeOAuthCallback(
+        'http://localhost:45821/callback?code=evil&state=wrong',
+        expectedState: 'st_1',
+      );
+      expect(mismatch, isNotNull);
+      expect(mismatch!.hasError, isTrue);
+      expect(mismatch.hasCode, isFalse);
+      expect(mismatch.error, contains('state mismatch'));
+
+      final errorCb = SupabaseManagementService.parseNativeOAuthCallback(
+        'http://localhost:45821/callback?error=access_denied&error_description=User+denied&state=st_1',
+        expectedState: 'st_1',
+      );
+      expect(errorCb, isNotNull);
+      expect(errorCb!.hasError, isTrue);
+      expect(errorCb.error, contains('User denied'));
+
+      final missingCode = SupabaseManagementService.parseNativeOAuthCallback(
+        'http://localhost:45821/callback?state=st_1',
+        expectedState: 'st_1',
+      );
+      expect(missingCode, isNotNull);
+      expect(missingCode!.hasError, isTrue);
+
+      final missingState = SupabaseManagementService.parseNativeOAuthCallback(
+        'http://localhost:45821/callback?code=x',
+        expectedState: 'st_1',
+      );
+      expect(missingState, isNotNull);
+      expect(missingState!.hasError, isTrue);
+    });
+
+    test('captureNativeOAuthCode rejects valid-state OAuth error callback with 400 and escapes HTML', () async {
+      final probe = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final port = probe.port;
+      await probe.close(force: true);
+
+      final state = SupabaseManagementService.generateOAuthState();
+      final codeFuture = SupabaseManagementService.captureNativeOAuthCode(
+        autoLaunchBrowser: false,
+        expectedState: state,
+        port: port,
+      );
+
+      final client = HttpClient();
+      String responseBody = '';
+      int statusCode = 0;
+      try {
+        final req = await client.getUrl(
+          Uri.parse(
+            'http://127.0.0.1:$port/callback?error=access_denied&error_description=%3Cscript%3E&state=$state',
+          ),
+        );
+        final resp = await req.close();
+        statusCode = resp.statusCode;
+        responseBody = await utf8.decodeStream(resp);
+      } finally {
+        client.close(force: true);
+      }
+
+      expect(statusCode, HttpStatus.badRequest);
+      expect(responseBody, contains('&lt;script&gt;'));
+      expect(responseBody, isNot(contains('<script>')));
+      await expectLater(
+        codeFuture,
+        throwsA(
+          isA<Exception>().having((e) => e.toString(), 'msg', contains('<script>')),
+        ),
+      );
+    });
+
+    test('captureNativeOAuthCode handles pre-cancelled future without unhandled zone error and frees port', () async {
+      final probe = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final port = probe.port;
+      await probe.close(force: true);
+
+      await expectLater(
+        SupabaseManagementService.captureNativeOAuthCode(
+          autoLaunchBrowser: true,
+          expectedState: 'pre_cancelled',
+          port: port,
+          cancelFuture: Future<void>.value(),
+        ),
+        throwsA(
+          isA<Exception>().having((e) => e.toString(), 'msg', contains('cancelled')),
+        ),
+      );
+
+      final rebound = await HttpServer.bind(InternetAddress.loopbackIPv4, port);
+      await rebound.close(force: true);
     });
   });
 }

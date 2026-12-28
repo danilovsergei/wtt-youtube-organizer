@@ -76,7 +76,11 @@ class SupabaseManagementService {
       customWebOAuthProvisionUrl ??
       '${ProdDatabaseService.supabaseUrl}/functions/v1/supabase-oauth-provision';
 
-  static String _generateOAuthState() {
+  static const int nativeOAuthCallbackPort = 45821;
+  static const String nativeOAuthRedirectUri =
+      'http://localhost:$nativeOAuthCallbackPort/callback';
+
+  static String generateOAuthState() {
     final random = Random.secure();
     final bytes = List<int>.generate(24, (_) => random.nextInt(256));
     return base64UrlEncode(bytes).replaceAll('=', '');
@@ -108,24 +112,14 @@ class SupabaseManagementService {
   static String buildWebOAuthAuthorizeUrl({
     required String redirectUri,
     required String state,
-  }) {
-    return Uri.parse('$apiBase/oauth/authorize').replace(
-      queryParameters: {
-        'client_id': oauthClientId,
-        'response_type': 'code',
-        'redirect_uri': redirectUri,
-        'scope': 'all',
-        'state': state,
-      },
-    ).toString();
-  }
+  }) => getOAuthAuthorizationUrl(state: state, redirectUri: redirectUri);
 
   static void startWebOAuthRedirect() {
     final redirectUri = (webRedirectUriGetter ?? getWebOAuthRedirectUri)();
     if (redirectUri.isEmpty) {
       throw Exception('Could not determine browser redirect URI for Supabase sign-in.');
     }
-    final state = _generateOAuthState();
+    final state = generateOAuthState();
     final stored = _writePendingWebOAuth(jsonEncode({
       'state': state,
       'redirect_uri': redirectUri,
@@ -238,7 +232,7 @@ class SupabaseManagementService {
     bool Function()? isCancelled,
   }) async {
     onProgress?.call('Setting up your personal Supabase database...');
-    LogService.instance.log('[OAUTH] Calling web OAuth provision endpoint...');
+    LogService.instance.log('[OAUTH] Calling OAuth provision endpoint...');
 
     final headers = {
       'apikey': ProdDatabaseService.supabasePublishableKey,
@@ -268,16 +262,16 @@ class SupabaseManagementService {
       try {
         final decoded = jsonDecode(resp.body);
         if (decoded is! Map<String, dynamic>) {
-          throw Exception('Web Supabase setup returned invalid provisioning response.');
+          throw Exception('Supabase setup returned invalid provisioning response.');
         }
         pendingData = decoded;
       } on FormatException {
-        throw Exception('Web Supabase setup returned invalid provisioning response.');
+        throw Exception('Supabase setup returned invalid provisioning response.');
       }
 
       final resumeToken = pendingData['resume_token'];
       if (resumeToken is! String || resumeToken.trim().isEmpty) {
-        throw Exception('Web Supabase setup returned incomplete provisioning state.');
+        throw Exception('Supabase setup returned incomplete provisioning state.');
       }
 
       if (stopwatch.elapsed >= webOAuthMaxWait) {
@@ -323,27 +317,27 @@ class SupabaseManagementService {
       } else if (detail.length > 300) {
         detail = '${detail.substring(0, 300)}...';
       }
-      throw Exception('Web Supabase setup failed (HTTP ${resp.statusCode}): $detail');
+      throw Exception('Supabase setup failed (HTTP ${resp.statusCode}): $detail');
     }
 
     final Map<String, dynamic> data;
     try {
       final decoded = jsonDecode(resp.body);
       if (decoded is! Map<String, dynamic>) {
-        throw Exception('Web Supabase setup returned invalid JSON response.');
+        throw Exception('Supabase setup returned invalid JSON response.');
       }
       data = decoded;
     } on FormatException {
-      throw Exception('Web Supabase setup returned invalid JSON response.');
+      throw Exception('Supabase setup returned invalid JSON response.');
     }
     final url = data['url'];
     final anonKey = data['anon_key'];
     final projectRef = data['project_ref'];
     if (url is! String || url.isEmpty || anonKey is! String || anonKey.isEmpty) {
-      throw Exception('Web Supabase setup returned incomplete credentials.');
+      throw Exception('Supabase setup returned incomplete credentials.');
     }
 
-    LogService.instance.log('[OAUTH] Web Supabase project ready: $url');
+    LogService.instance.log('[OAUTH] Supabase project ready: $url');
     return {
       'url': url,
       'anon_key': anonKey,
@@ -356,10 +350,6 @@ class SupabaseManagementService {
     defaultValue: 'a4db211c-460f-4b7a-916b-73ee522da633',
   );
 
-  static const String oauthClientSecret = String.fromEnvironment(
-    'SUPABASE_OAUTH_CLIENT_SECRET',
-  );
-
   static String generateDbPassword() {
     const chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#%^*';
     final random = Random.secure();
@@ -367,29 +357,106 @@ class SupabaseManagementService {
   }
 
   /// Returns the complete Supabase OAuth authorization URL for manual or private browser use.
-  static String getOAuthAuthorizationUrl() {
-    const port = 45821;
-    const redirectUri = 'http://localhost:$port/callback';
+  static String getOAuthAuthorizationUrl({
+    String? state,
+    String redirectUri = nativeOAuthRedirectUri,
+  }) {
     return Uri.parse('$apiBase/oauth/authorize').replace(
       queryParameters: {
         'client_id': oauthClientId,
         'response_type': 'code',
         'redirect_uri': redirectUri,
         'scope': 'all',
+        if (state != null && state.isNotEmpty) 'state': state,
       },
     ).toString();
   }
 
-  /// Launches the system browser to the Supabase SSO OAuth page and captures the authorization code via loopback server.
-  static Future<String> authenticateViaBrowserOAuth({
+  /// Parses a native OAuth callback URL strictly matching
+  /// `http://localhost:<port>/callback`. Returns `null` for non-callback URLs.
+  static WebOAuthCallbackResult? parseNativeOAuthCallback(
+    String url, {
+    String? expectedState,
+    int port = nativeOAuthCallbackPort,
+  }) {
+    final uri = Uri.tryParse(url);
+    if (uri == null ||
+        uri.scheme != 'http' ||
+        uri.host != 'localhost' ||
+        uri.port != port ||
+        uri.path != '/callback') {
+      return null;
+    }
+
+    if (expectedState != null &&
+        expectedState.isNotEmpty &&
+        uri.queryParameters['state'] != expectedState) {
+      return const WebOAuthCallbackResult(
+        error: 'Supabase sign-in state mismatch detected. Please try again.',
+      );
+    }
+
+    final error = uri.queryParameters['error'];
+    final errorDesc = uri.queryParameters['error_description'];
+    if (error != null && error.isNotEmpty) {
+      final message = (errorDesc != null && errorDesc.trim().isNotEmpty)
+          ? errorDesc.trim()
+          : error;
+      return WebOAuthCallbackResult(error: 'Supabase sign-in failed: $message');
+    }
+
+    final code = uri.queryParameters['code'];
+    if (code != null && code.isNotEmpty) {
+      return WebOAuthCallbackResult(
+        code: code,
+        redirectUri: 'http://localhost:$port/callback',
+      );
+    }
+
+    return const WebOAuthCallbackResult(
+      error: 'Supabase sign-in callback did not include an authorization code.',
+    );
+  }
+
+  /// Launches the system browser to the Supabase SSO OAuth page and captures the
+  /// authorization code via a temporary loopback listener (token exchange happens
+  /// server-side in the Edge Function).
+  static Future<String> captureNativeOAuthCode({
     void Function(String step)? onProgress,
     bool autoLaunchBrowser = true,
+    String? expectedState,
+    int port = nativeOAuthCallbackPort,
+    Future<void>? cancelFuture,
   }) async {
-    const port = 45821;
-    const redirectUri = 'http://localhost:$port/callback';
+    final redirectUri = 'http://localhost:$port/callback';
 
     onProgress?.call('Starting local authentication listener...');
     LogService.instance.log('[OAUTH] Binding loopback listener on port $port...');
+
+    final codeCompleter = Completer<String>();
+    // Attach an ignore handler immediately so cancel/error before await
+    // never triggers an unhandled zone error while still throwing on await.
+    codeCompleter.future.ignore();
+    if (cancelFuture != null) {
+      unawaited(
+        cancelFuture.then(
+          (_) {
+            if (!codeCompleter.isCompleted) {
+              codeCompleter.completeError(
+                Exception('Supabase sign-in cancelled.'),
+              );
+            }
+          },
+          onError: (Object _) {
+            if (!codeCompleter.isCompleted) {
+              codeCompleter.completeError(
+                Exception('Supabase sign-in cancelled.'),
+              );
+            }
+          },
+        ),
+      );
+    }
 
     HttpServer? server;
     try {
@@ -398,26 +465,33 @@ class SupabaseManagementService {
       throw Exception('Could not start local authorization listener on port $port: $e');
     }
 
-    final authUri = Uri.parse('$apiBase/oauth/authorize').replace(
-      queryParameters: {
-        'client_id': oauthClientId,
-        'response_type': 'code',
-        'redirect_uri': redirectUri,
-        'scope': 'all',
-      },
-    );
+    try {
+      final authUri = Uri.parse(
+        getOAuthAuthorizationUrl(state: expectedState, redirectUri: redirectUri),
+      );
 
-    final codeCompleter = Completer<String>();
+      server.listen((HttpRequest request) async {
+        if (request.uri.path == '/callback') {
+          final returnedState = request.uri.queryParameters['state'];
+          if (expectedState != null &&
+              expectedState.isNotEmpty &&
+              returnedState != expectedState) {
+            request.response.statusCode = HttpStatus.badRequest;
+            request.response.headers.contentType = ContentType.html;
+            request.response.write(
+              '<html><body><h3>State mismatch. Please retry from WTT Organizer.</h3></body></html>',
+            );
+            await request.response.close();
+            return;
+          }
 
-    server.listen((HttpRequest request) async {
-      if (request.uri.path == '/callback') {
-        final code = request.uri.queryParameters['code'];
-        final error = request.uri.queryParameters['error'];
-        final errorDesc = request.uri.queryParameters['error_description'];
+          final code = request.uri.queryParameters['code'];
+          final error = request.uri.queryParameters['error'];
+          final errorDesc = request.uri.queryParameters['error_description'];
 
-        request.response.headers.contentType = ContentType.html;
-        if (code != null && code.isNotEmpty) {
-          request.response.write('''
+          request.response.headers.contentType = ContentType.html;
+          if (code != null && code.isNotEmpty) {
+            request.response.write('''
             <!DOCTYPE html>
             <html>
             <head><meta charset="utf-8"><title>Supabase Connected</title></head>
@@ -430,102 +504,62 @@ class SupabaseManagementService {
             </body>
             </html>
           ''');
-          await request.response.close();
-          if (!codeCompleter.isCompleted) {
-            codeCompleter.complete(code);
+            await request.response.close();
+            if (!codeCompleter.isCompleted) {
+              codeCompleter.complete(code);
+            }
+          } else {
+            final errMsg = (errorDesc != null && errorDesc.trim().isNotEmpty)
+                ? errorDesc.trim()
+                : (error ?? 'OAuth authorization failed');
+            final safeErr = const HtmlEscape().convert(errMsg);
+            request.response.statusCode = HttpStatus.badRequest;
+            request.response.write('<html><body><h3>Authentication failed: $safeErr</h3></body></html>');
+            await request.response.close();
+            if (!codeCompleter.isCompleted) {
+              codeCompleter.completeError(Exception(errMsg));
+            }
           }
         } else {
-          final errMsg = errorDesc ?? error ?? 'OAuth authorization failed';
-          request.response.write('<html><body><h3>Authentication failed: $errMsg</h3></body></html>');
+          request.response.statusCode = 404;
           await request.response.close();
+        }
+      });
+
+      if (autoLaunchBrowser && !codeCompleter.isCompleted) {
+        onProgress?.call('Opening Supabase SSO in your browser...');
+        LogService.instance.log('[OAUTH] Opening browser to: $authUri');
+
+        try {
+          final launched = await launchUrl(
+            authUri,
+            mode: LaunchMode.externalApplication,
+          );
+          if (!launched && !codeCompleter.isCompleted) {
+            await Process.run('gio', ['open', authUri.toString()]);
+          }
+        } catch (e) {
+          LogService.instance.log('[OAUTH] launchUrl error: $e, trying gio open...');
           if (!codeCompleter.isCompleted) {
-            codeCompleter.completeError(Exception(errMsg));
+            try {
+              await Process.run('gio', ['open', authUri.toString()]);
+            } catch (_) {
+              LogService.instance.log('[OAUTH] Please open this URL in your browser: $authUri');
+            }
           }
         }
-      } else {
-        request.response.statusCode = 404;
-        await request.response.close();
+      } else if (!codeCompleter.isCompleted) {
+        onProgress?.call('Waiting for authorization from browser tab...');
+        LogService.instance.log('[OAUTH] Waiting for authorization callback from manual/private browser tab...');
       }
-    });
 
-    if (autoLaunchBrowser) {
-      onProgress?.call('Opening Supabase SSO in your browser...');
-      LogService.instance.log('[OAUTH] Opening browser to: $authUri');
-
-      try {
-        final launched = await launchUrl(
-          authUri,
-          mode: LaunchMode.externalApplication,
-        );
-        if (!launched) {
-          await Process.run('gio', ['open', authUri.toString()]);
-        }
-      } catch (e) {
-        LogService.instance.log('[OAUTH] launchUrl error: $e, trying gio open...');
-        try {
-          await Process.run('gio', ['open', authUri.toString()]);
-        } catch (_) {
-          LogService.instance.log('[OAUTH] Please open this URL in your browser: $authUri');
-        }
-      }
-    } else {
-      onProgress?.call('Waiting for authorization from browser tab...');
-      LogService.instance.log('[OAUTH] Waiting for authorization callback from manual/private browser tab...');
-    }
-
-    final String code;
-    try {
-      code = await codeCompleter.future.timeout(
+      return await codeCompleter.future.timeout(
         const Duration(minutes: 5),
         onTimeout: () => throw TimeoutException('Authentication timed out after 5 minutes'),
       );
     } finally {
       await server.close(force: true);
     }
-
-    onProgress?.call('Exchanging authorization code for access token...');
-    return exchangeCodeForAccessToken(code);
-  }
-
-  /// Exchanges an authorization code for an access token.
-  static Future<String> exchangeCodeForAccessToken(String code) async {
-    const port = 45821;
-    const redirectUri = 'http://localhost:$port/callback';
-
-    LogService.instance.log('[OAUTH] Exchanging code for access token...');
-
-    if (oauthClientSecret.isEmpty) {
-      throw Exception(
-        'SUPABASE_OAUTH_CLIENT_SECRET is not configured in build. Please provide a Personal Access Token instead.',
-      );
-    }
-
-    final tokenResp = await http.post(
-      Uri.parse('$apiBase/oauth/token'),
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-      },
-      body: {
-        'grant_type': 'authorization_code',
-        'code': code,
-        'client_id': oauthClientId,
-        'client_secret': oauthClientSecret,
-        'redirect_uri': redirectUri,
-      },
-    );
-
-    if (tokenResp.statusCode != 200) {
-      throw Exception('OAuth token exchange failed (${tokenResp.statusCode}): ${tokenResp.body}');
-    }
-
-    final tokenData = jsonDecode(tokenResp.body) as Map<String, dynamic>;
-    final accessToken = tokenData['access_token'] as String?;
-    if (accessToken == null || accessToken.isEmpty) {
-      throw Exception('No access_token found in token response: ${tokenResp.body}');
-    }
-
-    LogService.instance.log('[OAUTH] Token exchange successful!');
-    return accessToken;
   }
 
   /// Automatically provisions the 'wtt-organizer' project, runs migrations, and returns { url, anon_key, project_ref }

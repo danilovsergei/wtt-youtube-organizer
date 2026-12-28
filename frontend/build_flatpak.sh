@@ -12,9 +12,6 @@ if [ -f "$DIR/.env" ]; then
     if [ -n "$SUPABASE_OAUTH_CLIENT_ID" ]; then
         DART_DEFINES="$DART_DEFINES --dart-define=SUPABASE_OAUTH_CLIENT_ID=$SUPABASE_OAUTH_CLIENT_ID"
     fi
-    if [ -n "$SUPABASE_OAUTH_CLIENT_SECRET" ]; then
-        DART_DEFINES="$DART_DEFINES --dart-define=SUPABASE_OAUTH_CLIENT_SECRET=$SUPABASE_OAUTH_CLIENT_SECRET"
-    fi
 fi
 
 BUILD_TIMESTAMP="$(date +%s)"
