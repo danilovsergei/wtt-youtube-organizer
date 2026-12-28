@@ -91,6 +91,7 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
   static const Duration _progressSaveInterval = Duration(seconds: 5);
 
   late final WebYoutubeBridge _bridge;
+  final WebAdPlaybackTracker _adTracker = WebAdPlaybackTracker();
   final FocusNode _playerFocusNode = FocusNode(debugLabel: 'web_video_player');
   final List<StreamSubscription<Object?>> _subs = [];
   Timer? _controlsTimer;
@@ -164,6 +165,10 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
       _bridge.durationStream.listen(
         _onDurationChanged,
         onError: (Object error) => _log('duration stream error: $error'),
+      ),
+      _bridge.videoIdStream.listen(
+        _onVideoIdChanged,
+        onError: (Object error) => _log('videoId stream error: $error'),
       ),
       _bridge.errorStream.listen(
         _onErrorChanged,
@@ -291,6 +296,11 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
     WebVideoPlayerWidget? sourceWidget,
     Duration? explicitPosition,
   }) {
+    if (_adTracker.isAdDetected &&
+        sourceWidget == null &&
+        explicitPosition == null) {
+      return;
+    }
     if (!_hasPlaybackStarted && explicitPosition == null) return;
     if (sourceWidget == null && _isLoading && explicitPosition == null) return;
     final target = sourceWidget ?? widget;
@@ -329,6 +339,7 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
   void _resetAndLoad({bool isRetry = false}) {
     _loadGen++;
     _cancelAllTimers();
+    _adTracker.reset();
     _phase = _PlaybackPhase.idle;
     _isBuffering = false;
     _isDraggingProgress = false;
@@ -466,6 +477,7 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
     _stopProgressSaveTimer();
     _pauseAfterControlsReload = pauseAfterLoad;
     _temporarilyMutedForPauseReload = pauseAfterLoad && !_isMuted;
+    _adTracker.reset();
     _bridge.setShowYoutubeControls(showControls);
     _loadStartPosition = Duration(seconds: startSeconds);
     _streamPosition = _loadStartPosition;
@@ -643,6 +655,49 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
     }
   }
 
+  void _handleAdSignal({
+    String? activeVideoId,
+    Duration? reportedDuration,
+    Duration? reportedPosition,
+  }) {
+    final wasAdDetected = _adTracker.isAdDetected;
+    final passThroughChanged = _adTracker.update(
+      expectedVideoId: widget.youtubeId,
+      matchOffsetSeconds: widget.offsetSeconds,
+      matchDurationSeconds: widget.matchDurationSeconds,
+      isPlaying: _isPlaying,
+      activeVideoId: activeVideoId,
+      reportedDuration: reportedDuration,
+      reportedPosition: reportedPosition,
+    );
+    if (_adTracker.isAdDetected) {
+      _stopProgressSaveTimer();
+      _controlsTimer?.cancel();
+    } else if (wasAdDetected && _isPlaying) {
+      _startProgressSaveTimer();
+      _resetControlsTimer();
+    }
+    if (passThroughChanged) {
+      _log(
+        'ad_passthrough=${_adTracker.isPassThroughActive ? 'active' : 'inactive'}',
+      );
+      setState(() {});
+    }
+  }
+
+  void _onVideoIdChanged(String videoId) {
+    if (!mounted || !_hasVideo) return;
+    _handleAdSignal(activeVideoId: videoId);
+  }
+
+  void _dismissAdPassThrough() {
+    _adTracker.dismissPassThrough();
+    _log('ad_passthrough=dismissed');
+    setState(() => _showControls = true);
+    _playerFocusNode.requestFocus();
+    _resetControlsTimer();
+  }
+
   void _onPlayerStateChanged(PlayerState state) {
     if (!mounted) return;
     if (_phase == _PlaybackPhase.loadingInitial) {
@@ -658,7 +713,6 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
       _temporarilyMutedForPauseReload = false;
       _cancelLoadingTimers();
       _hasPlaybackStarted = true;
-      _startProgressSaveTimer();
       setState(() {
         _phase = _PlaybackPhase.playing;
         _isBuffering = false;
@@ -667,7 +721,11 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
         _statusHint = null;
       });
       _ensureAudible();
-      _resetControlsTimer();
+      _handleAdSignal();
+      if (!_adTracker.isAdDetected) {
+        _startProgressSaveTimer();
+        _resetControlsTimer();
+      }
       return;
     }
     if (state == PlayerState.buffering) {
@@ -679,6 +737,10 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
       return;
     }
     if (state == PlayerState.ended) {
+      if (_adTracker.isAdDetected) {
+        _log('ignoring ended during ad playback');
+        return;
+      }
       _pauseAfterControlsReload = false;
       _restoreTemporaryMuteIfNeeded();
       _cancelLoadingTimers();
@@ -713,6 +775,7 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
         _isBuffering = false;
         _showControls = true;
       });
+      _handleAdSignal();
       _saveCurrentProgress();
       return;
     }
@@ -731,6 +794,10 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
     if (!mounted || !_hasVideo || _isDraggingProgress) return;
     if (_phase == _PlaybackPhase.loadingInitial) return;
     final clamped = position < Duration.zero ? Duration.zero : position;
+    if (_isPlaying || _adTracker.isAdDetected) {
+      _handleAdSignal(reportedPosition: clamped);
+    }
+    if (_adTracker.isAdDetected) return;
     final startedAdvancing =
         _phase == _PlaybackPhase.loading &&
         _pendingSeekPosition == null &&
@@ -768,6 +835,8 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
 
   void _onDurationChanged(Duration duration) {
     if (!mounted || !_hasVideo || duration <= Duration.zero) return;
+    _handleAdSignal(reportedDuration: duration);
+    if (_adTracker.isAdDetected) return;
     if (widget.isLive && !_hasMatchDuration && duration < _streamDuration) {
       return;
     }
@@ -871,6 +940,8 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
       });
       _controlsTimer?.cancel();
     } else {
+      _pauseAfterControlsReload = false;
+      _temporarilyMutedForPauseReload = false;
       _cancelLoadingTimers();
       _log('user_play');
       _hasPlaybackStarted = true;
@@ -997,10 +1068,12 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.arrowRight) {
+      if (_adTracker.isAdDetected) return KeyEventResult.ignored;
       _seekRelative(_keyboardSeekStep);
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.arrowLeft) {
+      if (_adTracker.isAdDetected) return KeyEventResult.ignored;
       _seekRelative(-_keyboardSeekStep);
       return KeyEventResult.handled;
     }
@@ -1077,6 +1150,11 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
     final errorTitle = errorInfo.title;
     final showSpinner =
         (_isLoading || _isBuffering) && _playerError == YoutubeError.none;
+    final adPassThrough =
+        !_youtubeControlsUnlocked &&
+        _playerError == YoutubeError.none &&
+        _adTracker.isPassThroughActive;
+    final passThroughToYoutube = _youtubeControlsUnlocked || adPassThrough;
 
     return AspectRatio(
       aspectRatio: 16 / 9,
@@ -1087,16 +1165,13 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
             focusNode: _playerFocusNode,
             onKeyEvent: _handleKeyEvent,
             child: MouseRegion(
-              cursor:
-                  (!_youtubeControlsUnlocked && !_showControls && _isPlaying)
+              cursor: (!passThroughToYoutube && !_showControls && _isPlaying)
                   ? SystemMouseCursors.none
                   : SystemMouseCursors.basic,
-              onEnter: (_) =>
-                  _youtubeControlsUnlocked ? null : _revealControls(),
-              onHover: (_) =>
-                  _youtubeControlsUnlocked ? null : _revealControls(),
+              onEnter: (_) => passThroughToYoutube ? null : _revealControls(),
+              onHover: (_) => passThroughToYoutube ? null : _revealControls(),
               onExit: (_) =>
-                  _youtubeControlsUnlocked ? null : _resetControlsTimer(),
+                  passThroughToYoutube ? null : _resetControlsTimer(),
               child: Stack(
                 fit: StackFit.expand,
                 children: [
@@ -1107,8 +1182,8 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
                     Positioned.fill(
                       child: PointerInterceptor(child: _buildThumbnail()),
                     )
-                  else if (_youtubeControlsUnlocked) ...[
-                    if (showSpinner)
+                  else if (passThroughToYoutube) ...[
+                    if (!adPassThrough && showSpinner)
                       const IgnorePointer(
                         child: Center(
                           child: CircularProgressIndicator(
@@ -1117,7 +1192,8 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
                           ),
                         ),
                       ),
-                    if (_statusHint != null &&
+                    if (!adPassThrough &&
+                        _statusHint != null &&
                         _playerError == YoutubeError.none)
                       Positioned(
                         left: isCompact ? 12 : 24,
@@ -1142,10 +1218,18 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
                       isCompact: isCompact,
                       qualityLabel: qualityLabel,
                       hasBackButton: inFullscreen,
-                      promptText: _playerError != YoutubeError.none
-                          ? 'Inspect YouTube player, then click'
+                      promptText: adPassThrough
+                          ? 'Ad playing — click Skip in YouTube'
+                          : (_playerError != YoutubeError.none
+                                ? 'Inspect YouTube player, then click'
+                                : null),
+                      compactPromptText: adPassThrough ? 'Skip ad' : null,
+                      doneTooltip: adPassThrough
+                          ? 'Restore player controls without reloading'
                           : null,
-                      onDone: () => _lockYoutubeControls(reason: 'done'),
+                      onDone: adPassThrough
+                          ? _dismissAdPassThrough
+                          : () => _lockYoutubeControls(reason: 'done'),
                     ),
                   ] else
                     Positioned.fill(

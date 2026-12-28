@@ -16,6 +16,7 @@ class _FakeWebYoutubeBridge implements WebYoutubeBridge {
   final _stateController = StreamController<yt.PlayerState>.broadcast();
   final _positionController = StreamController<Duration>.broadcast();
   final _durationController = StreamController<Duration>.broadcast();
+  final _videoIdController = StreamController<String>.broadcast();
   final _errorController = StreamController<yt.YoutubeError>.broadcast();
   final _qualityController = StreamController<String?>.broadcast();
   final _rawMessageController = StreamController<String>.broadcast();
@@ -55,6 +56,8 @@ class _FakeWebYoutubeBridge implements WebYoutubeBridge {
   @override
   Stream<Duration> get durationStream => _durationController.stream;
   @override
+  Stream<String> get videoIdStream => _videoIdController.stream;
+  @override
   Stream<yt.YoutubeError> get errorStream => _errorController.stream;
   @override
   Stream<String?> get playbackQualityStream => _qualityController.stream;
@@ -64,6 +67,7 @@ class _FakeWebYoutubeBridge implements WebYoutubeBridge {
   void emitState(yt.PlayerState s) => _stateController.add(s);
   void emitPosition(Duration p) => _positionController.add(p);
   void emitDuration(Duration d) => _durationController.add(d);
+  void emitVideoId(String id) => _videoIdController.add(id);
   void emitError(yt.YoutubeError e) => _errorController.add(e);
   void emitQuality(String? q) => _qualityController.add(q);
   void emitRawMessage(String raw) => _rawMessageController.add(raw);
@@ -119,6 +123,7 @@ class _FakeWebYoutubeBridge implements WebYoutubeBridge {
     _stateController.close();
     _positionController.close();
     _durationController.close();
+    _videoIdController.close();
     _errorController.close();
     _qualityController.close();
     _rawMessageController.close();
@@ -2442,6 +2447,621 @@ void main() {
         expect(bridge.showControlsCalls, isEmpty);
         expect(bridge.loadedVideoIds.length, equals(loadsBeforeDone));
         expect(bridge.cuedVideoIds.length, equals(cuesBeforeDone));
+      },
+    );
+  });
+
+  group('Ad detection & zero-reload overlay pass-through', () {
+    test(
+      'YoutubeValueFilter surfaces pre-roll ad videoId and duration after match switch without leaking stale previous video',
+      () {
+        final filter = YoutubeValueFilter();
+        final matchA = yt.YoutubePlayerValue(
+          playerState: yt.PlayerState.playing,
+          error: yt.YoutubeError.none,
+          metaData: const yt.YoutubeMetaData(
+            videoId: 'yt_a',
+            duration: Duration(seconds: 1200),
+          ),
+        );
+        filter.onLoadVideo('yt_b', currentValue: matchA);
+        expect(filter.process(matchA).isEmpty, isTrue);
+
+        final ad = filter.process(
+          yt.YoutubePlayerValue(
+            playerState: yt.PlayerState.playing,
+            error: yt.YoutubeError.none,
+            metaData: const yt.YoutubeMetaData(
+              videoId: 'yt_ad_99',
+              duration: Duration(seconds: 15),
+            ),
+          ),
+        );
+        expect(ad.videoId, equals('yt_ad_99'));
+        expect(ad.duration, equals(const Duration(seconds: 15)));
+        expect(ad.state, equals(yt.PlayerState.playing));
+
+        final matchB = filter.process(
+          yt.YoutubePlayerValue(
+            playerState: yt.PlayerState.playing,
+            error: yt.YoutubeError.none,
+            metaData: const yt.YoutubeMetaData(
+              videoId: 'yt_b',
+              duration: Duration(seconds: 3600),
+            ),
+          ),
+        );
+        expect(matchB.videoId, equals('yt_b'));
+        expect(matchB.duration, equals(const Duration(seconds: 3600)));
+      },
+    );
+
+    test(
+      'isLikelyYoutubeAd detects videoId mismatch, short duration, and below-offset position without false positives',
+      () {
+        expect(
+          isLikelyYoutubeAd(
+            expectedVideoId: 'yt_match',
+            activeVideoId: 'yt_ad',
+            streamDuration: const Duration(seconds: 600),
+            position: const Duration(seconds: 120),
+            matchOffsetSeconds: 0,
+            matchDurationSeconds: 600,
+            isPlaying: false,
+          ),
+          isTrue,
+        );
+        expect(
+          isLikelyYoutubeAd(
+            expectedVideoId: 'yt_match',
+            activeVideoId: 'yt_match',
+            streamDuration: const Duration(seconds: 30),
+            position: const Duration(seconds: 5),
+            matchOffsetSeconds: 0,
+            matchDurationSeconds: 600,
+            isPlaying: true,
+          ),
+          isTrue,
+        );
+        expect(
+          isLikelyYoutubeAd(
+            expectedVideoId: 'yt_match',
+            activeVideoId: 'yt_match',
+            streamDuration: const Duration(seconds: 3600),
+            position: const Duration(seconds: 8),
+            matchOffsetSeconds: 828,
+            matchDurationSeconds: 1800,
+            isPlaying: true,
+          ),
+          isTrue,
+        );
+        expect(
+          isLikelyYoutubeAd(
+            expectedVideoId: 'yt_match',
+            activeVideoId: 'yt_match',
+            streamDuration: const Duration(seconds: 3600),
+            position: const Duration(seconds: 820),
+            matchOffsetSeconds: 828,
+            matchDurationSeconds: 1800,
+            isPlaying: true,
+          ),
+          isFalse,
+        );
+        expect(
+          isLikelyYoutubeAd(
+            expectedVideoId: 'yt_match',
+            activeVideoId: 'yt_match',
+            streamDuration: const Duration(seconds: 120),
+            position: const Duration(seconds: 20),
+            matchOffsetSeconds: 0,
+            matchDurationSeconds: 120,
+            isPlaying: true,
+          ),
+          isFalse,
+        );
+      },
+    );
+
+    test(
+      'WebAdPlaybackTracker suppresses pass-through after manual dismiss until match resumes or a new ad starts',
+      () {
+        final tracker = WebAdPlaybackTracker();
+        expect(
+          tracker.update(
+            expectedVideoId: 'yt_match',
+            matchOffsetSeconds: 828,
+            matchDurationSeconds: 1800,
+            isPlaying: true,
+            activeVideoId: 'yt_ad_1',
+            reportedDuration: const Duration(seconds: 15),
+            reportedPosition: const Duration(seconds: 3),
+          ),
+          isTrue,
+        );
+        expect(tracker.isPassThroughActive, isTrue);
+
+        tracker.dismissPassThrough();
+        expect(tracker.isAdDetected, isTrue);
+        expect(tracker.isPassThroughActive, isFalse);
+
+        // Same ad ticks stay suppressed.
+        expect(
+          tracker.update(
+            expectedVideoId: 'yt_match',
+            matchOffsetSeconds: 828,
+            matchDurationSeconds: 1800,
+            isPlaying: true,
+            reportedPosition: const Duration(seconds: 6),
+          ),
+          isFalse,
+        );
+        expect(tracker.isPassThroughActive, isFalse);
+
+        // A new ad videoId clears suppression and activates pass-through again.
+        expect(
+          tracker.update(
+            expectedVideoId: 'yt_match',
+            matchOffsetSeconds: 828,
+            matchDurationSeconds: 1800,
+            isPlaying: true,
+            activeVideoId: 'yt_ad_2',
+          ),
+          isTrue,
+        );
+        expect(tracker.isPassThroughActive, isTrue);
+
+        // Returning to the match clears stale ad position so pass-through closes.
+        expect(
+          tracker.update(
+            expectedVideoId: 'yt_match',
+            matchOffsetSeconds: 828,
+            matchDurationSeconds: 1800,
+            isPlaying: true,
+            activeVideoId: 'yt_match',
+            reportedDuration: const Duration(seconds: 3600),
+          ),
+          isTrue,
+        );
+        expect(tracker.isAdDetected, isFalse);
+        expect(tracker.isPassThroughActive, isFalse);
+      },
+    );
+
+    test(
+      'WebAdPlaybackTracker keeps Signal 2/3 ads active across pause and preserves Signal 3 across initial 0->long duration',
+      () {
+        final tracker = WebAdPlaybackTracker();
+        tracker.update(
+          expectedVideoId: 'yt_match',
+          matchOffsetSeconds: 828,
+          matchDurationSeconds: 1800,
+          isPlaying: true,
+          reportedPosition: const Duration(seconds: 5),
+        );
+        expect(tracker.isPassThroughActive, isTrue);
+
+        // Initial 0 -> 3600s duration report must not wipe an active ad position.
+        tracker.update(
+          expectedVideoId: 'yt_match',
+          matchOffsetSeconds: 828,
+          matchDurationSeconds: 1800,
+          isPlaying: true,
+          reportedDuration: const Duration(seconds: 3600),
+        );
+        expect(tracker.isPassThroughActive, isTrue);
+
+        // Pausing the ad keeps pass-through active so Skip/Play stays clickable.
+        tracker.update(
+          expectedVideoId: 'yt_match',
+          matchOffsetSeconds: 828,
+          matchDurationSeconds: 1800,
+          isPlaying: false,
+        );
+        expect(tracker.isPassThroughActive, isTrue);
+
+        // Returning to the match position clears pass-through.
+        tracker.update(
+          expectedVideoId: 'yt_match',
+          matchOffsetSeconds: 828,
+          matchDurationSeconds: 1800,
+          isPlaying: true,
+          reportedPosition: const Duration(seconds: 830),
+        );
+        expect(tracker.isPassThroughActive, isFalse);
+      },
+    );
+
+    testWidgets(
+      'hides overlay without reloading iframe during videoId-detected ad and auto-restores on match return',
+      (tester) async {
+        final bridge = _FakeWebYoutubeBridge();
+        await pumpWebPlayer(
+          tester,
+          bridge: bridge,
+          matchId: 'match_ad_vid',
+          youtubeId: 'yt_match',
+          offsetSeconds: 60,
+          matchDurationSeconds: 600,
+        );
+        await emitAndPump(
+          tester,
+          () => bridge.emitState(yt.PlayerState.playing),
+        );
+        final loadsBeforeAd = bridge.loadedVideoIds.length;
+        await emitAndPump(tester, () => bridge.emitVideoId('yt_ad_vid'));
+
+        expect(bridge.showControlsCalls, isEmpty);
+        expect(bridge.loadedVideoIds.length, equals(loadsBeforeAd));
+        expect(find.byKey(const Key('draggable_progress_bar')), findsNothing);
+        expect(
+          find.byKey(const Key('web_youtube_unlock_banner')),
+          findsOneWidget,
+        );
+        expect(
+          find.textContaining('Ad playing — click Skip in YouTube'),
+          findsOneWidget,
+        );
+        expect(find.byKey(const Key('web_buffering_indicator')), findsNothing);
+        expect(find.byKey(const Key('web_player_status_hint')), findsNothing);
+
+        await emitAndPump(tester, () => bridge.emitVideoId('yt_match'));
+        expect(find.byKey(const Key('draggable_progress_bar')), findsOneWidget);
+        expect(
+          find.byKey(const Key('web_youtube_unlock_banner')),
+          findsNothing,
+        );
+        expect(bridge.showControlsCalls, isEmpty);
+      },
+    );
+
+    testWidgets(
+      'shields match progress, duration, and ended state during ad playback',
+      (tester) async {
+        final bridge = _FakeWebYoutubeBridge();
+        await pumpWebPlayer(
+          tester,
+          bridge: bridge,
+          matchId: 'match_ad_shield',
+          youtubeId: 'yt_match',
+          offsetSeconds: 60,
+          matchDurationSeconds: 600,
+        );
+        await emitAndPump(
+          tester,
+          () => bridge.emitState(yt.PlayerState.playing),
+        );
+        await emitAndPump(tester, () => bridge.emitVideoId('yt_ad_vid'));
+        await emitAndPump(
+          tester,
+          () => bridge.emitDuration(const Duration(seconds: 15)),
+        );
+        await emitAndPump(
+          tester,
+          () => bridge.emitPosition(const Duration(seconds: 5)),
+        );
+        await emitAndPump(tester, () => bridge.emitState(yt.PlayerState.ended));
+
+        expect(
+          PlaybackProgressService.instance.getResumePositionSync(
+            matchId: 'match_ad_shield',
+            defaultOffsetSeconds: 60,
+            matchDurationSeconds: 600,
+            youtubeId: 'yt_match',
+          ),
+          equals(60),
+        );
+        expect(
+          find.byKey(const Key('web_youtube_unlock_banner')),
+          findsOneWidget,
+        );
+
+        // Returning to the match videoId clears stale short ad duration immediately.
+        await emitAndPump(tester, () => bridge.emitVideoId('yt_match'));
+        expect(find.byKey(const Key('draggable_progress_bar')), findsOneWidget);
+        expect(
+          find.byKey(const Key('web_youtube_unlock_banner')),
+          findsNothing,
+        );
+      },
+    );
+
+    testWidgets(
+      'keeps ad pass-through active when a position- or duration-detected ad is paused',
+      (tester) async {
+        final bridge = _FakeWebYoutubeBridge();
+        await pumpWebPlayer(
+          tester,
+          bridge: bridge,
+          matchId: 'match_ad_pause',
+          youtubeId: 'yt_match',
+          offsetSeconds: 828,
+          matchDurationSeconds: 1800,
+        );
+        await emitAndPump(
+          tester,
+          () => bridge.emitState(yt.PlayerState.playing),
+        );
+        await emitAndPump(
+          tester,
+          () => bridge.emitDuration(const Duration(seconds: 30)),
+        );
+        expect(
+          find.byKey(const Key('web_youtube_unlock_banner')),
+          findsOneWidget,
+        );
+
+        await emitAndPump(
+          tester,
+          () => bridge.emitState(yt.PlayerState.paused),
+        );
+        expect(
+          find.byKey(const Key('web_youtube_unlock_banner')),
+          findsOneWidget,
+        );
+        expect(find.byKey(const Key('draggable_progress_bar')), findsNothing);
+
+        await emitAndPump(
+          tester,
+          () => bridge.emitDuration(const Duration(seconds: 3600)),
+        );
+        expect(find.byKey(const Key('draggable_progress_bar')), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'pressing Space during paused unlock reload plays instead of re-pausing',
+      (tester) async {
+        final bridge = _FakeWebYoutubeBridge();
+        await pumpWebPlayer(
+          tester,
+          bridge: bridge,
+          matchId: 'match_space_reload',
+          youtubeId: 'yt_space_reload',
+        );
+        await emitAndPump(
+          tester,
+          () => bridge.emitState(yt.PlayerState.playing),
+        );
+        await tester.tap(find.byKey(const Key('web_play_pause_button')));
+        await tester.pump();
+        await tester.tap(find.byKey(const Key('player_diagnostics_badge')));
+        await tester.pump();
+
+        final playBefore = bridge.playCalls;
+        final pauseBefore = bridge.pauseCalls;
+        await tester.sendKeyEvent(LogicalKeyboardKey.space);
+        await tester.pump();
+        await emitAndPump(
+          tester,
+          () => bridge.emitState(yt.PlayerState.playing),
+        );
+
+        expect(bridge.playCalls, equals(playBefore + 1));
+        expect(bridge.pauseCalls, equals(pauseBefore));
+      },
+    );
+
+    testWidgets(
+      'triggers ad pass-through on below-offset position or short duration and auto-restores when match resumes',
+      (tester) async {
+        final bridge = _FakeWebYoutubeBridge();
+        await pumpWebPlayer(
+          tester,
+          bridge: bridge,
+          matchId: 'match_ad_pos',
+          youtubeId: 'yt_match',
+          offsetSeconds: 828,
+          matchDurationSeconds: 1800,
+        );
+        await emitAndPump(
+          tester,
+          () => bridge.emitState(yt.PlayerState.playing),
+        );
+        await emitAndPump(
+          tester,
+          () => bridge.emitPosition(const Duration(seconds: 5)),
+        );
+
+        expect(
+          find.byKey(const Key('web_youtube_unlock_banner')),
+          findsOneWidget,
+        );
+        expect(find.byKey(const Key('draggable_progress_bar')), findsNothing);
+        expect(bridge.showControlsCalls, isEmpty);
+
+        await emitAndPump(
+          tester,
+          () => bridge.emitPosition(const Duration(seconds: 830)),
+        );
+        expect(find.byKey(const Key('draggable_progress_bar')), findsOneWidget);
+        expect(
+          find.byKey(const Key('web_youtube_unlock_banner')),
+          findsNothing,
+        );
+
+        // Short duration triggers pass-through even when videoId stays the same.
+        await emitAndPump(
+          tester,
+          () => bridge.emitDuration(const Duration(seconds: 30)),
+        );
+        expect(
+          find.byKey(const Key('web_youtube_unlock_banner')),
+          findsOneWidget,
+        );
+        await emitAndPump(
+          tester,
+          () => bridge.emitDuration(const Duration(seconds: 3600)),
+        );
+        expect(find.byKey(const Key('draggable_progress_bar')), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Done button dismisses ad pass-through without reloading iframe and stays dismissed across ticks of the same ad',
+      (tester) async {
+        final bridge = _FakeWebYoutubeBridge();
+        await pumpWebPlayer(
+          tester,
+          bridge: bridge,
+          matchId: 'match_ad_done',
+          youtubeId: 'yt_match',
+          offsetSeconds: 60,
+          matchDurationSeconds: 600,
+        );
+        await emitAndPump(
+          tester,
+          () => bridge.emitState(yt.PlayerState.playing),
+        );
+        await emitAndPump(tester, () => bridge.emitVideoId('yt_ad_1'));
+        expect(
+          find.byKey(const Key('web_youtube_unlock_banner')),
+          findsOneWidget,
+        );
+
+        final loadsBeforeDone = bridge.loadedVideoIds.length;
+        await tester.tap(
+          find.byKey(const Key('web_youtube_controls_done_button')),
+        );
+        await tester.pump();
+
+        expect(find.byKey(const Key('draggable_progress_bar')), findsOneWidget);
+        expect(
+          find.byKey(const Key('web_youtube_unlock_banner')),
+          findsNothing,
+        );
+        expect(bridge.showControlsCalls, isEmpty);
+        expect(bridge.loadedVideoIds.length, equals(loadsBeforeDone));
+
+        await emitAndPump(
+          tester,
+          () => bridge.emitPosition(const Duration(seconds: 8)),
+        );
+        expect(find.byKey(const Key('draggable_progress_bar')), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'compact 360x202 fullscreen ad banner clears Back button without overflow',
+      (tester) async {
+        final bridge = _FakeWebYoutubeBridge();
+        await pumpWebPlayer(
+          tester,
+          bridge: bridge,
+          size: const Size(360, 202),
+          isFullscreen: true,
+          matchId: 'match_ad_compact',
+          youtubeId: 'yt_match',
+          offsetSeconds: 60,
+          matchDurationSeconds: 600,
+        );
+        await emitAndPump(
+          tester,
+          () => bridge.emitState(yt.PlayerState.playing),
+        );
+        await emitAndPump(tester, () => bridge.emitVideoId('yt_ad_compact'));
+
+        expect(tester.takeException(), isNull);
+        expect(find.text('Skip ad'), findsOneWidget);
+        final backRect = tester.getRect(
+          find.byKey(const Key('web_back_button')),
+        );
+        final bannerRect = tester.getRect(
+          find.byKey(const Key('web_youtube_unlock_banner')),
+        );
+        expect(backRect.overlaps(bannerRect), isFalse);
+      },
+    );
+
+    testWidgets(
+      'surfaces error banner if YouTube errors during active ad pass-through',
+      (tester) async {
+        final bridge = _FakeWebYoutubeBridge();
+        await pumpWebPlayer(
+          tester,
+          bridge: bridge,
+          matchId: 'match_ad_err',
+          youtubeId: 'yt_match',
+          offsetSeconds: 60,
+          matchDurationSeconds: 600,
+        );
+        await emitAndPump(
+          tester,
+          () => bridge.emitState(yt.PlayerState.playing),
+        );
+        await emitAndPump(tester, () => bridge.emitVideoId('yt_ad_err'));
+        expect(
+          find.byKey(const Key('web_youtube_unlock_banner')),
+          findsOneWidget,
+        );
+
+        await emitAndPump(
+          tester,
+          () => bridge.emitError(yt.YoutubeError.html5Error),
+        );
+        expect(
+          find.byKey(const Key('web_player_error_banner')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('web_youtube_unlock_banner')),
+          findsNothing,
+        );
+      },
+    );
+
+    testWidgets(
+      'ignores pre-seek loading position ticks and resets ad pass-through on match switch',
+      (tester) async {
+        final bridge = _FakeWebYoutubeBridge();
+        await pumpWebPlayer(
+          tester,
+          bridge: bridge,
+          matchId: 'match_ad_seek',
+          youtubeId: 'yt_match',
+          offsetSeconds: 828,
+          matchDurationSeconds: 1800,
+        );
+        await emitAndPump(
+          tester,
+          () => bridge.emitState(yt.PlayerState.buffering),
+        );
+        await emitAndPump(
+          tester,
+          () => bridge.emitPosition(const Duration(seconds: 2)),
+        );
+        expect(
+          find.byKey(const Key('web_youtube_unlock_banner')),
+          findsNothing,
+        );
+
+        await emitAndPump(
+          tester,
+          () => bridge.emitState(yt.PlayerState.playing),
+        );
+        expect(
+          find.byKey(const Key('web_youtube_unlock_banner')),
+          findsNothing,
+        );
+
+        await emitAndPump(tester, () => bridge.emitVideoId('yt_ad_switch'));
+        expect(
+          find.byKey(const Key('web_youtube_unlock_banner')),
+          findsOneWidget,
+        );
+
+        await pumpWebPlayer(
+          tester,
+          bridge: bridge,
+          matchId: 'match_next',
+          youtubeId: 'yt_next',
+          offsetSeconds: 60,
+          matchDurationSeconds: 600,
+        );
+        expect(
+          find.byKey(const Key('web_youtube_unlock_banner')),
+          findsNothing,
+        );
+        expect(find.byKey(const Key('draggable_progress_bar')), findsOneWidget);
       },
     );
   });

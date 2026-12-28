@@ -159,6 +159,127 @@ Uri buildYoutubeWatchUri(String videoId, int offsetSeconds) {
   });
 }
 
+/// Heuristic detector for active YouTube ad playback using signals already
+/// exposed by `youtube_player_iframe` (`videoId`, `duration`, `currentTime`).
+bool isLikelyYoutubeAd({
+  required String? expectedVideoId,
+  required String? activeVideoId,
+  required Duration streamDuration,
+  required Duration? position,
+  required int matchOffsetSeconds,
+  required int? matchDurationSeconds,
+  required bool isPlaying,
+}) {
+  if (expectedVideoId == null || expectedVideoId.isEmpty) return false;
+  final active = activeVideoId?.trim() ?? '';
+  // Signal 1: YouTube switched the active videoId to an ad video.
+  if (active.isNotEmpty && active != expectedVideoId) return true;
+  if (!isPlaying) return false;
+
+  final clampedOffset = matchOffsetSeconds < 0 ? 0 : matchOffsetSeconds;
+  final expectedMinStreamSeconds = clampedOffset + (matchDurationSeconds ?? 0);
+  final durSec = streamDuration.inSeconds;
+  // Signal 2: Short ad duration compared to a full WTT match/stream.
+  if (durSec > 0 && durSec <= 180 && expectedMinStreamSeconds >= 300) {
+    return true;
+  }
+  // Signal 3: Playing timestamp dropped well below the match start offset.
+  if (position != null &&
+      clampedOffset >= 30 &&
+      position.inSeconds < clampedOffset - 15 &&
+      (position.inSeconds <= 180 ||
+          (matchDurationSeconds != null && matchDurationSeconds > 0))) {
+    return true;
+  }
+  return false;
+}
+
+/// Tracks YouTube ad signals and temporary overlay pass-through suppression.
+class WebAdPlaybackTracker {
+  String? _activeVideoId;
+  Duration _reportedDuration = Duration.zero;
+  Duration? _reportedPosition;
+  bool _adDetected = false;
+  bool _suppressed = false;
+
+  bool get isAdDetected => _adDetected;
+  bool get isPassThroughActive => _adDetected && !_suppressed;
+
+  void reset() {
+    _activeVideoId = null;
+    _reportedDuration = Duration.zero;
+    _reportedPosition = null;
+    _adDetected = false;
+    _suppressed = false;
+  }
+
+  void dismissPassThrough() {
+    if (_adDetected) {
+      _suppressed = true;
+    }
+  }
+
+  /// Updates the latest playback signals and returns true if
+  /// [isPassThroughActive] changed.
+  bool update({
+    required String? expectedVideoId,
+    required int matchOffsetSeconds,
+    required int? matchDurationSeconds,
+    required bool isPlaying,
+    String? activeVideoId,
+    Duration? reportedDuration,
+    Duration? reportedPosition,
+  }) {
+    final wasPassThrough = isPassThroughActive;
+    final normalizedId = activeVideoId?.trim() ?? '';
+    if (normalizedId.isNotEmpty) {
+      final wasAdId =
+          _activeVideoId != null &&
+          _activeVideoId!.isNotEmpty &&
+          _activeVideoId != expectedVideoId;
+      if (wasAdId && normalizedId == expectedVideoId) {
+        // Drop stale ad position and short duration so returning to the match
+        // does not keep Signal 2/3 pass-through stuck.
+        _reportedPosition = null;
+        if (_reportedDuration.inSeconds <= 180) {
+          _reportedDuration = Duration.zero;
+        }
+      } else if (normalizedId != _activeVideoId &&
+          normalizedId != expectedVideoId) {
+        _suppressed = false;
+      }
+      _activeVideoId = normalizedId;
+    }
+    if (reportedDuration != null && reportedDuration > Duration.zero) {
+      if (_reportedDuration > Duration.zero &&
+          _reportedDuration.inSeconds <= 180 &&
+          reportedDuration.inSeconds > 180) {
+        _reportedPosition = null;
+      }
+      _reportedDuration = reportedDuration;
+    }
+    if (reportedPosition != null) {
+      _reportedPosition = reportedPosition;
+    }
+
+    // Keep Signal 2/3 sticky while paused once an ad is already active so
+    // pausing an ad never slams our overlay back over YouTube's controls.
+    _adDetected = isLikelyYoutubeAd(
+      expectedVideoId: expectedVideoId,
+      activeVideoId: _activeVideoId,
+      streamDuration: _reportedDuration,
+      position: _reportedPosition,
+      matchOffsetSeconds: matchOffsetSeconds,
+      matchDurationSeconds: matchDurationSeconds,
+      isPlaying: isPlaying || _adDetected,
+    );
+    if (!_adDetected) {
+      _suppressed = false;
+    }
+    return isPassThroughActive != wasPassThrough;
+  }
+}
+
 /// Abstraction over the YouTube IFrame controller so widget tests can drive
 /// playback state, position updates, quality changes, errors, and seeks.
 abstract class WebYoutubeBridge {
@@ -167,6 +288,7 @@ abstract class WebYoutubeBridge {
   Stream<PlayerState> get playerStateStream;
   Stream<Duration> get positionStream;
   Stream<Duration> get durationStream;
+  Stream<String> get videoIdStream;
   Stream<YoutubeError> get errorStream;
   Stream<String?> get playbackQualityStream;
   Stream<String> get rawIframeMessageStream;
@@ -190,12 +312,14 @@ abstract class WebYoutubeBridge {
 class YoutubeValueDelta {
   final PlayerState? state;
   final Duration? duration;
+  final String? videoId;
   final YoutubeError? error;
   final String? playbackQuality;
 
   const YoutubeValueDelta({
     this.state,
     this.duration,
+    this.videoId,
     this.error,
     this.playbackQuality,
   });
@@ -203,6 +327,7 @@ class YoutubeValueDelta {
   bool get isEmpty =>
       state == null &&
       duration == null &&
+      videoId == null &&
       error == null &&
       playbackQuality == null;
 }
@@ -212,6 +337,7 @@ class YoutubeValueDelta {
 /// never replayed onto the next video, while genuine repeat errors still fire.
 class YoutubeValueFilter {
   String? _expectedVideoId;
+  String? _previousVideoId;
   bool _awaitingNewVideo = false;
   bool _awaitingQuality = false;
   PlayerState? _lastState;
@@ -222,6 +348,7 @@ class YoutubeValueFilter {
 
   void onLoadVideo(String videoId, {required YoutubePlayerValue currentValue}) {
     _expectedVideoId = videoId;
+    _previousVideoId = currentValue.metaData.videoId;
     _awaitingNewVideo = true;
     _awaitingQuality = true;
     _lastState = currentValue.playerState;
@@ -235,13 +362,24 @@ class YoutubeValueFilter {
     final videoId = value.metaData.videoId;
     final matchesExpected =
         _expectedVideoId != null && videoId == _expectedVideoId;
+    final isStalePreviousVideo =
+        _previousVideoId != null &&
+        _previousVideoId!.isNotEmpty &&
+        _previousVideoId != _expectedVideoId &&
+        videoId == _previousVideoId;
+    final isAdVideo =
+        videoId.isNotEmpty &&
+        _expectedVideoId != null &&
+        videoId != _expectedVideoId &&
+        !isStalePreviousVideo;
     final isPrePlayNewState =
         videoId.isEmpty &&
         (value.playerState == PlayerState.unStarted ||
             value.playerState == PlayerState.buffering ||
             value.playerState == PlayerState.cued);
     final wasAwaiting = _awaitingNewVideo;
-    if (_awaitingNewVideo && (matchesExpected || isPrePlayNewState)) {
+    if (_awaitingNewVideo &&
+        (matchesExpected || isPrePlayNewState || isAdVideo)) {
       _awaitingNewVideo = false;
     }
 
@@ -254,15 +392,23 @@ class YoutubeValueFilter {
     if (!isStaleTerminalOrPlay &&
         (value.playerState != _lastState ||
             (wasAwaiting &&
-                matchesExpected &&
+                (matchesExpected || isAdVideo) &&
                 value.playerState == PlayerState.playing))) {
       stateOut = value.playerState;
     }
 
     Duration? durationOut;
     if (value.metaData.duration != _lastDuration &&
-        (!_awaitingNewVideo || matchesExpected)) {
+        (!_awaitingNewVideo || matchesExpected || isAdVideo)) {
       durationOut = value.metaData.duration;
+    }
+
+    String? videoIdOut;
+    if (videoId.isNotEmpty &&
+        !isStalePreviousVideo &&
+        (videoId != _lastVideoId ||
+            (wasAwaiting && (matchesExpected || isAdVideo)))) {
+      videoIdOut = videoId;
     }
 
     final sameMetaAndState =
@@ -305,6 +451,7 @@ class YoutubeValueFilter {
     return YoutubeValueDelta(
       state: stateOut,
       duration: durationOut,
+      videoId: videoIdOut,
       error: errorOut,
       playbackQuality: qualityOut,
     );
@@ -325,6 +472,8 @@ class YoutubeIframeBridge implements WebYoutubeBridge {
       StreamController<Duration>.broadcast();
   final StreamController<Duration> _durationController =
       StreamController<Duration>.broadcast();
+  final StreamController<String> _videoIdController =
+      StreamController<String>.broadcast();
   final StreamController<YoutubeError> _errorController =
       StreamController<YoutubeError>.broadcast();
   final StreamController<String?> _qualityController =
@@ -354,11 +503,16 @@ class YoutubeIframeBridge implements WebYoutubeBridge {
     _valueSub = _controller.listen(
       (value) {
         final delta = _filter.process(value);
-        if (delta.state != null && !_stateController.isClosed) {
-          _stateController.add(delta.state!);
+        // Emit videoId and duration before state so single-delta ad updates
+        // classify the ad before _onPlayerStateChanged reacts to playing/ended.
+        if (delta.videoId != null && !_videoIdController.isClosed) {
+          _videoIdController.add(delta.videoId!);
         }
         if (delta.duration != null && !_durationController.isClosed) {
           _durationController.add(delta.duration!);
+        }
+        if (delta.state != null && !_stateController.isClosed) {
+          _stateController.add(delta.state!);
         }
         if (delta.error != null && !_errorController.isClosed) {
           _errorController.add(delta.error!);
@@ -425,6 +579,9 @@ class YoutubeIframeBridge implements WebYoutubeBridge {
   Stream<Duration> get durationStream => _durationController.stream;
 
   @override
+  Stream<String> get videoIdStream => _videoIdController.stream;
+
+  @override
   Stream<YoutubeError> get errorStream => _errorController.stream;
 
   @override
@@ -489,6 +646,7 @@ class YoutubeIframeBridge implements WebYoutubeBridge {
     _stateController.close();
     _positionController.close();
     _durationController.close();
+    _videoIdController.close();
     _errorController.close();
     _qualityController.close();
     _closeController(_controller);

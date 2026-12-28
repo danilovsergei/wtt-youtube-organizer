@@ -161,6 +161,8 @@ class WebYoutubeUnlockBanner extends StatelessWidget {
   final String qualityLabel;
   final bool hasBackButton;
   final String? promptText;
+  final String? compactPromptText;
+  final String? doneTooltip;
   final VoidCallback onDone;
 
   const WebYoutubeUnlockBanner({
@@ -169,6 +171,8 @@ class WebYoutubeUnlockBanner extends StatelessWidget {
     required this.qualityLabel,
     this.hasBackButton = false,
     this.promptText,
+    this.compactPromptText,
+    this.doneTooltip,
     required this.onDone,
   });
 
@@ -218,21 +222,26 @@ class WebYoutubeUnlockBanner extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(width: 8),
-                ] else if (promptText == null) ...[
-                  const Flexible(
+                ] else if (compactPromptText != null || promptText == null) ...[
+                  Flexible(
                     child: Text(
-                      'Done reloads',
+                      compactPromptText ?? 'Done reloads',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(color: Colors.white70, fontSize: 10),
+                      style: const TextStyle(
+                        color: Colors.white70,
+                        fontSize: 10,
+                      ),
                     ),
                   ),
                   const SizedBox(width: 6),
                 ],
                 Tooltip(
-                  message: promptText != null
-                      ? 'Click Done to return to error banner'
-                      : 'Click Done to hide YouTube controls (reloads player)',
+                  message:
+                      doneTooltip ??
+                      (promptText != null
+                          ? 'Click Done to return to error banner'
+                          : 'Click Done to hide YouTube controls (reloads player)'),
                   child: ElevatedButton.icon(
                     key: const Key('web_youtube_controls_done_button'),
                     onPressed: onDone,
