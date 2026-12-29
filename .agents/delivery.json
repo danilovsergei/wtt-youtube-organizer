@@ -69,13 +69,13 @@
     {
       "name": "frontend",
       "match": "^frontend/",
-      "command": "cd frontend && /home/geonix/Build/flutter/bin/flutter test test/unit/ test/widgets/ test/f5_refresh_test.dart",
+      "command": "./scripts/ram_guard.sh wait-ram --test --label frontend-tests && TEST_JOBS=\"$(./scripts/ram_guard.sh calc-jobs --test)\" && cd frontend && /home/geonix/Build/flutter/bin/flutter test --concurrency=\"$TEST_JOBS\" test/unit/ test/widgets/ test/f5_refresh_test.dart",
       "pre_commit_command": "./frontend/verify_ui.sh && ./frontend/verify_android_vm.sh"
     },
     {
       "name": "wtt_server",
       "match": "^wtt_server/",
-      "command": "cd wtt_server && /home/geonix/Build/flutter/bin/dart test"
+      "command": "./scripts/ram_guard.sh wait-ram --test --label wtt_server-tests && TEST_JOBS=\"$(./scripts/ram_guard.sh calc-jobs --test)\" && cd wtt_server && /home/geonix/Build/flutter/bin/dart test --concurrency=\"$TEST_JOBS\""
     },
     {
       "name": "go",
@@ -91,6 +91,11 @@
       "name": "wtt_server_app",
       "match": "^wtt_server_app/",
       "command": "cd wtt_server_app && /home/geonix/Build/flutter/bin/flutter analyze --no-fatal-infos && (test ! -d test || /home/geonix/Build/flutter/bin/flutter test)"
+    },
+    {
+      "name": "ram_guard",
+      "match": "^(scripts/ram_guard.*\\.sh|verify_all\\.sh|build\\.sh|frontend/(build_|verify_).*\\.sh|wtt_server/deploy_local\\.sh|wtt_server_app/build_server\\.sh|cmd/verify_go\\.sh|florence_extractor/verify_ml\\.sh)$",
+      "command": "./scripts/ram_guard_test.sh"
     }
   ]
 }

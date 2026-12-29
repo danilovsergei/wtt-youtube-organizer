@@ -4,6 +4,9 @@ set -euo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$DIR"
 
+source "$DIR/../scripts/ram_guard.sh"
+wtt_acquire_heavy_lock "deploy_local"
+
 DART_BIN="dart"
 if [[ -x "/home/geonix/Build/flutter/bin/dart" ]]; then
   DART_BIN="/home/geonix/Build/flutter/bin/dart"
@@ -17,9 +20,13 @@ echo "📡 [WTT SERVER DEPLOY] Testing, Compiling & Restarting"
 echo "=================================================="
 
 echo "🧪 1/4: Running wtt_server unit tests..."
-"$DART_BIN" test
+wtt_wait_for_ram --test --label wtt_server_test
+TEST_JOBS="$(wtt_calc_jobs --test)"
+echo "🧠 [RAM_GUARD] deploy_local tests: MemAvailable=$(wtt_available_ram_mb)MB, TEST_JOBS=$TEST_JOBS"
+"$DART_BIN" test --concurrency="$TEST_JOBS"
 
 echo "🔨 2/4: Compiling AOT binary..."
+wtt_wait_for_ram --build --label wtt_server_compile
 mkdir -p "$(dirname "$TARGET_BIN")"
 "$DART_BIN" compile exe bin/main.dart -o "$STAGING_BIN"
 mv "$STAGING_BIN" "$TARGET_BIN"

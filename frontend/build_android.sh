@@ -10,6 +10,8 @@ if [ -x "/home/geonix/Build/flutter/bin/flutter" ]; then
 fi
 
 ROOT_DIR="$(dirname "$DIR")"
+source "$ROOT_DIR/scripts/ram_guard.sh"
+wtt_acquire_heavy_lock "build_android"
 FLAVOR="github"
 BUILD_FORMAT="apk"
 TARGET_ABI=""
@@ -153,6 +155,9 @@ if [ -f "$DIR/.env" ]; then
         BUILD_ARGS+=("--dart-define=SUPABASE_OAUTH_CLIENT_ID=$SUPABASE_OAUTH_CLIENT_ID")
     fi
 fi
+
+wtt_wait_for_ram --build --label build_android
+wtt_configure_gradle_env
 
 "$FLUTTER_BIN" build "${BUILD_ARGS[@]}"
 

@@ -10,6 +10,10 @@ mkdir -p "$ROOT_DIR/bin"
 echo "{\"build_number\": \"$BUILD_TIMESTAMP\", \"git_commit\": \"$GIT_COMMIT\", \"timestamp\": $BUILD_TIMESTAMP}" > "$ROOT_DIR/bin/.server_build_version.json"
 
 echo "🤖 [SERVER BUILD] Building WTT Server APK (versionCode: $BUILD_TIMESTAMP)"
+source "$ROOT_DIR/scripts/ram_guard.sh"
+wtt_acquire_heavy_lock "build_server"
+wtt_wait_for_ram --build --label build_server
+wtt_configure_gradle_env
 cd "$DIR"
 /home/geonix/Build/flutter/bin/flutter build apk --release \
     --build-name="1.0.0" \

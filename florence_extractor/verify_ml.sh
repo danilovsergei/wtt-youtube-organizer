@@ -4,6 +4,11 @@ set -e
 DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 cd "$DIR"
 
+source "$DIR/../scripts/ram_guard.sh"
+wtt_acquire_heavy_lock "verify_ml"
+wtt_wait_for_ram --test --label verify_ml
+echo "🧠 [RAM_GUARD] verify_ml: MemAvailable=$(wtt_available_ram_mb)MB"
+
 WATCHDOG_TIMEOUT="120s"
 
 run_with_watchdog() {

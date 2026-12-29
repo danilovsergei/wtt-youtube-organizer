@@ -4,6 +4,9 @@ set -e
 DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 cd "$DIR"
 
+source "$DIR/../scripts/ram_guard.sh"
+wtt_acquire_heavy_lock "verify_android_vm"
+
 FLUTTER_BIN="flutter"
 if [ -x "/home/geonix/Build/flutter/bin/flutter" ]; then
     FLUTTER_BIN="/home/geonix/Build/flutter/bin/flutter"
@@ -19,7 +22,7 @@ DEVICE=$("$ADB_BIN" devices | awk '$1 ~ /^emulator-[0-9]+$/ && $2 == "device" {p
 
 if [ -z "$DEVICE" ]; then
     echo "⚠️ No running Android emulator found. Attempting to start Android_TV_1080p..."
-    nohup /home/geonix/Android/sdk/emulator/emulator -avd Android_TV_1080p -no-window -no-audio -no-boot-anim -gpu swiftshader >/tmp/emulator_tv_precommit.log 2>&1 </dev/null &
+    nohup /home/geonix/Android/sdk/emulator/emulator -avd Android_TV_1080p -no-window -no-audio -no-boot-anim -gpu swiftshader >/tmp/emulator_tv_precommit.log 2>&1 </dev/null 200>&- &
     STARTED_EMULATOR=1
     for _ in $(seq 1 90); do
         DEVICE=$("$ADB_BIN" devices | awk '$1 ~ /^emulator-[0-9]+$/ && $2 == "device" {print $1}' | tail -n 1)
@@ -61,6 +64,8 @@ for p in glob.glob("/home/geonix/.pub-cache/hosted/pub.dev/media_kit-*/lib/src/p
 PYEOF
 
 echo "=================================================="
+wtt_wait_for_ram --build --label verify_android_vm
+wtt_configure_gradle_env
 "$ADB_BIN" -s "$DEVICE" push /home/geonix/Build/wtt-youtube-organizer/frontend/test/assets/test_video.mp4 /data/local/tmp/test_video.mp4 2>/dev/null || true
 "$ADB_BIN" -s "$DEVICE" push /home/geonix/Build/wtt-youtube-organizer/frontend/test/assets/test_audio1.mp4 /data/local/tmp/test_audio1.mp4 2>/dev/null || true
 "$ADB_BIN" -s "$DEVICE" push /home/geonix/Build/wtt-youtube-organizer/frontend/test/assets/test_audio2.mp4 /data/local/tmp/test_audio2.mp4 2>/dev/null || true

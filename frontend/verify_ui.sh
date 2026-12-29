@@ -4,6 +4,9 @@ set -e
 DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 cd "$DIR"
 
+source "$DIR/../scripts/ram_guard.sh"
+wtt_acquire_heavy_lock "verify_ui"
+
 # Resolve flutter executable
 FLUTTER_BIN="flutter"
 if [ -x "/home/geonix/Build/flutter/bin/flutter" ]; then
@@ -53,13 +56,21 @@ fi
 
 run_with_watchdog "🔍 1/4: Analyzing Dart code (lib/)..." $FLUTTER_BIN analyze lib/ --no-fatal-infos
 
-run_with_watchdog "🧪 2/4: Running Unit Tests..." $FLUTTER_BIN test test/unit/
+wtt_wait_for_ram --test --label verify_ui_tests
+TEST_JOBS="$(wtt_calc_jobs --test)"
+echo "🧠 [RAM_GUARD] verify_ui tests: MemAvailable=$(wtt_available_ram_mb)MB, TEST_JOBS=$TEST_JOBS"
 
-run_with_watchdog "📱 3/4: Running Responsive & Widget Tests..." $FLUTTER_BIN test test/widgets/ test/f5_refresh_test.dart
+run_with_watchdog "🧪 2/4: Running Unit Tests..." $FLUTTER_BIN test --concurrency="$TEST_JOBS" test/unit/
 
-run_with_watchdog "📡 4/4: Running WTT Streaming Server Unit Tests..." bash -c "cd '$DIR/../wtt_server' && /home/geonix/Build/flutter/bin/dart test"
+run_with_watchdog "📱 3/4: Running Responsive & Widget Tests..." $FLUTTER_BIN test --concurrency="$TEST_JOBS" test/widgets/ test/f5_refresh_test.dart
+
+run_with_watchdog "📡 4/4: Running WTT Streaming Server Unit Tests..." bash -c "cd '$DIR/../wtt_server' && /home/geonix/Build/flutter/bin/dart test --concurrency='$TEST_JOBS'"
 
 if [ "${1:-}" != "--no-e2e" ]; then
+    wtt_wait_for_ram --test --label verify_ui_e2e
+    CMAKE_BUILD_PARALLEL_LEVEL="$(wtt_calc_jobs --build)"
+    export CMAKE_BUILD_PARALLEL_LEVEL
+    echo "🧠 [RAM_GUARD] verify_ui E2E: MemAvailable=$(wtt_available_ram_mb)MB, CMAKE_BUILD_PARALLEL_LEVEL=$CMAKE_BUILD_PARALLEL_LEVEL"
     export PATH="/usr/lib/llvm/22/bin:$PATH"
     export DISPLAY="${DISPLAY:-:0}"
     export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}"
@@ -92,7 +103,7 @@ if [ "${1:-}" != "--no-e2e" ]; then
     if command -v docker >/dev/null 2>&1 && docker image inspect flutter_linux_builder >/dev/null 2>&1; then
         WESTON_XDG="/tmp/wtt_weston_xdg_$$"
         mkdir -p "$WESTON_XDG" && chmod 700 "$WESTON_XDG"
-        WESTON_CID=$(docker run -d --rm -u "$(id -u):$(id -g)" -e XDG_RUNTIME_DIR=/tmp/xdg -v "$WESTON_XDG:/tmp/xdg" flutter_linux_builder weston --backend=headless-backend.so --socket=wayland-0 --width=1920 --height=1080)
+        WESTON_CID=$(docker run -d --rm --memory=1g -u "$(id -u):$(id -g)" -e XDG_RUNTIME_DIR=/tmp/xdg -v "$WESTON_XDG:/tmp/xdg" flutter_linux_builder weston --backend=headless-backend.so --socket=wayland-0 --width=1920 --height=1080 200>&-)
         for _ in $(seq 1 25); do
             [ -S "$WESTON_XDG/wayland-0" ] && break
             sleep 0.2

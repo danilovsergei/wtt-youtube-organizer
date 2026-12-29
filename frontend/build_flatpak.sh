@@ -4,6 +4,9 @@ set -e
 DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 cd "$DIR"
 
+source "$DIR/../scripts/ram_guard.sh"
+wtt_acquire_heavy_lock "build_flatpak"
+
 DART_DEFINES=""
 if [ -f "$DIR/.env" ]; then
     set -a
@@ -18,8 +21,11 @@ BUILD_TIMESTAMP="$(date +%s)"
 GIT_COMMIT="$(git rev-parse --short HEAD 2>/dev/null || echo '')"
 DART_DEFINES="$DART_DEFINES --build-name=1.0.0 --build-number=$BUILD_TIMESTAMP --dart-define=BUILD_TIMESTAMP=$BUILD_TIMESTAMP --dart-define=GIT_COMMIT=$GIT_COMMIT" 
 
-echo "🔨 Compiling pure Flutter binary via Docker..."
-docker run --rm -v "$(pwd)":/app -w /app flutter_linux_builder bash -c "
+wtt_wait_for_ram --build --label build_flatpak_docker
+BUILD_JOBS="$(wtt_calc_jobs --build)"
+DOCKER_MEM_MB="$(wtt_calc_docker_mem_mb)"
+echo "🔨 Compiling pure Flutter binary via Docker (RAM-aware: BUILD_JOBS=$BUILD_JOBS, DOCKER_MEM=${DOCKER_MEM_MB}m)..."
+docker run --rm --memory="${DOCKER_MEM_MB}m" -e CMAKE_BUILD_PARALLEL_LEVEL="$BUILD_JOBS" -v "$(pwd)":/app -w /app flutter_linux_builder bash -c "
     git config --global --add safe.directory /app &&
     flutter clean &&
     flutter pub get &&
@@ -27,8 +33,10 @@ docker run --rm -v "$(pwd)":/app -w /app flutter_linux_builder bash -c "
     chown -R 1000:1000 /app
 "
 
-echo "🔨 Running flatpak-builder using standard io.github.danilovsergei.wtt.json manifest..."
-flatpak-builder build-dir io.github.danilovsergei.wtt.json --force-clean --disable-rofiles-fuse --repo=repo
+wtt_wait_for_ram --build --label flatpak_builder
+BUILD_JOBS="$(wtt_calc_jobs --build)"
+echo "🔨 Running flatpak-builder using standard io.github.danilovsergei.wtt.json manifest (jobs=$BUILD_JOBS)..."
+flatpak-builder --jobs="$BUILD_JOBS" build-dir io.github.danilovsergei.wtt.json --force-clean --disable-rofiles-fuse --repo=repo
 
 echo "🛡️ REGRESSION GATE: Verifying Deno and yt-dlp integration inside Flatpak sandbox..."
 flatpak-builder --run build-dir io.github.danilovsergei.wtt.json /app/bin/deno --version

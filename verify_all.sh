@@ -31,6 +31,10 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+source "$REPO_ROOT/scripts/ram_guard.sh"
+wtt_acquire_heavy_lock "verify_all"
+echo "🧠 [RAM_GUARD] MemAvailable=$(wtt_available_ram_mb)MB, TEST_JOBS=$(wtt_calc_jobs --test)"
+
 python3 -u - "$REPO_ROOT" "$SELECTED_SUITE" <<'PYEOF'
 import json
 from pathlib import Path
