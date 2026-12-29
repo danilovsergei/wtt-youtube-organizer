@@ -404,6 +404,79 @@ void main() {
       }
     });
 
+    test('GET /api/updates/latest never serves Play-flavor or debug-variant APKs to GitHub clients', () async {
+      final tempDir = Directory.systemTemp.createTempSync('wtt_updates_play_');
+      final feedServer = WttStreamingServer(
+        httpPort: 18132,
+        udpPort: 18133,
+        binDirsOverride: [tempDir.path],
+      );
+      try {
+        final now = DateTime.now();
+        final earlier = now.subtract(const Duration(minutes: 10));
+
+        final releaseFile = File('${tempDir.path}/wtt-organizer-release.apk')..writeAsBytesSync([1]);
+        releaseFile.setLastModifiedSync(earlier);
+        File('${tempDir.path}/.wtt-organizer-release.apk.version.json').writeAsStringSync(jsonEncode({
+          'build_number': '1797062400',
+          'git_commit': 'gh0001',
+          'flavor': 'github',
+          'timestamp': 1797062400,
+          'apk': 'wtt-organizer-release.apk',
+        }));
+
+        final pixel9File = File('${tempDir.path}/wtt-organizer-pixel9.apk')..writeAsBytesSync([2]);
+        pixel9File.setLastModifiedSync(earlier);
+        File('${tempDir.path}/.wtt-organizer-pixel9.apk.version.json').writeAsStringSync(jsonEncode({
+          'build_number': '1797062500',
+          'git_commit': 'gh0002',
+          'flavor': 'github',
+          'timestamp': 1797062500,
+          'apk': 'wtt-organizer-pixel9.apk',
+        }));
+
+        for (final entry in const [
+          ('wtt-organizer-play.apk', 'play'),
+          ('wtt-organizer-play-pixel9.apk', 'play'),
+          ('wtt-organizer-play-tv.apk', 'play'),
+          ('wtt-organizer-pixel9-debug.apk', 'github'),
+        ]) {
+          final f = File('${tempDir.path}/${entry.$1}')..writeAsBytesSync([9]);
+          f.setLastModifiedSync(now);
+          File('${tempDir.path}/.${entry.$1}.version.json').writeAsStringSync(jsonEncode({
+            'build_number': '1799999999',
+            'git_commit': 'bad999',
+            'flavor': entry.$2,
+            'timestamp': 1799999999,
+            'apk': entry.$1,
+          }));
+        }
+
+        await feedServer.start();
+        final client = HttpClient();
+        try {
+          for (final c in const [
+            ('', 'wtt-organizer-release.apk'),
+            ('?abi=arm64-v8a', 'wtt-organizer-pixel9.apk'),
+            ('?target=tv', 'wtt-organizer-release.apk'),
+          ]) {
+            final req = await client.getUrl(Uri.parse('http://127.0.0.1:18132/api/updates/latest${c.$1}'));
+            final resp = await req.close();
+            final json = jsonDecode(await resp.transform(utf8.decoder).join()) as Map<String, dynamic>;
+            expect(resp.statusCode, equals(HttpStatus.ok));
+            expect(json['download_url'], endsWith('/download/${c.$2}'));
+            expect(json['download_url'], isNot(contains('-play')));
+            expect(json['download_url'], isNot(contains('debug')));
+          }
+        } finally {
+          client.close();
+        }
+      } finally {
+        await feedServer.stop();
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      }
+    });
+
     test('WttStreamingServer.buildYtDlpArgs omits --cookies when cookiesPath is null and includes --cookies when provided', () {
       final cookieless = WttStreamingServer.buildYtDlpArgs(
         'abc123',

@@ -15,29 +15,50 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    buildFeatures {
+        buildConfig = true
+    }
+
     defaultConfig {
-        applicationId = "io.github.danilovsergei.wtt"
         minSdk = 24
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
 
         val targetPlatform = project.findProperty("target-platform") as? String
-        if (targetPlatform == "android-arm64") {
-            ndk {
-                abiFilters.clear()
-                abiFilters.add("arm64-v8a")
+        if (!targetPlatform.isNullOrBlank()) {
+            val mappedAbis = targetPlatform
+                .split(",")
+                .mapNotNull {
+                    when (it.trim()) {
+                        "android-arm64" -> "arm64-v8a"
+                        "android-arm" -> "armeabi-v7a"
+                        "android-x64" -> "x86_64"
+                        else -> null
+                    }
+                }
+            if (mappedAbis.isNotEmpty()) {
+                ndk {
+                    abiFilters.clear()
+                    abiFilters.addAll(mappedAbis)
+                }
             }
-        } else if (targetPlatform == "android-arm") {
-            ndk {
-                abiFilters.clear()
-                abiFilters.add("armeabi-v7a")
-            }
-        } else if (targetPlatform == "android-x64") {
-            ndk {
-                abiFilters.clear()
-                abiFilters.add("x86_64")
-            }
+        }
+    }
+
+    flavorDimensions += "distribution"
+    productFlavors {
+        create("play") {
+            dimension = "distribution"
+            applicationId = "io.github.danilovsergei.wtt"
+            manifestPlaceholders["appName"] = "TT Match Organizer"
+            buildConfigField("boolean", "ALLOW_SIDELOAD", "false")
+        }
+        create("github") {
+            dimension = "distribution"
+            applicationId = "io.github.danilovsergei.wtt.github"
+            manifestPlaceholders["appName"] = "TT Organizer Hosted"
+            buildConfigField("boolean", "ALLOW_SIDELOAD", "true")
         }
     }
 
@@ -45,6 +66,21 @@ android {
         release {
             signingConfig = signingConfigs.getByName("debug")
         }
+    }
+}
+
+androidComponents {
+    onVariants(selector().withFlavor("distribution" to "play")) { variant ->
+        variant.packaging.jniLibs.excludes.addAll(
+            listOf(
+                "**/libmpv.so",
+                "**/libav*.so",
+                "**/libsw*.so",
+                "**/libmediakitandroidhelper.so",
+                "**/libplayer.so",
+                "**/libc++_shared.so",
+            )
+        )
     }
 }
 

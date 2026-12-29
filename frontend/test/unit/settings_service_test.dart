@@ -232,4 +232,49 @@ void main() {
       expect(await service.loadSelectedTournamentTypeNames(), isEmpty);
     });
   });
+
+  group('SettingsService Android WebView & stream proxy defaults', () {
+    late SettingsService service;
+    late File tempFile;
+
+    setUp(() {
+      service = SettingsService.instance;
+      final tempDir = Directory.systemTemp.createTempSync('settings_proxy_test_');
+      tempFile = File('${tempDir.path}/settings.json');
+      service.customSettingsPath = tempFile.path;
+      service.webStorageOverride = null;
+    });
+
+    tearDown(() {
+      if (tempFile.parent.existsSync()) {
+        tempFile.parent.deleteSync(recursive: true);
+      }
+      service.customSettingsPath = null;
+    });
+
+    test('loadStreamProxyEnabled honors defaultValue and persists overrides across cache reset', () async {
+      expect(await service.loadStreamProxyEnabled(defaultValue: false), isFalse);
+      expect(await service.loadStreamProxyEnabled(defaultValue: true), isTrue);
+
+      await service.saveStreamProxyEnabled(true);
+      service.customSettingsPath = tempFile.path;
+      expect(await service.loadStreamProxyEnabled(defaultValue: false), isTrue);
+
+      await service.saveStreamProxyEnabled(false);
+      service.customSettingsPath = tempFile.path;
+      expect(await service.loadStreamProxyEnabled(defaultValue: true), isFalse);
+    });
+
+    test('android iframe preferred quality defaults to best, trims/lowercases, and persists across cache reset', () async {
+      expect(service.getSynchronousAndroidIframePreferredQuality(), 'best');
+      expect(await service.loadAndroidIframePreferredQuality(), 'best');
+
+      await service.saveAndroidIframePreferredQuality('  HD1080  ');
+      expect(service.getSynchronousAndroidIframePreferredQuality(), 'hd1080');
+
+      service.customSettingsPath = tempFile.path;
+      expect(await service.loadAndroidIframePreferredQuality(), 'hd1080');
+      expect(service.getSynchronousAndroidIframePreferredQuality(), 'hd1080');
+    });
+  });
 }

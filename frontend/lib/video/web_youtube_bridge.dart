@@ -98,6 +98,14 @@ WebYoutubeErrorInfo describeWebYoutubeError(
   final effectiveCode = isKnownError
       ? (error.code > 0 ? error.code : validRaw)
       : validRaw;
+  if (!isKnownError && effectiveCode == 152) {
+    return const WebYoutubeErrorInfo(
+      title: 'YouTube embed error (Error 152)',
+      hint:
+          'YouTube rejected embedded playback for this video or client origin. Try Retry, Show YouTube to inspect the code, or Open on YouTube.',
+      code: 152,
+    );
+  }
   if (!isKnownError && effectiveCode == 153) {
     return const WebYoutubeErrorInfo(
       title: 'YouTube embed configuration error (Error 153)',
@@ -201,6 +209,7 @@ class WebAdPlaybackTracker {
   Duration? _reportedPosition;
   bool _adDetected = false;
   bool _suppressed = false;
+  bool? _directAdShowing;
 
   bool get isAdDetected => _adDetected;
   bool get isPassThroughActive => _adDetected && !_suppressed;
@@ -211,6 +220,20 @@ class WebAdPlaybackTracker {
     _reportedPosition = null;
     _adDetected = false;
     _suppressed = false;
+    _directAdShowing = null;
+  }
+
+  /// Applies an authoritative ad-state signal (e.g., from YouTube's DOM
+  /// `#movie_player` `ad-showing` class) and returns true if
+  /// [isPassThroughActive] changed.
+  bool setDirectAdState(bool isAd) {
+    final wasPassThrough = isPassThroughActive;
+    _directAdShowing = isAd;
+    _adDetected = isAd;
+    if (!isAd) {
+      _suppressed = false;
+    }
+    return isPassThroughActive != wasPassThrough;
   }
 
   void dismissPassThrough() {
@@ -262,22 +285,38 @@ class WebAdPlaybackTracker {
       _reportedPosition = reportedPosition;
     }
 
-    // Keep Signal 2/3 sticky while paused once an ad is already active so
-    // pausing an ad never slams our overlay back over YouTube's controls.
-    _adDetected = isLikelyYoutubeAd(
-      expectedVideoId: expectedVideoId,
-      activeVideoId: _activeVideoId,
-      streamDuration: _reportedDuration,
-      position: _reportedPosition,
-      matchOffsetSeconds: matchOffsetSeconds,
-      matchDurationSeconds: matchDurationSeconds,
-      isPlaying: isPlaying || _adDetected,
-    );
+    // Keep authoritative DOM ad detection from fighting playback heuristics.
+    if (_directAdShowing != null) {
+      _adDetected = _directAdShowing!;
+    } else {
+      // Keep Signal 2/3 sticky while paused once an ad is already active so
+      // pausing an ad never slams our overlay back over YouTube's controls.
+      _adDetected = isLikelyYoutubeAd(
+        expectedVideoId: expectedVideoId,
+        activeVideoId: _activeVideoId,
+        streamDuration: _reportedDuration,
+        position: _reportedPosition,
+        matchOffsetSeconds: matchOffsetSeconds,
+        matchDurationSeconds: matchDurationSeconds,
+        isPlaying: isPlaying || _adDetected,
+      );
+    }
     if (!_adDetected) {
       _suppressed = false;
     }
     return isPassThroughActive != wasPassThrough;
   }
+}
+
+/// Extended bridge capability exposed when the host WebView runs directly
+/// inside `youtube.com/embed` (Android), enabling native quality selection,
+/// exact `ad-showing` detection, and in-place match switching.
+abstract class DirectYoutubeControlBridge implements WebYoutubeBridge {
+  Stream<List<String>> get availableQualitiesStream;
+  Stream<bool> get adStateStream;
+  List<String> get availableQualities;
+  String get preferredQuality;
+  Future<void> setPreferredQuality(String quality);
 }
 
 /// Abstraction over the YouTube IFrame controller so widget tests can drive
@@ -489,6 +528,11 @@ class YoutubeIframeBridge implements WebYoutubeBridge {
     _controllerKey = 'wtt_${_nextControllerKey++}';
     _controller = YoutubePlayerController(
       key: _controllerKey,
+      onWebResourceError: (error) => LogService.instance.log(
+        '[WTT_WEB_PLAYER] webview_error mainFrame=${error.isForMainFrame} '
+        'type=${error.errorType} code=${error.errorCode} '
+        'desc=${error.description} url=${error.url}',
+      ),
       params: YoutubePlayerParams(
         showControls: showControls,
         showFullscreenButton: false,
@@ -635,8 +679,12 @@ class YoutubeIframeBridge implements WebYoutubeBridge {
   Future<void> setVolume(int volume) => _controller.setVolume(volume);
 
   @override
-  Widget buildPlayer(BuildContext context) =>
-      YoutubePlayer(key: ValueKey(_controllerKey), controller: _controller);
+  Widget buildPlayer(BuildContext context) => YoutubePlayer(
+    key: ValueKey(_controllerKey),
+    controller: _controller,
+    enableFullScreenOnVerticalDrag: false,
+    backgroundColor: Colors.black,
+  );
 
   @override
   void dispose() {

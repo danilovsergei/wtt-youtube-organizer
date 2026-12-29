@@ -40,7 +40,9 @@ Future<void> main([List<String>? args]) async {
   PaintingBinding.instance.imageCache.maximumSizeBytes = 15 * 1024 * 1024;
   PaintingBinding.instance.imageCache.maximumSize = 30;
   if (!kIsWeb) {
-    MediaKit.ensureInitialized();
+    if (!isPlayStoreBuildRuntime()) {
+      MediaKit.ensureInitialized();
+    }
     if (Platform.isLinux || Platform.isWindows || Platform.isMacOS) {
       await windowManager.ensureInitialized();
       WindowOptions windowOptions = const WindowOptions(
@@ -68,13 +70,15 @@ Future<void> main([List<String>? args]) async {
   await PlaybackProgressService.instance.loadProgress();
   await UserDatabaseSyncService.instance.initialize();
   unawaited(StreamPolicyService.instance.initialize());
-  unawaited(ProxyDiscoveryService.instance.initialize());
-  if (!kIsWeb && Platform.isAndroid && YtDlpService.instance is AndroidYtDlpService) {
-    (YtDlpService.instance as AndroidYtDlpService).updateYtDlp().then((status) {
-      debugPrint('Chaquopy yt-dlp auto-update: $status');
-    }).catchError((e) {
-      debugPrint('Chaquopy yt-dlp auto-update error: $e');
-    });
+  if (!isPlayStoreBuildRuntime()) {
+    unawaited(ProxyDiscoveryService.instance.initialize());
+    if (!kIsWeb && Platform.isAndroid && YtDlpService.instance is AndroidYtDlpService) {
+      (YtDlpService.instance as AndroidYtDlpService).updateYtDlp().then((status) {
+        debugPrint('Chaquopy yt-dlp auto-update: $status');
+      }).catchError((e) {
+        debugPrint('Chaquopy yt-dlp auto-update error: $e');
+      });
+    }
   }
   runApp(const WttApp());
   filterController.fetchData();
@@ -102,7 +106,9 @@ class _WttAppState extends State<WttApp> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    ProxyDiscoveryService.instance.onAppLifecycleStateChanged(state);
+    if (!isPlayStoreBuildRuntime()) {
+      ProxyDiscoveryService.instance.onAppLifecycleStateChanged(state);
+    }
   }
 
   @override
@@ -1127,9 +1133,23 @@ final filterController = FilterController();
 final ValueNotifier<bool> isFullscreenNotifier = ValueNotifier(false);
 final ValueNotifier<bool> isBrowserFullscreenNotifier = ValueNotifier(false);
 
+bool Function() isPlayStoreBuildRuntime = () =>
+    AppUpdateService.isPlayStoreBuild;
+
 // --- Main Layout ---
 
 bool _isWebUi() => SupabaseManagementService.isWebRuntime();
+
+bool _isPlayStoreBuildUi() => isPlayStoreBuildRuntime();
+
+bool _isAndroidPlatformUi() =>
+    !_isWebUi() && defaultTargetPlatform == TargetPlatform.android;
+
+bool _isAndroidYoutubeIframeActive() {
+  if (!_isAndroidPlatformUi()) return false;
+  if (_isPlayStoreBuildUi()) return true;
+  return !ProxyDiscoveryService.instance.isAutoDiscoveryEnabled;
+}
 
 class MainScreen extends StatefulWidget {
   const MainScreen({super.key});
@@ -1900,8 +1920,11 @@ class _MainScreenState extends State<MainScreen> {
 
   static void openTvQuickMenu(BuildContext context) {
     final isWeb = _isWebUi();
-    // Defense-in-depth: hide native-only items even if invoked directly on Web.
-    if (!isWeb) {
+    final isPlayStoreBuild = _isPlayStoreBuildUi();
+    final shouldShowProxySettings = !isWeb && !isPlayStoreBuild;
+    // Defense-in-depth: hide native-only items on Web and Play Store builds.
+    if (shouldShowProxySettings &&
+        (!_isAndroidPlatformUi() || ProxyDiscoveryService.instance.isAutoDiscoveryEnabled)) {
       unawaited(ProxyDiscoveryService.instance.ensureBestServer(allowAutoStartLocal: false));
     }
     showModalBottomSheet(
@@ -2095,8 +2118,8 @@ class _MainScreenState extends State<MainScreen> {
                 ),
                 const SizedBox(height: 8),
 
-                // 3. Home Streaming Proxy (native only)
-                if (!isWeb) ...[
+                // 3. Home Streaming Proxy (GitHub/desktop native only)
+                if (shouldShowProxySettings) ...[
                   ListenableBuilder(
                     listenable: ProxyDiscoveryService.instance,
                     builder: (context, _) {
@@ -2109,11 +2132,17 @@ class _MainScreenState extends State<MainScreen> {
                       final String statusSubtitle;
 
                       if (!isEnabled) {
-                        statusColor = proxy.isLocalhostActive ? const Color(0xFF38BDF8) : Colors.grey[500]!;
-                        statusIcon = Icon(Icons.wifi_tethering_off, color: Colors.grey[400], size: 20);
-                        statusSubtitle = proxy.isLocalhostActive
-                            ? 'On-Device Server (127.0.0.1:${proxy.effectiveLocalPort})'
-                            : 'Disabled';
+                        if (_isAndroidPlatformUi()) {
+                          statusColor = const Color(0xFF94A3B8);
+                          statusIcon = const Icon(Icons.smart_display_rounded, color: Color(0xFF94A3B8), size: 20);
+                          statusSubtitle = 'Off • Built-in YouTube WebView player';
+                        } else {
+                          statusColor = proxy.isLocalhostActive ? const Color(0xFF38BDF8) : Colors.grey[500]!;
+                          statusIcon = Icon(Icons.wifi_tethering_off, color: Colors.grey[400], size: 20);
+                          statusSubtitle = proxy.isLocalhostActive
+                              ? 'On-Device Server (127.0.0.1:${proxy.effectiveLocalPort})'
+                              : 'Disabled';
+                        }
                       } else if (availability == StreamingServerAvailability.connectedLan || proxy.isVerifiedOnLAN) {
                         statusColor = const Color(0xFF10B981);
                         statusIcon = const Icon(Icons.wifi_tethering, color: Color(0xFF10B981), size: 20);
@@ -2248,8 +2277,8 @@ class _MainScreenState extends State<MainScreen> {
                 ),
                 const SizedBox(height: 8),
 
-                // Playback Loading Timeout & App Updates (native only)
-                if (!isWeb) ...[
+                // Playback Loading Timeout & App Updates (GitHub/desktop native only)
+                if (shouldShowProxySettings) ...[
                   TvFocusable(
                     key: const Key('quick_menu_timeout_button'),
                     onTap: () {
@@ -4186,29 +4215,31 @@ class _VideoHeroState extends State<VideoHero> {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: filterController,
+      listenable: Listenable.merge([
+        filterController,
+        ProxyDiscoveryService.instance,
+      ]),
       builder: (context, _) {
         if (!filterController.hasUserSelectedMatch) {
-          return ListenableBuilder(
-            listenable: ProxyDiscoveryService.instance,
-            builder: (context, _) {
-              final proxy = ProxyDiscoveryService.instance;
-              final bool isProxyOff = !proxy.isAutoDiscoveryEnabled && !proxy.isLocalhostActive;
-              final bool isAndroidWithoutServer =
-                  proxy.isAndroidPlatform && !proxy.hasActiveStreamingServer;
-              final availability = proxy.availability;
-              final bool isBusyStartingOrChecking =
-                  proxy.isStartingLocalServer || proxy.isCheckingServer;
+          final proxy = ProxyDiscoveryService.instance;
+          final bool isProxyOff = !proxy.isAutoDiscoveryEnabled && !proxy.isLocalhostActive;
+          final bool isAndroidWithoutServer =
+              proxy.isAndroidPlatform && !proxy.hasActiveStreamingServer;
+          final availability = proxy.availability;
+          final bool isBusyStartingOrChecking =
+              proxy.isStartingLocalServer || proxy.isCheckingServer;
 
-              if (!_isWebUi() && (isProxyOff || isAndroidWithoutServer)) {
-                return AspectRatio(
-                  aspectRatio: 16 / 9,
-                  child: Container(
-                    key: const Key('cold_start_banner'),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF0F172A),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
+          if (!_isWebUi() &&
+              !_isAndroidYoutubeIframeActive() &&
+              (isProxyOff || isAndroidWithoutServer)) {
+            return AspectRatio(
+              aspectRatio: 16 / 9,
+              child: Container(
+                key: const Key('cold_start_banner'),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF0F172A),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
                         color: (isProxyOff ? const Color(0xFFF59E0B) : const Color(0xFF0D7FF2)).withValues(alpha: 0.3),
                         width: 1.5,
                       ),
@@ -4416,8 +4447,6 @@ class _VideoHeroState extends State<VideoHero> {
                   ),
                 ),
               );
-            },
-          );
         }
 
         final match = filterController.selectedMatch;
@@ -4439,6 +4468,7 @@ class _VideoHeroState extends State<VideoHero> {
               isFullscreen: isFullscreenNotifier.value,
               isBrowserFullscreen: isBrowserFullscreen,
               onBack: _handleExitFullscreen,
+              useIframePlayer: _isAndroidYoutubeIframeActive(),
             );
           },
         );

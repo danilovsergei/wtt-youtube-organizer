@@ -10,47 +10,105 @@ if [ -x "/home/geonix/Build/flutter/bin/flutter" ]; then
 fi
 
 ROOT_DIR="$(dirname "$DIR")"
+FLAVOR="github"
+BUILD_FORMAT="apk"
 TARGET_ABI=""
+TARGET_TAG=""
 BUILD_TYPE="release"
 DO_INSTALL=false
-OUTPUT_NAME="wtt-organizer-release.apk"
 
 for arg in "$@"; do
     case "$arg" in
+        --play)
+            FLAVOR="play"
+            ;;
+        --github)
+            FLAVOR="github"
+            ;;
+        --aab)
+            BUILD_FORMAT="aab"
+            ;;
         --pixel9|--arm64)
             TARGET_ABI="android-arm64"
-            OUTPUT_NAME="wtt-organizer-pixel9.apk"
+            TARGET_TAG="pixel9"
             ;;
         --tv|--android-tv)
             TARGET_ABI="android-arm,android-arm64"
-            OUTPUT_NAME="wtt-organizer-tv.apk"
+            TARGET_TAG="tv"
             ;;
         --tv-universal)
             TARGET_ABI=""
-            OUTPUT_NAME="wtt-organizer-tv.apk"
+            TARGET_TAG="tv"
             ;;
         --x64|--emulator)
             TARGET_ABI="android-x64"
-            OUTPUT_NAME="wtt-organizer-emulator.apk"
+            TARGET_TAG="emulator"
+            ;;
+        --universal)
+            TARGET_ABI=""
+            TARGET_TAG=""
             ;;
         --debug)
             BUILD_TYPE="debug"
-            OUTPUT_NAME="wtt-organizer.apk"
             ;;
         --install)
             DO_INSTALL=true
             ;;
         *)
-            echo "Usage: ./build_android.sh [--tv] [--pixel9] [--universal] [--debug] [--install]"
+            echo "Usage: ./build_android.sh [--play|--github] [--aab] [--tv|--tv-universal|--pixel9|--x64|--universal] [--debug] [--install]"
             exit 1
             ;;
     esac
 done
 
-"$DIR/download_mpv_v41.sh"
+if [ "$BUILD_FORMAT" = "aab" ] && [ "$DO_INSTALL" = true ]; then
+    echo "Error: --install cannot be used with --aab. Build an APK instead."
+    exit 1
+fi
 
-# Enforce InitializerIsolate on Android to prevent Dart FFI trampoline crash on 32-bit ARM (XGIMI TV)
-python3 - << 'PYEOF'
+if [ "$FLAVOR" = "play" ]; then
+    PLAY_STORE_BUILD="true"
+else
+    PLAY_STORE_BUILD="false"
+fi
+
+if [ "$BUILD_FORMAT" = "aab" ]; then
+    if [ "$BUILD_TYPE" = "debug" ]; then
+        OUTPUT_NAME="wtt-organizer-${FLAVOR}-debug.aab"
+    else
+        OUTPUT_NAME="wtt-organizer-${FLAVOR}.aab"
+    fi
+elif [ "$FLAVOR" = "github" ]; then
+    if [ "$BUILD_TYPE" = "debug" ]; then
+        if [ -n "$TARGET_TAG" ]; then
+            OUTPUT_NAME="wtt-organizer-${TARGET_TAG}-debug.apk"
+        else
+            OUTPUT_NAME="wtt-organizer.apk"
+        fi
+    elif [ -n "$TARGET_TAG" ]; then
+        OUTPUT_NAME="wtt-organizer-${TARGET_TAG}.apk"
+    else
+        OUTPUT_NAME="wtt-organizer-release.apk"
+    fi
+else
+    if [ "$BUILD_TYPE" = "debug" ]; then
+        if [ -n "$TARGET_TAG" ]; then
+            OUTPUT_NAME="wtt-organizer-play-${TARGET_TAG}-debug.apk"
+        else
+            OUTPUT_NAME="wtt-organizer-play-debug.apk"
+        fi
+    elif [ -n "$TARGET_TAG" ]; then
+        OUTPUT_NAME="wtt-organizer-play-${TARGET_TAG}.apk"
+    else
+        OUTPUT_NAME="wtt-organizer-play.apk"
+    fi
+fi
+
+if [ "$FLAVOR" = "github" ]; then
+    "$DIR/download_mpv_v41.sh"
+
+    # Enforce InitializerIsolate on Android to prevent Dart FFI trampoline crash on 32-bit ARM (XGIMI TV)
+    python3 - << 'PYEOF'
 import glob
 for p in glob.glob("/home/geonix/.pub-cache/hosted/pub.dev/media_kit-*/lib/src/player/native/core/execmem_restriction.dart"):
     with open(p) as f:
@@ -60,27 +118,30 @@ for p in glob.glob("/home/geonix/.pub-cache/hosted/pub.dev/media_kit-*/lib/src/p
         with open(p, "w") as f:
             f.write(src)
 PYEOF
+fi
 
 echo "=================================================="
-echo "🤖 [ANDROID BUILD] Building WTT Organizer APK"
-echo "   Mode: $BUILD_TYPE | ABI: ${TARGET_ABI:-universal} | Target: $OUTPUT_NAME"
+echo "🤖 [ANDROID BUILD] Building WTT Organizer"
+echo "   Flavor: $FLAVOR | Format: $BUILD_FORMAT | Mode: $BUILD_TYPE | ABI: ${TARGET_ABI:-universal} | Target: $OUTPUT_NAME"
 echo "=================================================="
 
 BUILD_TIMESTAMP="$(date +%s)"
 GIT_COMMIT="$(git rev-parse --short HEAD 2>/dev/null || echo '')"
 
 BUILD_ARGS=()
-if [ "$BUILD_TYPE" = "release" ]; then
-    BUILD_ARGS+=("apk" "--release" "--build-name=1.0.0" "--build-number=$BUILD_TIMESTAMP" "--dart-define=BUILD_TIMESTAMP=$BUILD_TIMESTAMP" "--dart-define=GIT_COMMIT=$GIT_COMMIT")
+if [ "$BUILD_FORMAT" = "aab" ]; then
+    BUILD_ARGS+=("appbundle")
 else
-    BUILD_ARGS+=("apk" "--debug" "--build-name=1.0.0" "--build-number=$BUILD_TIMESTAMP" "--dart-define=BUILD_TIMESTAMP=$BUILD_TIMESTAMP" "--dart-define=GIT_COMMIT=$GIT_COMMIT")
+    BUILD_ARGS+=("apk")
 fi
 
-if [ -n "$TARGET_ABI" ]; then
+BUILD_ARGS+=("--flavor" "$FLAVOR" "--${BUILD_TYPE}" "--build-name=1.0.0" "--build-number=$BUILD_TIMESTAMP" "--dart-define=BUILD_TIMESTAMP=$BUILD_TIMESTAMP" "--dart-define=GIT_COMMIT=$GIT_COMMIT" "--dart-define=IS_PLAY_STORE=$PLAY_STORE_BUILD")
+
+if [ "$BUILD_FORMAT" = "apk" ] && [ -n "$TARGET_ABI" ]; then
     BUILD_ARGS+=("--target-platform" "$TARGET_ABI")
 fi
 
-if [ "$OUTPUT_NAME" = "wtt-organizer-tv.apk" ]; then
+if [ "$BUILD_FORMAT" = "apk" ] && [ "$TARGET_TAG" = "tv" ]; then
     BUILD_ARGS+=("--dart-define=IS_TV=true")
 fi
 
@@ -97,32 +158,42 @@ fi
 
 # Copy output artifact to bin/
 mkdir -p "$ROOT_DIR/bin"
-if [ "$BUILD_TYPE" = "release" ]; then
-    SOURCE_APK="$DIR/build/app/outputs/flutter-apk/app-release.apk"
+if [ "$BUILD_FORMAT" = "aab" ]; then
+    if [ "$BUILD_TYPE" = "release" ]; then
+        SOURCE_ARTIFACT="$DIR/build/app/outputs/bundle/${FLAVOR}Release/app-${FLAVOR}-release.aab"
+    else
+        SOURCE_ARTIFACT="$DIR/build/app/outputs/bundle/${FLAVOR}Debug/app-${FLAVOR}-debug.aab"
+    fi
 else
-    SOURCE_APK="$DIR/build/app/outputs/flutter-apk/app-debug.apk"
+    if [ "$BUILD_TYPE" = "release" ]; then
+        SOURCE_ARTIFACT="$DIR/build/app/outputs/flutter-apk/app-${FLAVOR}-release.apk"
+    else
+        SOURCE_ARTIFACT="$DIR/build/app/outputs/flutter-apk/app-${FLAVOR}-debug.apk"
+    fi
 fi
 
-DEST_APK="$ROOT_DIR/bin/$OUTPUT_NAME"
-cp "$SOURCE_APK" "$DEST_APK"
+DEST_ARTIFACT="$ROOT_DIR/bin/$OUTPUT_NAME"
+cp "$SOURCE_ARTIFACT" "$DEST_ARTIFACT"
 
-STAMP_JSON="{\"build_number\": \"$BUILD_TIMESTAMP\", \"git_commit\": \"$GIT_COMMIT\", \"timestamp\": $BUILD_TIMESTAMP, \"apk\": \"$OUTPUT_NAME\"}"
-echo "$STAMP_JSON" > "$ROOT_DIR/bin/.build_version.json"
+STAMP_JSON="{\"build_number\": \"$BUILD_TIMESTAMP\", \"git_commit\": \"$GIT_COMMIT\", \"timestamp\": $BUILD_TIMESTAMP, \"apk\": \"$OUTPUT_NAME\", \"flavor\": \"$FLAVOR\"}"
 echo "$STAMP_JSON" > "$ROOT_DIR/bin/.${OUTPUT_NAME}.version.json"
+if [ "$FLAVOR" = "github" ] && [ "$BUILD_FORMAT" = "apk" ]; then
+    echo "$STAMP_JSON" > "$ROOT_DIR/bin/.build_version.json"
+fi
 
-# If building for TV or Release, also maintain default wtt-organizer-release.apk
-if [ "$OUTPUT_NAME" = "wtt-organizer-tv.apk" ]; then
-    cp "$SOURCE_APK" "$ROOT_DIR/bin/wtt-organizer-tv-11.apk"
-    echo "{\"build_number\": \"$BUILD_TIMESTAMP\", \"git_commit\": \"$GIT_COMMIT\", \"timestamp\": $BUILD_TIMESTAMP, \"apk\": \"wtt-organizer-tv-11.apk\"}" > "$ROOT_DIR/bin/.wtt-organizer-tv-11.apk.version.json"
+# Maintain legacy TV alias for GitHub APK builds
+if [ "$FLAVOR" = "github" ] && [ "$BUILD_FORMAT" = "apk" ] && [ "$OUTPUT_NAME" = "wtt-organizer-tv.apk" ]; then
+    cp "$SOURCE_ARTIFACT" "$ROOT_DIR/bin/wtt-organizer-tv-11.apk"
+    echo "{\"build_number\": \"$BUILD_TIMESTAMP\", \"git_commit\": \"$GIT_COMMIT\", \"timestamp\": $BUILD_TIMESTAMP, \"apk\": \"wtt-organizer-tv-11.apk\", \"flavor\": \"$FLAVOR\"}" > "$ROOT_DIR/bin/.wtt-organizer-tv-11.apk.version.json"
 fi
 
 echo ""
 echo "✅ Build completed successfully!"
-ls -lh "$DEST_APK"
+ls -lh "$DEST_ARTIFACT"
 
 if [ "$DO_INSTALL" = true ]; then
     echo ""
     echo "📲 Installing APK to connected device..."
-    adb install -r "$DEST_APK"
+    adb install -r "$DEST_ARTIFACT"
     echo "✅ Installed successfully!"
 fi

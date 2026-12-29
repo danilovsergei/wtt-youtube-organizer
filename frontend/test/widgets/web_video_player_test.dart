@@ -3065,4 +3065,417 @@ void main() {
       },
     );
   });
+
+  group('Android IFrame experimental mode', () {
+    Future<void> pumpExperimentalPlayer(
+      WidgetTester tester, {
+      required _FakeWebYoutubeBridge bridge,
+      required ValueChanged<bool> onPlaybackActiveChanged,
+    }) async {
+      tester.view.physicalSize = const Size(1280, 720);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: WebVideoPlayerWidget(
+                matchId: 'match_android_exp',
+                youtubeId: 'yt_android_exp',
+                imageUrl: '',
+                offsetSeconds: 60,
+                matchDurationSeconds: 600,
+                onDoubleTap: () {},
+                createBridge: () => bridge,
+                onPlaybackActiveChanged: onPlaybackActiveChanged,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+    }
+
+    testWidgets(
+      'onPlaybackActiveChanged deduplicates playing and clears on pause, end, error, and dispose',
+      (tester) async {
+        final bridge = _FakeWebYoutubeBridge();
+        final events = <bool>[];
+        await pumpExperimentalPlayer(
+          tester,
+          bridge: bridge,
+          onPlaybackActiveChanged: events.add,
+        );
+
+        await emitAndPump(
+          tester,
+          () => bridge.emitState(yt.PlayerState.playing),
+        );
+        await emitAndPump(
+          tester,
+          () => bridge.emitState(yt.PlayerState.playing),
+        );
+        expect(events, [true]);
+
+        await emitAndPump(
+          tester,
+          () => bridge.emitState(yt.PlayerState.paused),
+        );
+        expect(events, [true, false]);
+
+        await emitAndPump(
+          tester,
+          () => bridge.emitState(yt.PlayerState.playing),
+        );
+        await emitAndPump(tester, () => bridge.emitState(yt.PlayerState.ended));
+        expect(events, [true, false, true, false]);
+
+        await emitAndPump(
+          tester,
+          () => bridge.emitState(yt.PlayerState.playing),
+        );
+        await emitAndPump(
+          tester,
+          () => bridge.emitError(yt.YoutubeError.html5Error),
+        );
+        expect(events, [true, false, true, false, true, false]);
+
+        await emitAndPump(tester, () => bridge.emitError(yt.YoutubeError.none));
+        await emitAndPump(
+          tester,
+          () => bridge.emitState(yt.PlayerState.playing),
+        );
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+        expect(events, [true, false, true, false, true, false, true, false]);
+      },
+    );
+
+    testWidgets(
+      'backgrounding on non-web while playing pauses iframe and clears playback active',
+      (tester) async {
+        final bridge = _FakeWebYoutubeBridge();
+        final events = <bool>[];
+        await pumpExperimentalPlayer(
+          tester,
+          bridge: bridge,
+          onPlaybackActiveChanged: events.add,
+        );
+
+        await emitAndPump(
+          tester,
+          () => bridge.emitState(yt.PlayerState.playing),
+        );
+        expect(events, [true]);
+
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        await tester.pump();
+
+        expect(bridge.pauseCalls, 1);
+        expect(events, [true, false]);
+      },
+    );
+
+    testWidgets(
+      'TV remote select, enter, and mediaPlayPause keys toggle play and pause',
+      (tester) async {
+        final bridge = _FakeWebYoutubeBridge();
+        final events = <bool>[];
+        await pumpExperimentalPlayer(
+          tester,
+          bridge: bridge,
+          onPlaybackActiveChanged: events.add,
+        );
+
+        await emitAndPump(
+          tester,
+          () => bridge.emitState(yt.PlayerState.playing),
+        );
+        // Move focus into the player Focus node.
+        await tester.tap(find.byType(WebVideoPlayerWidget));
+        await tester.pump(const Duration(milliseconds: 350));
+        expect(bridge.pauseCalls, 1);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.select);
+        await tester.pump();
+        expect(bridge.playCalls, 1);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pump();
+        expect(bridge.pauseCalls, 2);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.mediaPlayPause);
+        await tester.pump();
+        expect(bridge.playCalls, 2);
+        expect(events, [true, false, true, false, true]);
+      },
+    );
+
+    testWidgets(
+      'backgrounding during loading suppresses late playing until resumed and handles hidden',
+      (tester) async {
+        final bridge = _FakeWebYoutubeBridge();
+        final events = <bool>[];
+        final matchIdNotifier = ValueNotifier<String>('match_android_exp');
+        final youtubeIdNotifier = ValueNotifier<String>('yt_android_exp');
+        addTearDown(matchIdNotifier.dispose);
+        addTearDown(youtubeIdNotifier.dispose);
+        tester.view.physicalSize = const Size(1280, 720);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Center(
+                child: ListenableBuilder(
+                  listenable: Listenable.merge([
+                    matchIdNotifier,
+                    youtubeIdNotifier,
+                  ]),
+                  builder: (context, _) => WebVideoPlayerWidget(
+                    matchId: matchIdNotifier.value,
+                    youtubeId: youtubeIdNotifier.value,
+                    imageUrl: '',
+                    offsetSeconds: 60,
+                    matchDurationSeconds: 600,
+                    onDoubleTap: () {},
+                    createBridge: () => bridge,
+                    onPlaybackActiveChanged: events.add,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        // Background while still in loadingInitial.
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        await tester.pump();
+        expect(bridge.pauseCalls, 1);
+        expect(events, isEmpty);
+
+        // Late playing signal while backgrounded must re-pause and keep wake lock off.
+        await emitAndPump(
+          tester,
+          () => bridge.emitState(yt.PlayerState.playing),
+        );
+        expect(bridge.pauseCalls, 2);
+        expect(events, isEmpty);
+
+        // Switching to a new match while still backgrounded must cue instead
+        // of autoplaying until resumed.
+        matchIdNotifier.value = 'match_android_exp_2';
+        youtubeIdNotifier.value = 'yt_android_exp_2';
+        tester.binding.scheduleForcedFrame();
+        await tester.pump();
+        expect(bridge.cuedVideoIds, ['yt_android_exp_2']);
+        expect(bridge.loadedVideoIds, ['yt_android_exp']);
+        await emitAndPump(
+          tester,
+          () => bridge.emitPosition(const Duration(seconds: 65)),
+        );
+        expect(events, isEmpty);
+
+        // After resuming, playing activates normally.
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await emitAndPump(
+          tester,
+          () => bridge.emitState(yt.PlayerState.playing),
+        );
+        expect(events, [true]);
+      },
+    );
+
+    testWidgets(
+      'fullscreen non-web player receives remote keys immediately without tapping',
+      (tester) async {
+        final bridge = _FakeWebYoutubeBridge();
+        tester.view.physicalSize = const Size(1280, 720);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: WebVideoPlayerWidget(
+                matchId: 'match_tv_fs',
+                youtubeId: 'yt_tv_fs',
+                imageUrl: '',
+                offsetSeconds: 60,
+                matchDurationSeconds: 600,
+                isFullscreen: true,
+                onDoubleTap: () {},
+                createBridge: () => bridge,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump();
+
+        await emitAndPump(
+          tester,
+          () => bridge.emitState(yt.PlayerState.playing),
+        );
+        await tester.sendKeyEvent(LogicalKeyboardKey.gameButtonSelect);
+        await tester.pump();
+        expect(bridge.pauseCalls, 1);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.numpadEnter);
+        await tester.pump();
+        expect(bridge.playCalls, 1);
+      },
+    );
+
+    test('describeWebYoutubeError surfaces raw Error 152 cleanly', () {
+      final info = describeWebYoutubeError(
+        yt.YoutubeError.unknown,
+        rawCode: 152,
+      );
+      expect(info.code, 152);
+      expect(info.title, contains('Error 152'));
+      expect(info.hint, contains('Open on YouTube'));
+    });
+
+    testWidgets(
+      'hides controls immediately on Play and stays hidden after brief buffering',
+      (tester) async {
+        final bridge = _FakeWebYoutubeBridge();
+        await pumpWebPlayer(
+          tester,
+          bridge: bridge,
+          matchId: 'match_play_hide',
+          youtubeId: 'yt_play_hide',
+          autoPlay: false,
+        );
+        expect(
+          tester.widget<AnimatedOpacity>(find.byType(AnimatedOpacity)).opacity,
+          equals(1.0),
+        );
+
+        await tester.tap(find.byKey(const Key('web_play_pause_button')));
+        await tester.pump();
+        expect(bridge.playCalls, equals(1));
+        final afterPlay = tester.widget<AnimatedOpacity>(
+          find.byType(AnimatedOpacity),
+        );
+        expect(afterPlay.opacity, equals(0.0));
+        expect(afterPlay.duration, equals(Duration.zero));
+
+        await emitAndPump(
+          tester,
+          () => bridge.emitState(yt.PlayerState.buffering),
+        );
+        expect(
+          tester.widget<AnimatedOpacity>(find.byType(AnimatedOpacity)).opacity,
+          equals(0.0),
+        );
+        await emitAndPump(
+          tester,
+          () => bridge.emitState(yt.PlayerState.playing),
+        );
+        expect(
+          tester.widget<AnimatedOpacity>(find.byType(AnimatedOpacity)).opacity,
+          equals(0.0),
+        );
+
+        await tester.tap(find.byType(WebVideoPlayerWidget));
+        await tester.pump(const Duration(milliseconds: 350));
+        final afterReveal = tester.widget<AnimatedOpacity>(
+          find.byType(AnimatedOpacity),
+        );
+        expect(afterReveal.opacity, equals(1.0));
+        expect(afterReveal.duration, equals(const Duration(milliseconds: 180)));
+
+        await tester.tap(find.byKey(const Key('web_play_pause_button')));
+        await tester.pump();
+        expect(bridge.pauseCalls, equals(1));
+        expect(
+          tester.widget<AnimatedOpacity>(find.byType(AnimatedOpacity)).opacity,
+          equals(1.0),
+        );
+
+        // Stalled post-Play buffering (>700ms) reveals the spinner instead of staying hidden.
+        await tester.tap(find.byKey(const Key('web_play_pause_button')));
+        await tester.pump();
+        expect(
+          tester.widget<AnimatedOpacity>(find.byType(AnimatedOpacity)).opacity,
+          equals(0.0),
+        );
+        await emitAndPump(
+          tester,
+          () => bridge.emitState(yt.PlayerState.buffering),
+        );
+        await tester.pump(const Duration(milliseconds: 500));
+        expect(
+          tester.widget<AnimatedOpacity>(find.byType(AnimatedOpacity)).opacity,
+          equals(0.0),
+        );
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(
+          tester.widget<AnimatedOpacity>(find.byType(AnimatedOpacity)).opacity,
+          equals(1.0),
+        );
+        expect(
+          find.byKey(const Key('web_buffering_indicator')),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'hides controls immediately on Replay and enforces double-tap slop on center button',
+      (tester) async {
+        final bridge = _FakeWebYoutubeBridge();
+        var doubleTaps = 0;
+        await pumpWebPlayer(
+          tester,
+          bridge: bridge,
+          matchId: 'match_replay_slop',
+          youtubeId: 'yt_replay_slop',
+          onDoubleTap: () => doubleTaps++,
+        );
+
+        await emitAndPump(tester, () => bridge.emitState(yt.PlayerState.ended));
+        await tester.tap(find.byKey(const Key('web_play_pause_button')));
+        await tester.pump();
+        expect(bridge.playCalls, equals(1));
+        expect(
+          tester.widget<AnimatedOpacity>(find.byType(AnimatedOpacity)).opacity,
+          equals(0.0),
+        );
+
+        final center = tester.getCenter(
+          find.byKey(const Key('fake_youtube_iframe')),
+        );
+        // Far reveal tap (140px) + quick center tap pauses instead of fullscreen.
+        await tester.tapAt(Offset(center.dx + 140, center.dy));
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.tap(find.byKey(const Key('web_play_pause_button')));
+        await tester.pump(const Duration(milliseconds: 350));
+        expect(doubleTaps, equals(0));
+        expect(bridge.pauseCalls, equals(1));
+
+        // Play again (hides immediately), then close reveal tap + center tap toggles fullscreen.
+        await tester.tap(find.byKey(const Key('web_play_pause_button')));
+        await tester.pump();
+        await tester.tapAt(center);
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.tap(find.byKey(const Key('web_play_pause_button')));
+        await tester.pump();
+        expect(doubleTaps, equals(1));
+      },
+    );
+  });
 }

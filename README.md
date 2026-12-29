@@ -36,3 +36,26 @@ It shows all available matches found in the streams
 * All matches are FULL , nothing cut
 * Matches showed up right after stream published, no need to wait for days
 * Uses AI to find match start in the streams , it's reliable and fast
+
+# Install
+
+## Web
+Open [https://danilovsergei.github.io/wtt-youtube-organizer](https://danilovsergei.github.io/wtt-youtube-organizer) in a browser. No install required.
+
+## Android
+The two Android editions use different package IDs and launcher names, so they can be installed side by side without signing conflicts.
+
+- `TT Match Organizer` (`io.github.danilovsergei.wtt`) is the Google Play target. It plays matches through the built-in YouTube WebView only, without proxy settings, `libmpv` libraries, or an in-app APK updater.
+- `TT Organizer Hosted` (`io.github.danilovsergei.wtt.github`) is the self-hosted edition. It defaults to the built-in YouTube WebView, includes GitHub release update checks, and adds an optional `Home Streaming Proxy` toggle in Quick Menu that switches playback to native MPV through a local `yt-dlp` streaming server (`wtt_server` on a home PC/NAS, or the companion `wtt-server.apk` on Android).
+
+`wtt-organizer-release.apk` is the universal build (`arm64-v8a`, `armeabi-v7a`, `x86_64`) for phones and 32-bit Android TV devices. `wtt-organizer-pixel9.apk` is `arm64-v8a` only and smaller, for modern 64-bit phones. Do not install `wtt-organizer-pixel9.apk` on 32-bit `armeabi-v7a` Android TV boxes. Note that `.github/workflows/release.yml` currently publishes `wtt.flatpak` automatically on [GitHub Releases](https://github.com/danilovsergei/wtt-youtube-organizer/releases/latest); Android APKs are built locally (see [BUILD.md](BUILD.md)) or attached to releases manually.
+
+## Linux Desktop (Flatpak)
+Download `wtt.flatpak` from [GitHub Releases](https://github.com/danilovsergei/wtt-youtube-organizer/releases/latest) and install it for your user:
+
+```bash
+flatpak install --user wtt.flatpak
+```
+
+## Building from source
+See [BUILD.md](BUILD.md) for commands to build both Android editions, the optional streaming server, the Linux Flatpak, and the web app.

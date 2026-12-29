@@ -262,6 +262,28 @@ class SettingsService {
         data['playback_loading_timeout_seconds'] = seconds;
       });
 
+  String getSynchronousAndroidIframePreferredQuality() {
+    final value = _cachedSettings?['android_iframe_preferred_quality'];
+    if (value is String && value.trim().isNotEmpty) {
+      return value.trim().toLowerCase();
+    }
+    return 'best';
+  }
+
+  Future<String> loadAndroidIframePreferredQuality() async {
+    final data = await _readSettingsJson();
+    final value = data['android_iframe_preferred_quality'];
+    if (value is String && value.trim().isNotEmpty) {
+      return value.trim().toLowerCase();
+    }
+    return 'best';
+  }
+
+  Future<void> saveAndroidIframePreferredQuality(String quality) =>
+      _enqueueJsonUpdate((data) {
+        data['android_iframe_preferred_quality'] = quality.trim().toLowerCase();
+      });
+
   Future<String?> loadKeepaliveRegisteredUrl() async {
     final data = await _readSettingsJson();
     return data['keepalive_registered_url'] as String?;
@@ -318,9 +340,9 @@ class SettingsService {
         data['linked_devices'] = list;
       });
 
-  Future<bool> loadStreamProxyEnabled() async {
+  Future<bool> loadStreamProxyEnabled({bool defaultValue = true}) async {
     final data = await _readSettingsJson();
-    return (data['stream_proxy_enabled'] as bool?) ?? true;
+    return (data['stream_proxy_enabled'] as bool?) ?? defaultValue;
   }
 
   Future<void> saveStreamProxyEnabled(bool enabled) =>

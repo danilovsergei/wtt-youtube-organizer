@@ -182,7 +182,12 @@ class ProxyDiscoveryService extends ChangeNotifier {
     _isInitializing = true;
 
     try {
-      _isAutoDiscoveryEnabled = await SettingsService.instance.loadStreamProxyEnabled();
+      final previousAutoDiscovery = _isAutoDiscoveryEnabled;
+      _isAutoDiscoveryEnabled = await SettingsService.instance
+          .loadStreamProxyEnabled(defaultValue: !isAndroidPlatform);
+      if (_isAutoDiscoveryEnabled != previousAutoDiscovery) {
+        notifyListeners();
+      }
       _serverHost = await SettingsService.instance.loadStreamProxyHost();
       _serverHttpPort = await SettingsService.instance.loadStreamProxyPort();
       _serverInstanceId = await SettingsService.instance.loadStreamProxyInstanceId();
@@ -789,6 +794,7 @@ class ProxyDiscoveryService extends ChangeNotifier {
   }
 
   void onAppLifecycleStateChanged(AppLifecycleState state) {
+    if (AppUpdateService.isPlayStoreBuild) return;
     if (state == AppLifecycleState.detached) {
       _isAppInBackground = true;
       _backgroundStopTimer?.cancel();
@@ -822,6 +828,9 @@ class ProxyDiscoveryService extends ChangeNotifier {
   /// away from Home LAN). Coalesces concurrent callers while upgrading a passive
   /// in-flight probe when an auto-start caller arrives.
   Future<StreamingServerAvailability> ensureBestServer({bool allowAutoStartLocal = true}) async {
+    if (AppUpdateService.isPlayStoreBuild) {
+      return StreamingServerAvailability.notInstalled;
+    }
     final existing = _inFlightEnsure;
     if (existing != null) {
       final existingAutoStart = _inFlightAllowsAutoStart;
@@ -1038,6 +1047,7 @@ class ProxyDiscoveryService extends ChangeNotifier {
     _isAutoDiscoveryEnabled = enabled;
     SettingsService.instance.saveStreamProxyEnabled(enabled);
     if (enabled) {
+      notifyListeners();
       unawaited(ensureBestServer());
     } else {
       _isVerifiedOnLAN = false;

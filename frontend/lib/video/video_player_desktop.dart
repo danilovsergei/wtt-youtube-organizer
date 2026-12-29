@@ -11,7 +11,9 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'screen_inhibitor.dart';
 import 'video_player_service.dart';
+import 'video_player_web.dart' as web_player;
 import 'android_playback_pipeline.dart';
+import 'android_webview_youtube_bridge.dart';
 import 'playback_failure_guard.dart';
 import 'player_lifecycle_coordinator.dart';
 import 'ytdlp/ytdlp_service.dart';
@@ -152,7 +154,43 @@ VideoPlayerWidget createVideoPlayer({
   bool isBrowserFullscreen = false,
   VoidCallback? onBack,
   void Function(Duration position)? onSeek,
+  bool useIframePlayer = false,
 }) {
+  if (useIframePlayer) {
+    return web_player.WebVideoPlayerWidget(
+      key: key,
+      resizingNotifier: resizingNotifier,
+      matchId: matchId,
+      youtubeId: youtubeId,
+      imageUrl: imageUrl,
+      offsetSeconds: offsetSeconds,
+      matchDurationSeconds: matchDurationSeconds,
+      isLive: isLive,
+      startSq: startSq,
+      onDoubleTap: onDoubleTap,
+      autoPlay: autoPlay,
+      isFullscreen: isFullscreen,
+      isBrowserFullscreen: isBrowserFullscreen,
+      onBack: onBack,
+      onSeek: onSeek,
+      createBridge: () => AndroidWebViewYoutubeBridge(
+        initialPreferredQuality:
+            SettingsService.instance.getSynchronousAndroidIframePreferredQuality(),
+      ),
+      onPreferredQualityChanged: (quality) {
+        unawaited(
+          SettingsService.instance.saveAndroidIframePreferredQuality(quality),
+        );
+      },
+      onPlaybackActiveChanged: (active) {
+        if (active) {
+          ScreenLockService.enable();
+        } else {
+          ScreenLockService.disable();
+        }
+      },
+    );
+  }
   return _DesktopVideoPlayerWidget(
     key: key,
     resizingNotifier: resizingNotifier,

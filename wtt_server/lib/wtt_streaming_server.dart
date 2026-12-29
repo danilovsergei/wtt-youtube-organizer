@@ -1141,13 +1141,25 @@ class WttStreamingServer {
 
           int? sidecarBuildNum;
           String? sidecarCommit;
+          String? sidecarFlavor;
           final sidecarFile = File('$dir/.$name.version.json');
           if (sidecarFile.existsSync()) {
             try {
               final stamp = jsonDecode(sidecarFile.readAsStringSync()) as Map<String, dynamic>;
               sidecarBuildNum = int.tryParse(stamp['build_number']?.toString() ?? '');
               sidecarCommit = stamp['git_commit']?.toString();
+              sidecarFlavor = stamp['flavor']?.toString().toLowerCase();
             } catch (_) {}
+          }
+
+          if (!name.contains('server')) {
+            final lower = name.toLowerCase();
+            if (sidecarFlavor == 'play' ||
+                lower.contains('-play') ||
+                lower.contains('debug') ||
+                lower.contains('emulator')) {
+              continue;
+            }
           }
 
           final candidate = _ApkCandidate(

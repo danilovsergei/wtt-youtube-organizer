@@ -37,24 +37,26 @@ import java.util.concurrent.atomic.AtomicBoolean
 class MainActivity : FlutterActivity() {
     companion object {
         init {
-            val libs = listOf(
-                "c++_shared",
-                "avutil",
-                "swscale",
-                "swresample",
-                "avcodec",
-                "avformat",
-                "avfilter",
-                "avdevice",
-                "mpv",
-                "mediakitandroidhelper"
-            )
-            for (lib in libs) {
-                try {
-                    System.loadLibrary(lib)
-                    Log.i("MainActivity", "Pre-loaded native library: lib$lib.so")
-                } catch (e: Throwable) {
-                    Log.w("MainActivity", "Pre-load lib$lib.so: ${e.message}")
+            if (BuildConfig.ALLOW_SIDELOAD) {
+                val libs = listOf(
+                    "c++_shared",
+                    "avutil",
+                    "swscale",
+                    "swresample",
+                    "avcodec",
+                    "avformat",
+                    "avfilter",
+                    "avdevice",
+                    "mpv",
+                    "mediakitandroidhelper"
+                )
+                for (lib in libs) {
+                    try {
+                        System.loadLibrary(lib)
+                        Log.i("MainActivity", "Pre-loaded native library: lib$lib.so")
+                    } catch (e: Throwable) {
+                        Log.w("MainActivity", "Pre-load lib$lib.so: ${e.message}")
+                    }
                 }
             }
         }
@@ -313,6 +315,10 @@ class MainActivity : FlutterActivity() {
                     ))
                 }
                 "getServerVersionDetails" -> {
+                    if (!BuildConfig.ALLOW_SIDELOAD) {
+                        result.success(null)
+                        return@setMethodCallHandler
+                    }
                     try {
                         val pkgInfo = applicationContext.packageManager.getPackageInfo("io.github.danilovsergei.wtt.server", 0)
                         val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -332,6 +338,10 @@ class MainActivity : FlutterActivity() {
                     }
                 }
                 "isServerInstalled" -> {
+                    if (!BuildConfig.ALLOW_SIDELOAD) {
+                        result.success(false)
+                        return@setMethodCallHandler
+                    }
                     try {
                         applicationContext.packageManager.getPackageInfo("io.github.danilovsergei.wtt.server", 0)
                         result.success(true)
@@ -340,6 +350,10 @@ class MainActivity : FlutterActivity() {
                     }
                 }
                 "launchServerApp" -> {
+                    if (!BuildConfig.ALLOW_SIDELOAD) {
+                        result.success(false)
+                        return@setMethodCallHandler
+                    }
                     try {
                         val intent = applicationContext.packageManager.getLaunchIntentForPackage("io.github.danilovsergei.wtt.server")
                         if (intent != null) {
@@ -355,6 +369,10 @@ class MainActivity : FlutterActivity() {
                 }
                 "getNetworkType" -> result.success(currentNetworkType())
                 "startBoundLocalServer" -> {
+                    if (!BuildConfig.ALLOW_SIDELOAD) {
+                        result.success("DISABLED")
+                        return@setMethodCallHandler
+                    }
                     if (serverServiceBound) {
                         result.success("BOUND")
                         return@setMethodCallHandler
@@ -384,10 +402,18 @@ class MainActivity : FlutterActivity() {
                     }
                 }
                 "stopBoundLocalServer" -> {
+                    if (!BuildConfig.ALLOW_SIDELOAD) {
+                        result.success(false)
+                        return@setMethodCallHandler
+                    }
                     unbindServerServiceSafely()
                     result.success(true)
                 }
                 "installApk" -> {
+                    if (!BuildConfig.ALLOW_SIDELOAD) {
+                        result.error("UNSUPPORTED", "APK installation is disabled in Play Store builds", null)
+                        return@setMethodCallHandler
+                    }
                     val filePath = call.argument<String>("filePath")
                     if (filePath == null) {
                         result.error("INVALID_PATH", "filePath is required", null)

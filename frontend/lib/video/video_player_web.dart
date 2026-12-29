@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
@@ -9,6 +11,7 @@ import 'package:youtube_player_iframe/youtube_player_iframe.dart';
 
 import '../services/log_service.dart';
 import '../services/playback_progress_service.dart';
+import '../widgets/youtube_quality_sheet.dart';
 import 'video_player_service.dart';
 import 'web_player_overlays.dart';
 import 'web_progress_bar.dart';
@@ -32,6 +35,7 @@ VideoPlayerWidget createVideoPlayer({
   bool isBrowserFullscreen = false,
   VoidCallback? onBack,
   void Function(Duration position)? onSeek,
+  bool useIframePlayer = false,
 }) {
   return WebVideoPlayerWidget(
     key: key,
@@ -54,6 +58,8 @@ VideoPlayerWidget createVideoPlayer({
 
 class WebVideoPlayerWidget extends VideoPlayerWidget {
   final WebYoutubeBridge Function()? createBridge;
+  final ValueChanged<bool>? onPlaybackActiveChanged;
+  final ValueChanged<String>? onPreferredQualityChanged;
 
   const WebVideoPlayerWidget({
     super.key,
@@ -72,6 +78,8 @@ class WebVideoPlayerWidget extends VideoPlayerWidget {
     super.onBack,
     super.onSeek,
     this.createBridge,
+    this.onPlaybackActiveChanged,
+    this.onPreferredQualityChanged,
   });
 
   @override
@@ -94,7 +102,9 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
   final WebAdPlaybackTracker _adTracker = WebAdPlaybackTracker();
   final FocusNode _playerFocusNode = FocusNode(debugLabel: 'web_video_player');
   final List<StreamSubscription<Object?>> _subs = [];
+  static const Duration _bufferingRevealDelay = Duration(milliseconds: 700);
   Timer? _controlsTimer;
+  Timer? _bufferingRevealTimer;
   Timer? _seekCommitTimer;
   Timer? _singleClickTimer;
   Timer? _loadingTimeoutTimer;
@@ -105,19 +115,29 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
   bool _isBuffering = false;
   bool _isMuted = false;
   bool _showControls = true;
+  bool _hideControlsOnPlay = false;
   bool _isDraggingProgress = false;
   bool _youtubeControlsUnlocked = false;
   bool _pauseAfterControlsReload = false;
   bool _temporarilyMutedForPauseReload = false;
   bool _hasPlaybackStarted = false;
   bool _lastTapRevealedControls = false;
+  Offset? _lastPointerDownPosition;
+  Offset? _lastRevealTapPosition;
+  bool _lastReportedPlaybackActive = false;
+  bool _isBackgrounded = false;
   YoutubeError _playerError = YoutubeError.none;
   int? _rawErrorCode;
   PlayerState? _lastPlayerState;
   int _retryCount = 0;
   String? _statusHint;
   String? _playbackQuality;
+  List<String> _availableQualities = const [];
+  String _preferredQuality = 'best';
   int _loadGen = 0;
+
+  DirectYoutubeControlBridge? get _directBridge =>
+      _bridge is DirectYoutubeControlBridge ? _bridge : null;
   String? _lastSavedMatchId;
   int? _lastSavedPositionSeconds;
 
@@ -153,6 +173,25 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _bridge = widget.createBridge?.call() ?? YoutubeIframeBridge();
+    final direct = _directBridge;
+    if (direct != null) {
+      _availableQualities = direct.availableQualities;
+      _preferredQuality = direct.preferredQuality;
+      _subs.addAll([
+        direct.availableQualitiesStream.listen(
+          (levels) {
+            if (!mounted || listEquals(levels, _availableQualities)) return;
+            setState(() => _availableQualities = levels);
+          },
+          onError: (Object error) =>
+              _log('availableQualities stream error: $error'),
+        ),
+        direct.adStateStream.listen(
+          _onDirectAdStateChanged,
+          onError: (Object error) => _log('adState stream error: $error'),
+        ),
+      ]);
+    }
     _subs.addAll([
       _bridge.playerStateStream.listen(
         _onPlayerStateChanged,
@@ -184,11 +223,24 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
       ),
     ]);
     _loadCurrentVideo();
+    if (!kIsWeb && widget.isFullscreen && _hasVideo) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _playerFocusNode.requestFocus();
+      });
+    }
   }
 
   @override
   void didUpdateWidget(covariant WebVideoPlayerWidget oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!kIsWeb &&
+        !oldWidget.isFullscreen &&
+        widget.isFullscreen &&
+        _hasVideo) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _playerFocusNode.requestFocus();
+      });
+    }
     final videoChanged =
         oldWidget.matchId != widget.matchId ||
         oldWidget.youtubeId != widget.youtubeId ||
@@ -200,6 +252,7 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
     }
 
     if (!oldWidget.autoPlay && widget.autoPlay && _hasVideo && !_isPlaying) {
+      if (!kIsWeb && _isBackgrounded) return;
       _pauseAfterControlsReload = false;
       _temporarilyMutedForPauseReload = false;
       _rawErrorCode = null;
@@ -211,19 +264,72 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
     }
   }
 
+  void _pauseForBackground(String? reason) {
+    if (reason != null) _log(reason);
+    _pauseAfterControlsReload = false;
+    _clearHideControlsOnPlay();
+    _restoreTemporaryMuteIfNeeded();
+    _cancelLoadingTimers();
+    _controlsTimer?.cancel();
+    _stopProgressSaveTimer();
+    _runBridgeCommand('pauseVideo', _bridge.pauseVideo());
+    if (mounted) {
+      setState(() {
+        _phase = _PlaybackPhase.idle;
+        _isBuffering = false;
+        _showControls = true;
+      });
+    } else {
+      _phase = _PlaybackPhase.idle;
+      _isBuffering = false;
+    }
+    _notifyPlaybackActive(false);
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _isBackgrounded = false;
+      if (!kIsWeb && widget.isFullscreen && _hasVideo) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _playerFocusNode.requestFocus();
+        });
+      }
+      return;
+    }
     if (state == AppLifecycleState.inactive ||
         state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden ||
         state == AppLifecycleState.detached) {
       _saveCurrentProgress();
     }
+    if (!kIsWeb &&
+        (state == AppLifecycleState.paused ||
+            state == AppLifecycleState.hidden)) {
+      _isBackgrounded = true;
+      if (_isPlaying || _isLoading) {
+        _pauseForBackground(null);
+      } else {
+        _pauseAfterControlsReload = false;
+        _restoreTemporaryMuteIfNeeded();
+        _cancelLoadingTimers();
+        _controlsTimer?.cancel();
+        _stopProgressSaveTimer();
+        _notifyPlaybackActive(false);
+      }
+    }
+  }
+
+  void _notifyPlaybackActive(bool active) {
+    if (_lastReportedPlaybackActive == active) return;
+    _lastReportedPlaybackActive = active;
+    widget.onPlaybackActiveChanged?.call(active);
   }
 
   @override
   void dispose() {
     _saveCurrentProgress();
+    _notifyPlaybackActive(false);
     WidgetsBinding.instance.removeObserver(this);
     _loadGen++;
     for (final sub in _subs) {
@@ -236,8 +342,16 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
     super.dispose();
   }
 
+  void _clearHideControlsOnPlay() {
+    _bufferingRevealTimer?.cancel();
+    _bufferingRevealTimer = null;
+    _hideControlsOnPlay = false;
+  }
+
   void _cancelAllTimers() {
     _controlsTimer?.cancel();
+    _bufferingRevealTimer?.cancel();
+    _bufferingRevealTimer = null;
     _seekCommitTimer?.cancel();
     _cancelPendingSingleClick();
     _loadingTimeoutTimer?.cancel();
@@ -334,6 +448,7 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
   void _cancelPendingSingleClick() {
     _singleClickTimer?.cancel();
     _lastTapRevealedControls = false;
+    _lastRevealTapPosition = null;
   }
 
   void _resetAndLoad({bool isRetry = false}) {
@@ -341,6 +456,7 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
     _cancelAllTimers();
     _adTracker.reset();
     _phase = _PlaybackPhase.idle;
+    _notifyPlaybackActive(false);
     _isBuffering = false;
     _isDraggingProgress = false;
     _youtubeControlsUnlocked = false;
@@ -348,6 +464,9 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
     _temporarilyMutedForPauseReload = false;
     _hasPlaybackStarted = false;
     _showControls = true;
+    _clearHideControlsOnPlay();
+    _lastPointerDownPosition = null;
+    _lastRevealTapPosition = null;
     _playerError = YoutubeError.none;
     _rawErrorCode = null;
     _lastPlayerState = null;
@@ -402,6 +521,7 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
     if (event.autoplayBlocked) {
       if (!_hasVideo || _isPlaying || _playerError != YoutubeError.none) return;
       _pauseAfterControlsReload = false;
+      _clearHideControlsOnPlay();
       _restoreTemporaryMuteIfNeeded();
       _log(
         'autoplay_blocked yt=${widget.youtubeId} match=${widget.matchId} '
@@ -445,6 +565,7 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
 
   void _completePausedControlsReload() {
     _pauseAfterControlsReload = false;
+    _clearHideControlsOnPlay();
     _cancelLoadingTimers();
     _stopProgressSaveTimer();
     _log('pause_after_controls_reload -> pausing YouTube');
@@ -523,8 +644,10 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
   }
 
   void _unlockYoutubeControls() {
+    if (!mounted) return;
     _cancelPendingSingleClick();
     _controlsTimer?.cancel();
+    _clearHideControlsOnPlay();
     _log('youtube_controls=unlocked');
     if (_hasVideo && _playerError == YoutubeError.none) {
       _saveCurrentProgress();
@@ -624,7 +747,8 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
       'resume=${resumeOffset}s dur=${widget.matchDurationSeconds}s '
       'autoPlay=${widget.autoPlay}',
     );
-    if (widget.autoPlay) {
+    final shouldAutoPlay = widget.autoPlay && (kIsWeb || !_isBackgrounded);
+    if (shouldAutoPlay) {
       _phase = _PlaybackPhase.loadingInitial;
       _startLoadingTimers();
       if (_isMuted) {
@@ -655,21 +779,7 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
     }
   }
 
-  void _handleAdSignal({
-    String? activeVideoId,
-    Duration? reportedDuration,
-    Duration? reportedPosition,
-  }) {
-    final wasAdDetected = _adTracker.isAdDetected;
-    final passThroughChanged = _adTracker.update(
-      expectedVideoId: widget.youtubeId,
-      matchOffsetSeconds: widget.offsetSeconds,
-      matchDurationSeconds: widget.matchDurationSeconds,
-      isPlaying: _isPlaying,
-      activeVideoId: activeVideoId,
-      reportedDuration: reportedDuration,
-      reportedPosition: reportedPosition,
-    );
+  void _applyAdPassThroughState(bool wasAdDetected, bool passThroughChanged) {
     if (_adTracker.isAdDetected) {
       _stopProgressSaveTimer();
       _controlsTimer?.cancel();
@@ -685,6 +795,69 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
     }
   }
 
+  void _handleAdSignal({
+    String? activeVideoId,
+    Duration? reportedDuration,
+    Duration? reportedPosition,
+  }) {
+    final wasAdDetected = _adTracker.isAdDetected;
+    final passThroughChanged = _adTracker.update(
+      expectedVideoId: widget.youtubeId,
+      matchOffsetSeconds: widget.offsetSeconds,
+      matchDurationSeconds: widget.matchDurationSeconds,
+      isPlaying: _isPlaying,
+      activeVideoId: activeVideoId,
+      reportedDuration: reportedDuration,
+      reportedPosition: reportedPosition,
+    );
+    _applyAdPassThroughState(wasAdDetected, passThroughChanged);
+  }
+
+  void _onDirectAdStateChanged(bool isAd) {
+    if (!mounted || !_hasVideo) return;
+    final wasAdDetected = _adTracker.isAdDetected;
+    final passThroughChanged = _adTracker.setDirectAdState(isAd);
+    _applyAdPassThroughState(wasAdDetected, passThroughChanged);
+  }
+
+  void _handleQualityPillTap() {
+    final direct = _directBridge;
+    if (direct == null) {
+      _unlockYoutubeControls();
+      return;
+    }
+    _cancelPendingSingleClick();
+    _controlsTimer?.cancel();
+    unawaited(
+      showYoutubeQualitySheet(
+            context,
+            currentQualityLabel: formatYoutubeQuality(_playbackQuality),
+            preferredQuality: _preferredQuality,
+            availableQualities: _availableQualities,
+            onSelectQuality: (quality) {
+              if (!mounted) return;
+              setState(() => _preferredQuality = quality);
+              widget.onPreferredQualityChanged?.call(quality);
+              _runBridgeCommand(
+                'setPreferredQuality',
+                direct.setPreferredQuality(quality),
+              );
+            },
+            onOpenYoutubeControls: _unlockYoutubeControls,
+          )
+          .then((_) {
+            if (!mounted) return;
+            if (!_adTracker.isPassThroughActive && !_youtubeControlsUnlocked) {
+              _playerFocusNode.requestFocus();
+              _resetControlsTimer();
+            }
+          })
+          .catchError((Object error) {
+            _log('quality sheet error: $error');
+          }),
+    );
+  }
+
   void _onVideoIdChanged(String videoId) {
     if (!mounted || !_hasVideo) return;
     _handleAdSignal(activeVideoId: videoId);
@@ -693,6 +866,7 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
   void _dismissAdPassThrough() {
     _adTracker.dismissPassThrough();
     _log('ad_passthrough=dismissed');
+    _clearHideControlsOnPlay();
     setState(() => _showControls = true);
     _playerFocusNode.requestFocus();
     _resetControlsTimer();
@@ -706,6 +880,10 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
     _lastPlayerState = state;
     _log('state=${state.name} isLoading=$_isLoading isPlaying=$_isPlaying');
     if (state == PlayerState.playing) {
+      if (!kIsWeb && _isBackgrounded) {
+        _pauseForBackground('ignoring late playing while backgrounded');
+        return;
+      }
       if (_pauseAfterControlsReload) {
         _completePausedControlsReload();
         return;
@@ -713,26 +891,48 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
       _temporarilyMutedForPauseReload = false;
       _cancelLoadingTimers();
       _hasPlaybackStarted = true;
+      final hideAfterPlay = _hideControlsOnPlay;
+      _clearHideControlsOnPlay();
       setState(() {
         _phase = _PlaybackPhase.playing;
         _isBuffering = false;
         _playerError = YoutubeError.none;
         _rawErrorCode = null;
         _statusHint = null;
+        if (hideAfterPlay) {
+          _showControls = false;
+        }
       });
+      _notifyPlaybackActive(true);
       _ensureAudible();
       _handleAdSignal();
       if (!_adTracker.isAdDetected) {
         _startProgressSaveTimer();
-        _resetControlsTimer();
+        if (hideAfterPlay) {
+          _controlsTimer?.cancel();
+        } else {
+          _resetControlsTimer();
+        }
       }
       return;
     }
     if (state == PlayerState.buffering) {
       _controlsTimer?.cancel();
+      if (_hideControlsOnPlay && !(_bufferingRevealTimer?.isActive ?? false)) {
+        _bufferingRevealTimer = Timer(_bufferingRevealDelay, () {
+          if (mounted && _isBuffering && _hideControlsOnPlay) {
+            _clearHideControlsOnPlay();
+            setState(() => _showControls = true);
+          }
+        });
+      }
       setState(() {
         _isBuffering = true;
-        _showControls = true;
+        // Avoid popping the overlay (and Pause button) back on screen during
+        // the brief buffering YouTube emits right after Play/Replay.
+        if (!_hideControlsOnPlay) {
+          _showControls = true;
+        }
       });
       return;
     }
@@ -746,11 +946,13 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
       _cancelLoadingTimers();
       _controlsTimer?.cancel();
       _stopProgressSaveTimer();
+      _clearHideControlsOnPlay();
       setState(() {
         _phase = _PlaybackPhase.ended;
         _isBuffering = false;
         _showControls = true;
       });
+      _notifyPlaybackActive(false);
       _saveCurrentProgress();
       return;
     }
@@ -770,11 +972,13 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
       _cancelLoadingTimers();
       _controlsTimer?.cancel();
       _stopProgressSaveTimer();
+      _clearHideControlsOnPlay();
       setState(() {
         _phase = _PlaybackPhase.idle;
         _isBuffering = false;
         _showControls = true;
       });
+      _notifyPlaybackActive(false);
       _handleAdSignal();
       _saveCurrentProgress();
       return;
@@ -782,11 +986,13 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
     if (state == PlayerState.unStarted && !_isLoading) {
       _controlsTimer?.cancel();
       _stopProgressSaveTimer();
+      _clearHideControlsOnPlay();
       setState(() {
         _phase = _PlaybackPhase.idle;
         _isBuffering = false;
         _showControls = true;
       });
+      _notifyPlaybackActive(false);
     }
   }
 
@@ -805,6 +1011,10 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
         clamped > _loadStartPosition &&
         (clamped - _loadStartPosition) <= const Duration(seconds: 15);
     if (startedAdvancing) {
+      if (!kIsWeb && _isBackgrounded) {
+        _pauseForBackground('ignoring position advance while backgrounded');
+        return;
+      }
       if (_pauseAfterControlsReload) {
         _completePausedControlsReload();
         return;
@@ -812,6 +1022,8 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
       _cancelLoadingTimers();
       _hasPlaybackStarted = true;
       _startProgressSaveTimer();
+      final hideAfterPlay = _hideControlsOnPlay;
+      _clearHideControlsOnPlay();
       setState(() {
         _streamPosition = clamped;
         _phase = _PlaybackPhase.playing;
@@ -819,9 +1031,17 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
         _playerError = YoutubeError.none;
         _rawErrorCode = null;
         _statusHint = null;
+        if (hideAfterPlay) {
+          _showControls = false;
+        }
       });
+      _notifyPlaybackActive(true);
       _ensureAudible();
-      _resetControlsTimer();
+      if (hideAfterPlay) {
+        _controlsTimer?.cancel();
+      } else {
+        _resetControlsTimer();
+      }
       return;
     }
     if (_pendingSeekPosition != null) return;
@@ -849,6 +1069,7 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
     if (!mounted || error == _playerError) return;
     if (error != YoutubeError.none) {
       _pauseAfterControlsReload = false;
+      _clearHideControlsOnPlay();
       _restoreTemporaryMuteIfNeeded();
       final code = describeWebYoutubeError(error, rawCode: _rawErrorCode).code;
       _log(
@@ -870,6 +1091,7 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
       }
     });
     if (error != YoutubeError.none) {
+      _notifyPlaybackActive(false);
       _saveCurrentProgress();
     }
   }
@@ -903,6 +1125,7 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
   }
 
   void _revealControls() {
+    _clearHideControlsOnPlay();
     if (!_showControls) {
       setState(() => _showControls = true);
     }
@@ -911,26 +1134,32 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
 
   void _togglePlayPause() {
     _cancelPendingSingleClick();
-    _revealControls();
-    if (_playerError != YoutubeError.none) return;
+    if (_playerError != YoutubeError.none) {
+      _revealControls();
+      return;
+    }
     if (_isEnded) {
       _commitSeekTo(_hasMatchDuration ? _matchOffset : Duration.zero);
       _cancelLoadingTimers();
+      _controlsTimer?.cancel();
       _log('user_replay');
       _hasPlaybackStarted = true;
+      _hideControlsOnPlay = true;
       _startProgressSaveTimer();
       _ensureAudible();
       _runBridgeCommand('playVideo', _bridge.playVideo());
       setState(() {
         _phase = _PlaybackPhase.playing;
         _statusHint = null;
+        _showControls = false;
       });
-      _resetControlsTimer();
+      _notifyPlaybackActive(true);
       return;
     }
     if (_isPlaying) {
       _cancelLoadingTimers();
       _log('user_pause');
+      _clearHideControlsOnPlay();
       _stopProgressSaveTimer();
       _saveCurrentProgress();
       _runBridgeCommand('pauseVideo', _bridge.pauseVideo());
@@ -938,21 +1167,25 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
         _phase = _PlaybackPhase.idle;
         _showControls = true;
       });
+      _notifyPlaybackActive(false);
       _controlsTimer?.cancel();
     } else {
       _pauseAfterControlsReload = false;
       _temporarilyMutedForPauseReload = false;
       _cancelLoadingTimers();
+      _controlsTimer?.cancel();
       _log('user_play');
       _hasPlaybackStarted = true;
+      _hideControlsOnPlay = true;
       _startProgressSaveTimer();
       _ensureAudible();
       _runBridgeCommand('playVideo', _bridge.playVideo());
       setState(() {
         _phase = _PlaybackPhase.playing;
         _statusHint = null;
+        _showControls = false;
       });
-      _resetControlsTimer();
+      _notifyPlaybackActive(true);
     }
   }
 
@@ -970,6 +1203,8 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
 
   void _handleBodyTap() {
     _playerFocusNode.requestFocus();
+    final tapPosition = _lastPointerDownPosition;
+    _lastPointerDownPosition = null;
     if (_inDoubleClickWindow) {
       _cancelPendingSingleClick();
       // Trigger fullscreen synchronously to preserve browser user activation.
@@ -979,8 +1214,10 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
     _cancelPendingSingleClick();
     if (!_showControls) {
       _lastTapRevealedControls = true;
+      _lastRevealTapPosition = tapPosition;
       _singleClickTimer = Timer(_doubleClickThreshold, () {
         _lastTapRevealedControls = false;
+        _lastRevealTapPosition = null;
       });
       _revealControls();
       return;
@@ -988,6 +1225,7 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
     final gen = _loadGen;
     _singleClickTimer = Timer(_doubleClickThreshold, () {
       _lastTapRevealedControls = false;
+      _lastRevealTapPosition = null;
       if (mounted && gen == _loadGen) _togglePlayPause();
     });
   }
@@ -1059,7 +1297,13 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
       return KeyEventResult.ignored;
     }
     final key = event.logicalKey;
-    if (key == LogicalKeyboardKey.space || key == LogicalKeyboardKey.keyK) {
+    if (key == LogicalKeyboardKey.space ||
+        key == LogicalKeyboardKey.keyK ||
+        key == LogicalKeyboardKey.select ||
+        key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.numpadEnter ||
+        key == LogicalKeyboardKey.gameButtonSelect ||
+        key == LogicalKeyboardKey.mediaPlayPause) {
       _togglePlayPause();
       return KeyEventResult.handled;
     }
@@ -1095,7 +1339,13 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
 
   void _handleCenterPlayButtonTap() {
     _playerFocusNode.requestFocus();
-    if (_inDoubleClickWindow && _lastTapRevealedControls) {
+    final tapPosition = _lastPointerDownPosition;
+    _lastPointerDownPosition = null;
+    final isNearRevealTap =
+        _lastRevealTapPosition != null &&
+        tapPosition != null &&
+        (tapPosition - _lastRevealTapPosition!).distance <= kDoubleTapSlop;
+    if (_inDoubleClickWindow && _lastTapRevealedControls && isNearRevealTap) {
       _cancelPendingSingleClick();
       widget.onDoubleTap();
       return;
@@ -1234,71 +1484,83 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
                   ] else
                     Positioned.fill(
                       child: PointerInterceptor(
-                        child: GestureDetector(
-                          behavior: HitTestBehavior.opaque,
-                          onTap: _handleBodyTap,
-                          child: Stack(
-                            fit: StackFit.expand,
-                            children: [
-                              IgnorePointer(
-                                ignoring: !_showControls,
-                                child: ExcludeSemantics(
-                                  excluding: !_showControls,
-                                  child: AnimatedOpacity(
-                                    opacity: _showControls ? 1.0 : 0.0,
-                                    duration: const Duration(milliseconds: 180),
-                                    child: Stack(
-                                      fit: StackFit.expand,
-                                      children: [
-                                        if (inFullscreen)
-                                          WebBackButton(
-                                            isCompact: isCompact,
-                                            onTap: () {
-                                              _cancelPendingSingleClick();
-                                              _revealControls();
-                                              (widget.onBack ??
-                                                  widget.onDoubleTap)();
-                                            },
-                                          ),
-                                        if (_playerError == YoutubeError.none)
-                                          WebQualityPill(
-                                            isCompact: isCompact,
-                                            qualityLabel: qualityLabel,
-                                            onTap: _unlockYoutubeControls,
-                                          ),
-                                        if (_playerError == YoutubeError.none)
-                                          WebCenterPlayControl(
-                                            isCompact: isCompact,
-                                            showSpinner: showSpinner,
-                                            isPlaying: _isPlaying,
-                                            isEnded: _isEnded,
-                                            statusHint: _statusHint,
-                                            onTap: _handleCenterPlayButtonTap,
-                                          ),
-                                        if (_playerError == YoutubeError.none)
-                                          _buildBottomControls(
-                                            isCompact,
-                                            inFullscreen,
-                                          ),
-                                      ],
+                        child: Listener(
+                          behavior: HitTestBehavior.translucent,
+                          onPointerDown: (event) =>
+                              _lastPointerDownPosition = event.position,
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: _handleBodyTap,
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                IgnorePointer(
+                                  ignoring: !_showControls,
+                                  child: ExcludeSemantics(
+                                    excluding: !_showControls,
+                                    child: AnimatedOpacity(
+                                      opacity: _showControls ? 1.0 : 0.0,
+                                      duration:
+                                          (!_showControls &&
+                                              _hideControlsOnPlay)
+                                          ? Duration.zero
+                                          : const Duration(milliseconds: 180),
+                                      child: Stack(
+                                        fit: StackFit.expand,
+                                        children: [
+                                          if (inFullscreen)
+                                            WebBackButton(
+                                              isCompact: isCompact,
+                                              onTap: () {
+                                                _cancelPendingSingleClick();
+                                                _revealControls();
+                                                (widget.onBack ??
+                                                    widget.onDoubleTap)();
+                                              },
+                                            ),
+                                          if (_playerError == YoutubeError.none)
+                                            WebQualityPill(
+                                              isCompact: isCompact,
+                                              qualityLabel: qualityLabel,
+                                              tooltip: _directBridge != null
+                                                  ? 'Select video quality'
+                                                  : null,
+                                              onTap: _handleQualityPillTap,
+                                            ),
+                                          if (_playerError == YoutubeError.none)
+                                            WebCenterPlayControl(
+                                              isCompact: isCompact,
+                                              showSpinner: showSpinner,
+                                              isPlaying: _isPlaying,
+                                              isEnded: _isEnded,
+                                              statusHint: _statusHint,
+                                              onTap: _handleCenterPlayButtonTap,
+                                            ),
+                                          if (_playerError == YoutubeError.none)
+                                            _buildBottomControls(
+                                              isCompact,
+                                              inFullscreen,
+                                            ),
+                                        ],
+                                      ),
                                     ),
                                   ),
                                 ),
-                              ),
-                              // Render above bottom controls so compact viewports
-                              // never swallow taps intended for Retry.
-                              if (_playerError != YoutubeError.none)
-                                WebPlayerErrorBanner(
-                                  title: errorTitle,
-                                  hint: errorInfo.hint,
-                                  isCompact: isCompact,
-                                  onRetry: _retryCurrentVideo,
-                                  onShowYoutube: _unlockYoutubeControls,
-                                  onOpenYoutube: _hasVideo
-                                      ? _openOnYoutube
-                                      : null,
-                                ),
-                            ],
+                                // Render above bottom controls so compact viewports
+                                // never swallow taps intended for Retry.
+                                if (_playerError != YoutubeError.none)
+                                  WebPlayerErrorBanner(
+                                    title: errorTitle,
+                                    hint: errorInfo.hint,
+                                    isCompact: isCompact,
+                                    onRetry: _retryCurrentVideo,
+                                    onShowYoutube: _unlockYoutubeControls,
+                                    onOpenYoutube: _hasVideo
+                                        ? _openOnYoutube
+                                        : null,
+                                  ),
+                              ],
+                            ),
                           ),
                         ),
                       ),

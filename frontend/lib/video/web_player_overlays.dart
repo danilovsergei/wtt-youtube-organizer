@@ -77,12 +77,14 @@ class WebBackButton extends StatelessWidget {
 class WebQualityPill extends StatelessWidget {
   final bool isCompact;
   final String qualityLabel;
+  final String? tooltip;
   final VoidCallback onTap;
 
   const WebQualityPill({
     super.key,
     required this.isCompact,
     required this.qualityLabel,
+    this.tooltip,
     required this.onTap,
   });
 
@@ -97,56 +99,65 @@ class WebQualityPill extends StatelessWidget {
         shape: StadiumBorder(
           side: BorderSide(color: accent.withValues(alpha: 0.5), width: 1.5),
         ),
-        child: Tooltip(
-          message: 'Show YouTube controls (reloads player; may reset quality)',
-          child: InkWell(
-            key: const Key('player_diagnostics_badge'),
-            customBorder: const StadiumBorder(),
-            mouseCursor: SystemMouseCursors.click,
-            onTap: onTap,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const DecoratedBox(
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: accent,
+        child: Semantics(
+          button: true,
+          label: 'Video quality: $qualityLabel',
+          child: Tooltip(
+            message:
+                tooltip ??
+                'Show YouTube controls (reloads player; may reset quality)',
+            child: InkWell(
+              key: const Key('player_diagnostics_badge'),
+              customBorder: const StadiumBorder(),
+              mouseCursor: SystemMouseCursors.click,
+              onTap: onTap,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 6,
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const DecoratedBox(
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: accent,
+                      ),
+                      child: SizedBox(width: 8, height: 8),
                     ),
-                    child: SizedBox(width: 8, height: 8),
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    qualityLabel,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontWeight: FontWeight.bold,
-                      fontSize: 12,
-                      fontFeatures: [FontFeature.tabularFigures()],
+                    const SizedBox(width: 8),
+                    Text(
+                      qualityLabel,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 12,
+                        fontFeatures: [FontFeature.tabularFigures()],
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 6),
-                  Text(
-                    '•',
-                    style: TextStyle(color: Colors.grey[500], fontSize: 12),
-                  ),
-                  const SizedBox(width: 6),
-                  const Text(
-                    'HTML5',
-                    style: TextStyle(
+                    const SizedBox(width: 6),
+                    Text(
+                      '•',
+                      style: TextStyle(color: Colors.grey[500], fontSize: 12),
+                    ),
+                    const SizedBox(width: 6),
+                    const Text(
+                      'HTML5',
+                      style: TextStyle(
+                        color: Colors.white70,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 12,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    const Icon(
+                      Icons.tune_rounded,
                       color: Colors.white70,
-                      fontWeight: FontWeight.bold,
-                      fontSize: 12,
+                      size: 14,
                     ),
-                  ),
-                  const SizedBox(width: 6),
-                  const Icon(
-                    Icons.tune_rounded,
-                    color: Colors.white70,
-                    size: 14,
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
