@@ -94,7 +94,7 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
   static const Duration _seekHoldDelay = Duration(milliseconds: 500);
   static const Duration _doubleClickThreshold = Duration(milliseconds: 300);
   static const Duration _keyboardSeekStep = Duration(seconds: 10);
-  static const Duration _loadingTimeout = Duration(seconds: 8);
+  static const Duration _loadingTimeout = Duration(seconds: 15);
   static const Duration _initialPauseGrace = Duration(milliseconds: 2500);
   static const Duration _progressSaveInterval = Duration(seconds: 5);
 
@@ -706,7 +706,7 @@ class _WebVideoPlayerState extends State<WebVideoPlayerWidget>
           (_isLoading || _isBuffering) &&
           !_isPlaying) {
         _log(
-          'loading_timeout (8s) yt=${widget.youtubeId} match=${widget.matchId} '
+          'loading_timeout (${_loadingTimeout.inSeconds}s) yt=${widget.youtubeId} match=${widget.matchId} '
           'lastState=${_lastPlayerState?.name ?? 'none'} -> showing play button',
         );
         _pauseAfterControlsReload = false;

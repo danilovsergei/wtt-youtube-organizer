@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_app/main.dart';
 import 'package:flutter_app/services/supabase_management_service.dart';
@@ -520,6 +521,143 @@ void main() {
         await tester.binding.handlePopRoute();
         await tester.pumpAndSettle();
         expect(isFullscreenNotifier.value, isFalse);
+      },
+    );
+
+    testWidgets(
+      'MatchDetails YouTube link launches external watch URL with timestamp on tap',
+      (WidgetTester tester) async {
+        const channel = MethodChannel('plugins.flutter.io/url_launcher');
+        final launchedUrls = <String>[];
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, (call) async {
+              if (call.method == 'launch' || call.method == 'launchUrl') {
+                final args = call.arguments;
+                if (args is Map && args['url'] is String) {
+                  launchedUrls.add(args['url'] as String);
+                }
+                return true;
+              }
+              return false;
+            });
+        tester.view.physicalSize = const Size(392, 850);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(channel, null);
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        await tester.pumpWidget(const WttApp());
+        await tester.pump();
+
+        const offsetMatch = Match(
+          id: 'm_yt_offset',
+          title: 'Player A vs Player B',
+          tournamentId: 't1',
+          date: 'Jan 1',
+          time: '12:00',
+          imageUrl: '',
+          tag: 'MS',
+          day: 'Day 1',
+          youtubeId: 'abc123XYZ',
+          offsetSeconds: 95,
+        );
+        filterController.selectMatch(offsetMatch, autoFullscreen: false);
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+
+        final linkFinder = find.byKey(const Key('match_details_youtube_link'));
+        expect(linkFinder, findsOneWidget);
+        expect(find.text('https://youtu.be/abc123XYZ?t=95'), findsOneWidget);
+
+        await tester.ensureVisible(linkFinder);
+        await tester.tap(linkFinder);
+        await tester.pump();
+        expect(launchedUrls, [
+          'https://www.youtube.com/watch?v=abc123XYZ&t=95s',
+        ]);
+
+        const bareMatch = Match(
+          id: 'm_yt_bare',
+          title: 'Player C vs Player D',
+          tournamentId: 't1',
+          date: 'Jan 1',
+          time: '13:00',
+          imageUrl: '',
+          tag: 'MS',
+          day: 'Day 1',
+          youtubeId: 'bareVideoId',
+          offsetSeconds: 0,
+        );
+        filterController.selectMatch(bareMatch, autoFullscreen: false);
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        expect(find.text('https://youtu.be/bareVideoId'), findsOneWidget);
+
+        await tester.ensureVisible(linkFinder);
+        await tester.tap(linkFinder);
+        await tester.pump();
+        expect(launchedUrls, [
+          'https://www.youtube.com/watch?v=abc123XYZ&t=95s',
+          'https://www.youtube.com/watch?v=bareVideoId',
+        ]);
+      },
+    );
+
+    testWidgets(
+      'MatchDetails hides YouTube link row when youtubeId is null or empty',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(392, 850);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        await tester.pumpWidget(const WttApp());
+        await tester.pump();
+
+        const noYoutubeMatch = Match(
+          id: 'm_no_yt',
+          title: 'Player E vs Player F',
+          tournamentId: 't1',
+          date: 'Jan 1',
+          time: '14:00',
+          imageUrl: '',
+          tag: 'MS',
+          day: 'Day 1',
+          youtubeId: null,
+        );
+        filterController.selectMatch(noYoutubeMatch, autoFullscreen: false);
+        await tester.pump();
+
+        expect(
+          find.byKey(const Key('match_details_youtube_link')),
+          findsNothing,
+        );
+        expect(find.textContaining('YouTube Video:'), findsNothing);
+
+        const emptyYoutubeMatch = Match(
+          id: 'm_empty_yt',
+          title: 'Player G vs Player H',
+          tournamentId: 't1',
+          date: 'Jan 1',
+          time: '15:00',
+          imageUrl: '',
+          tag: 'MS',
+          day: 'Day 1',
+          youtubeId: '',
+        );
+        filterController.selectMatch(emptyYoutubeMatch, autoFullscreen: false);
+        await tester.pump();
+
+        expect(
+          find.byKey(const Key('match_details_youtube_link')),
+          findsNothing,
+        );
+        expect(find.textContaining('YouTube Video:'), findsNothing);
       },
     );
   });

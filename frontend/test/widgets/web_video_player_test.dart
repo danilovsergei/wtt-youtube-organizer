@@ -511,7 +511,7 @@ void main() {
     );
 
     testWidgets(
-      'enforces 2.5s pause grace, 8s timeout, and pre-state position guard',
+      'enforces 2.5s pause grace, 15s timeout, and pre-state position guard',
       (tester) async {
         final bridge = _FakeWebYoutubeBridge();
         await pumpWebPlayer(
@@ -558,7 +558,7 @@ void main() {
           matchId: 'timeout_match',
           youtubeId: 'yt_t',
         );
-        await tester.pump(const Duration(milliseconds: 7900));
+        await tester.pump(const Duration(milliseconds: 14900));
         expect(
           find.byKey(const Key('web_buffering_indicator')),
           findsOneWidget,
@@ -1227,14 +1227,17 @@ void main() {
           tester,
           () => bridge.emitState(yt.PlayerState.unStarted),
         );
-        await tester.pump(const Duration(milliseconds: 8100));
+        await tester.pump(const Duration(seconds: 10));
+        expect(find.byKey(const Key('web_player_status_hint')), findsNothing);
+
+        await tester.pump(const Duration(milliseconds: 5100));
 
         expect(find.byKey(const Key('web_player_status_hint')), findsOneWidget);
         expect(find.textContaining('720p • HTML5'), findsOneWidget);
         expect(
           LogService.instance.logs.any(
             (l) => l.message.contains(
-              'loading_timeout (8s) yt=yt_abc match=match_123 lastState=unStarted',
+              'loading_timeout (15s) yt=yt_abc match=match_123 lastState=unStarted',
             ),
           ),
           isTrue,
@@ -2121,7 +2124,7 @@ void main() {
     );
 
     testWidgets(
-      'shows status hint if unlocked iframe reload times out after 8s',
+      'shows status hint if unlocked iframe reload times out after 15s',
       (tester) async {
         final bridge = _FakeWebYoutubeBridge();
         await pumpWebPlayer(
@@ -2138,7 +2141,14 @@ void main() {
           findsOneWidget,
         );
 
-        await tester.pump(const Duration(milliseconds: 8100));
+        await tester.pump(const Duration(seconds: 10));
+        expect(
+          find.byKey(const Key('web_buffering_indicator')),
+          findsOneWidget,
+        );
+        expect(find.byKey(const Key('web_player_status_hint')), findsNothing);
+
+        await tester.pump(const Duration(milliseconds: 5100));
         expect(find.byKey(const Key('web_buffering_indicator')), findsNothing);
         expect(find.byKey(const Key('web_player_status_hint')), findsOneWidget);
         expect(

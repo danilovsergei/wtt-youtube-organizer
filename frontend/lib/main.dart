@@ -28,8 +28,10 @@ import 'video/ytdlp/ytdlp_service.dart';
 import 'video/ytdlp/android_ytdlp.dart';
 import 'video/ytdlp/test_ytdlp.dart';
 import 'video/video_player_service.dart';
+import 'video/web_youtube_bridge.dart';
 
 import 'package:media_kit/media_kit.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:window_manager/window_manager.dart';
 
 Future<void> main([List<String>? args]) async {
@@ -4441,15 +4443,96 @@ class MatchDetails extends StatelessWidget {
                     Text(
                       'Tournament: ${tournament.name} (${tournament.year})\n'
                       'Location: ${tournament.location.isNotEmpty ? tournament.location : "International"}\n'
-                      'Round: ${match.day}${match.session != null ? " • Session " + match.session.toString() : ""}'
-                      '${match.time.isNotEmpty ? " • Scheduled Time: " + match.time : ""}\n'
-                      '${match.youtubeId != null ? "YouTube Video: https://youtu.be/" + match.youtubeId! : ""}',
+                      'Round: ${match.day}${match.session != null ? " • Session ${match.session}" : ""}'
+                      '${match.time.isNotEmpty ? " • Scheduled Time: ${match.time}" : ""}',
                       style: TextStyle(
                         color: Colors.grey[300],
                         height: 1.6,
                         fontSize: 14,
                       ),
                     ),
+                    if (match.youtubeId != null &&
+                        match.youtubeId!.isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      Builder(
+                        builder: (context) {
+                          final youtubeId = match.youtubeId!;
+                          final offset = match.offsetSeconds ?? 0;
+                          final youtubeUri = buildYoutubeWatchUri(
+                            youtubeId,
+                            offset,
+                          );
+                          final displayUrl = offset > 0
+                              ? 'https://youtu.be/$youtubeId?t=$offset'
+                              : 'https://youtu.be/$youtubeId';
+                          return Wrap(
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            spacing: 4,
+                            runSpacing: 2,
+                            children: [
+                              Text(
+                                'YouTube Video:',
+                                style: TextStyle(
+                                  color: Colors.grey[300],
+                                  height: 1.6,
+                                  fontSize: 14,
+                                ),
+                              ),
+                              MouseRegion(
+                                cursor: SystemMouseCursors.click,
+                                child: Semantics(
+                                  link: true,
+                                  child: TvFocusable(
+                                    key: const Key(
+                                      'match_details_youtube_link',
+                                    ),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 4,
+                                    ),
+                                    borderRadius: BorderRadius.circular(6),
+                                    normalBackgroundColor: Colors.transparent,
+                                    normalBorderColor: Colors.transparent,
+                                    focusedBackgroundColor: const Color(
+                                      0xFF0D7FF2,
+                                    ).withValues(alpha: 0.2),
+                                    focusedBorderColor: const Color(0xFF38BDF8),
+                                    onTap: () =>
+                                        _openMatchYoutubeLink(youtubeUri),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Flexible(
+                                          child: Text(
+                                            displayUrl,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              color: Color(0xFF38BDF8),
+                                              fontSize: 14,
+                                              decoration:
+                                                  TextDecoration.underline,
+                                              decorationColor: Color(
+                                                0xFF38BDF8,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 4),
+                                        const Icon(
+                                          Icons.open_in_new_rounded,
+                                          size: 14,
+                                          color: Color(0xFF38BDF8),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          );
+                        },
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -4459,5 +4542,22 @@ class MatchDetails extends StatelessWidget {
       },
     );
   }
+}
+
+void _openMatchYoutubeLink(Uri uri) {
+  LogService.instance.log('[MATCH_DETAILS] Opening external YouTube URL: $uri');
+  unawaited(
+    launchUrl(uri, mode: LaunchMode.externalApplication)
+        .then((launched) {
+          if (!launched) {
+            LogService.instance.log(
+              '[MATCH_DETAILS] launchUrl returned false for $uri',
+            );
+          }
+        })
+        .catchError((Object e) {
+          LogService.instance.log('[MATCH_DETAILS] Failed to launch $uri: $e');
+        }),
+  );
 }
 
