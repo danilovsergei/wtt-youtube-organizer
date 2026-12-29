@@ -276,5 +276,58 @@ void main() {
       expect(await service.loadAndroidIframePreferredQuality(), 'hd1080');
       expect(service.getSynchronousAndroidIframePreferredQuality(), 'hd1080');
     });
+
+    test(
+      'tracks hasPendingSaves, cancels stale epoch saves/reads, and recovers after a throwing mutation',
+      () async {
+        final pathA = tempFile.path;
+        final pathB = '${tempFile.parent.path}/other_settings.json';
+        addTearDown(() {
+          final f = File(pathB);
+          if (f.existsSync()) f.deleteSync();
+        });
+
+        final saveFut = service.saveStreamProxyConfig(
+          host: '192.168.1.10',
+          port: 8080,
+          instanceId: 'a-1',
+        );
+        expect(service.hasPendingSaves, isTrue);
+        await saveFut;
+        expect(service.hasPendingSaves, isFalse);
+        expect(await service.loadStreamProxyHost(), '192.168.1.10');
+
+        // Firing a save on pathA then immediately switching to pathB must not write pathA data into pathB.
+        final staleSave = service.saveStreamProxyConfig(
+          host: '10.0.0.99',
+          port: 9090,
+          instanceId: 'stale',
+        );
+        service.customSettingsPath = pathB;
+        expect(service.hasPendingSaves, isFalse);
+        await staleSave;
+        expect(await service.loadStreamProxyHost(), isNull);
+
+        // Throwing mutation must not poison _pendingSave queue or leak _inFlightSaves.
+        await service.enqueueJsonUpdateForTest(
+          (_) => throw StateError('simulated error'),
+        );
+        expect(service.hasPendingSaves, isFalse);
+        await service.saveStreamProxyConfig(
+          host: '192.168.1.20',
+          port: 8080,
+          instanceId: 'b-1',
+        );
+        expect(service.hasPendingSaves, isFalse);
+        expect(await service.loadStreamProxyHost(), '192.168.1.20');
+
+        // Concurrent read on pathA suspended while switching to pathB must not populate pathB cache.
+        service.customSettingsPath = pathA;
+        final staleRead = service.loadStreamProxyHost();
+        service.customSettingsPath = pathB;
+        await staleRead;
+        expect(await service.loadStreamProxyHost(), '192.168.1.20');
+      },
+    );
   });
 }

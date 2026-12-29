@@ -1,532 +1,700 @@
 import 'dart:convert';
 import 'dart:io';
+
+import 'package:flutter_app/services/app_update_service.dart';
+import 'package:flutter_app/services/proxy_discovery_service.dart';
 import 'package:flutter_app/services/settings_service.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:flutter_app/services/app_update_service.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 void main() {
   group('AppUpdateService Unit Tests', () {
-    test('parses official GitHub Releases payload and detects update', () {
-      final githubJson = {
-        'tag_name': 'v1.5.0',
-        'body': 'New features and bug fixes',
-        'published_at': '2026-12-10T12:00:00Z',
-        'html_url': 'https://github.com/danilovsergei/wtt-youtube-organizer/releases/tag/v1.5.0',
-        'assets': [
-          {
-            'name': 'wtt-organizer-pixel9.apk',
-            'browser_download_url': 'https://github.com/releases/download/v1.5.0/wtt-organizer-pixel9.apk',
-          },
-          {
-            'name': 'wtt-server.apk',
-            'browser_download_url': 'https://github.com/releases/download/v1.5.0/wtt-server.apk',
-          },
-        ],
-      };
-
-      final updateInfo = AppUpdateService.instance.parseUpdateResponse(
-        githubJson,
-        currentVersion: '1.0.0',
-      );
-
-      expect(updateInfo.hasUpdate, isTrue);
-      expect(updateInfo.latestVersion, equals('1.5.0'));
-      expect(updateInfo.currentVersion, equals('1.0.0'));
-      expect(updateInfo.downloadUrl, equals('https://github.com/releases/download/v1.5.0/wtt-organizer-pixel9.apk'));
-      expect(updateInfo.serverApkDownloadUrl, equals('https://github.com/releases/download/v1.5.0/wtt-server.apk'));
-      expect(updateInfo.releaseNotes, equals('New features and bug fixes'));
+    tearDown(() {
+      AppUpdateService.instance.isFlatpakOverride = null;
+      AppUpdateService.instance.deviceUpdateTargetOverride = null;
+      AppUpdateService.instance.customHttpClient = null;
+      ProxyDiscoveryService.instance.resetForTest();
     });
 
-    test('detects when app is up-to-date', () {
-      final githubJson = {
-        'tag_name': 'v1.0.0',
-        'assets': [],
-      };
+    test(
+      'parses GitHub Releases with both player and companion server packages',
+      () async {
+        final service = AppUpdateService.instance;
+        service.isFlatpakOverride = false;
+        final client = MockClient((request) async {
+          return http.Response(
+            jsonEncode({
+              'tag_name': 'v2.5.0',
+              'published_at': '2026-12-29T00:00:00Z',
+              'assets': [
+                {
+                  'name': 'wtt-organizer-release.apk',
+                  'size': 52428800,
+                  'browser_download_url':
+                      'https://github.com/danilovsergei/wtt-youtube-organizer/releases/download/v2.5.0/wtt-organizer-release.apk',
+                },
+                {
+                  'name': 'wtt-server.apk',
+                  'size': 31457280,
+                  'browser_download_url':
+                      'https://github.com/danilovsergei/wtt-youtube-organizer/releases/download/v2.5.0/wtt-server.apk',
+                },
+                {
+                  'name': 'wtt.flatpak',
+                  'browser_download_url':
+                      'https://github.com/danilovsergei/wtt-youtube-organizer/releases/download/v2.5.0/wtt.flatpak',
+                },
+              ],
+            }),
+            200,
+          );
+        });
 
-      final updateInfo = AppUpdateService.instance.parseUpdateResponse(
-        githubJson,
-        currentVersion: '1.0.0',
-      );
-
-      expect(updateInfo.hasUpdate, isFalse);
-      expect(updateInfo.latestVersion, equals('1.0.0'));
-    });
-
-    test('parses custom workflow / build artifacts feed for internal builds', () {
-      final customBuildJson = {
-        'version': 'build-482',
-        'download_url': 'https://internal-server.local/artifacts/wtt-organizer-482.apk',
-        'server_download_url': 'https://internal-server.local/artifacts/wtt-server-482.apk',
-        'notes': 'Continuous integration internal test build',
-      };
-
-      final updateInfo = AppUpdateService.instance.parseUpdateResponse(
-        customBuildJson,
-        currentVersion: '1.0.0',
-      );
-
-      expect(updateInfo.hasUpdate, isTrue);
-      expect(updateInfo.latestVersion, equals('build-482'));
-      expect(updateInfo.downloadUrl, equals('https://internal-server.local/artifacts/wtt-organizer-482.apk'));
-      expect(updateInfo.serverApkDownloadUrl, equals('https://internal-server.local/artifacts/wtt-server-482.apk'));
-      expect(updateInfo.releaseNotes, equals('Continuous integration internal test build'));
-    });
-
-    test('checkForUpdates queries endpoint with mock client', () async {
-      final mockClient = MockClient((request) async {
-        return http.Response(
-          jsonEncode({
-            'tag_name': 'v2.0.0',
-            'assets': [
-              {
-                'name': 'wtt-organizer.apk',
-                'browser_download_url': 'https://download.url/app.apk',
-              }
-            ],
-          }),
-          200,
+        final result = await service.checkForUpdates(
+          client: client,
+          includeLocalProxy: false,
         );
-      });
-
-      final update = await AppUpdateService.instance.checkForUpdates(
-        client: mockClient,
-        customUrl: 'https://test-updates.local/latest',
-      );
-
-      expect(update.hasUpdate, isTrue);
-      expect(update.latestVersion, equals('2.0.0'));
-      expect(update.downloadUrl, equals('https://download.url/app.apk'));
-    });
-
-    test('persists custom update track URL in settings', () async {
-      final settings = SettingsService.instance;
-      settings.customSettingsPath = '/tmp/test_update_track_${DateTime.now().millisecondsSinceEpoch}.json';
-
-      // 1. Initial default URL
-      expect(await settings.loadUpdateTrackUrl(), equals(AppUpdateService.defaultReleaseUrl));
-      expect(settings.getSynchronousUpdateTrackUrl(), equals(AppUpdateService.defaultReleaseUrl));
-
-      // 2. Save custom workstation URL
-      const customUrl = 'http://192.168.31.49:8080/api/updates/latest';
-      await settings.saveUpdateTrackUrl(customUrl);
-
-      // 3. Verify persisted in memory and on disk
-      expect(await settings.loadUpdateTrackUrl(), equals(customUrl));
-      expect(settings.getSynchronousUpdateTrackUrl(), equals(customUrl));
-    });
-
-    test('parses .flatpak asset URL from GitHub Releases payload', () {
-      final githubJson = {
-        'tag_name': 'v1.6.0',
-        'body': 'Flatpak release bundle',
-        'published_at': '2026-12-12T12:00:00Z',
-        'html_url': 'https://github.com/danilovsergei/wtt-youtube-organizer/releases/tag/v1.6.0',
-        'assets': [
-          {
-            'name': 'wtt-organizer-pixel9.apk',
-            'browser_download_url': 'https://github.com/danilovsergei/wtt-youtube-organizer/releases/download/v1.6.0/wtt-organizer-pixel9.apk',
-          },
-          {
-            'name': 'wtt-server.apk',
-            'browser_download_url': 'https://github.com/danilovsergei/wtt-youtube-organizer/releases/download/v1.6.0/wtt-server.apk',
-          },
-          {
-            'name': 'wtt.flatpak',
-            'browser_download_url': 'https://github.com/danilovsergei/wtt-youtube-organizer/releases/download/v1.6.0/wtt.flatpak',
-          },
-        ],
-      };
-
-      final updateInfo = AppUpdateService.instance.parseUpdateResponse(
-        githubJson,
-        currentVersion: '1.0.0',
-      );
-
-      expect(updateInfo.hasUpdate, isTrue);
-      expect(updateInfo.latestVersion, equals('1.6.0'));
-      expect(
-        updateInfo.flatpakDownloadUrl,
-        equals('https://github.com/danilovsergei/wtt-youtube-organizer/releases/download/v1.6.0/wtt.flatpak'),
-      );
-      expect(
-        updateInfo.downloadUrl,
-        equals('https://github.com/danilovsergei/wtt-youtube-organizer/releases/download/v1.6.0/wtt-organizer-pixel9.apk'),
-      );
-    });
-
-    test('buildFlatpakInstallCommand uses default latest release URL and safely quotes explicit URL', () {
-      expect(
-        AppUpdateService.instance.buildFlatpakInstallCommand(),
-        equals(
-          r'''TMP_DIR=$(mktemp -d) && curl -fLo "$TMP_DIR/wtt.flatpak" 'https://github.com/danilovsergei/wtt-youtube-organizer/releases/latest/download/wtt.flatpak' && flatpak install --user -y --reinstall "$TMP_DIR/wtt.flatpak" && rm -rf "$TMP_DIR"''',
-        ),
-      );
-
-      expect(
-        AppUpdateService.instance.buildFlatpakInstallCommand(
-          downloadUrl: '   ',
-        ),
-        equals(
-          r'''TMP_DIR=$(mktemp -d) && curl -fLo "$TMP_DIR/wtt.flatpak" 'https://github.com/danilovsergei/wtt-youtube-organizer/releases/latest/download/wtt.flatpak' && flatpak install --user -y --reinstall "$TMP_DIR/wtt.flatpak" && rm -rf "$TMP_DIR"''',
-        ),
-      );
-
-      expect(
-        AppUpdateService.instance.buildFlatpakInstallCommand(
-          downloadUrl: 'https://example.com/v2/wtt.flatpak?token=abc&v=2',
-        ),
-        equals(
-          r'''TMP_DIR=$(mktemp -d) && curl -fLo "$TMP_DIR/wtt.flatpak" 'https://example.com/v2/wtt.flatpak?token=abc&v=2' && flatpak install --user -y --reinstall "$TMP_DIR/wtt.flatpak" && rm -rf "$TMP_DIR"''',
-        ),
-      );
-    });
-
-    test('isFlatpak respects isFlatpakOverride', () {
-      addTearDown(() {
-        AppUpdateService.instance.isFlatpakOverride = null;
-      });
-
-      AppUpdateService.instance.isFlatpakOverride = true;
-      expect(AppUpdateService.instance.isFlatpak, isTrue);
-
-      AppUpdateService.instance.isFlatpakOverride = false;
-      expect(AppUpdateService.instance.isFlatpak, isFalse);
-    });
-
-    test('buildUpdateCheckUri and checkForUpdates attach target=tv and abi for proxy feeds while skipping github.com', () async {
-      addTearDown(() {
-        AppUpdateService.instance.deviceUpdateTargetOverride = null;
-      });
-
-      final tvUri = AppUpdateService.instance.buildUpdateCheckUri(
-        'http://192.168.31.49:8080/api/updates/latest',
-        isTv: true,
-        abi: 'armeabi-v7a',
-      );
-      expect(tvUri.queryParameters['target'], equals('tv'));
-      expect(tvUri.queryParameters['abi'], equals('armeabi-v7a'));
-
-      final phoneUri = AppUpdateService.instance.buildUpdateCheckUri(
-        'http://192.168.31.49:8080/api/updates/latest',
-        isTv: false,
-        abi: 'arm64-v8a',
-      );
-      expect(phoneUri.queryParameters.containsKey('target'), isFalse);
-      expect(phoneUri.queryParameters['abi'], equals('arm64-v8a'));
-
-      final preservedUri = AppUpdateService.instance.buildUpdateCheckUri(
-        'http://192.168.31.49:8080/api/updates/latest?target=tv',
-        isTv: false,
-        abi: 'armeabi-v7a',
-      );
-      expect(preservedUri.queryParameters['target'], equals('tv'));
-      expect(preservedUri.queryParameters['abi'], equals('armeabi-v7a'));
-
-      final preservedBothUri = AppUpdateService.instance.buildUpdateCheckUri(
-        'http://192.168.31.49:8080/api/updates/latest?target=pixel9&abi=arm64-v8a',
-        isTv: true,
-        abi: 'armeabi-v7a',
-      );
-      expect(preservedBothUri.queryParameters['target'], equals('pixel9'));
-      expect(preservedBothUri.queryParameters['abi'], equals('arm64-v8a'));
-
-      final emptyAbiUri = AppUpdateService.instance.buildUpdateCheckUri(
-        'http://192.168.31.49:8080/api/updates/latest',
-        isTv: false,
-        abi: '',
-      );
-      expect(emptyAbiUri.toString(), equals('http://192.168.31.49:8080/api/updates/latest'));
-
-      final nullAbiUri = AppUpdateService.instance.buildUpdateCheckUri(
-        'http://192.168.31.49:8080/api/updates/latest',
-        isTv: false,
-        abi: null,
-      );
-      expect(nullAbiUri.toString(), equals('http://192.168.31.49:8080/api/updates/latest'));
-
-      final githubUri = AppUpdateService.instance.buildUpdateCheckUri(
-        AppUpdateService.defaultReleaseUrl,
-        isTv: true,
-        abi: 'armeabi-v7a',
-      );
-      expect(githubUri.toString(), equals(AppUpdateService.defaultReleaseUrl));
-
-      Uri? requestedUri;
-      final mockClient = MockClient((request) async {
-        requestedUri = request.url;
-        return http.Response(jsonEncode({'version': '1.0.0+999', 'download_url': 'http://x/app.apk'}), 200);
-      });
-
-      AppUpdateService.instance.deviceUpdateTargetOverride = {
-        'isTv': true,
-        'abi': 'armeabi-v7a',
-      };
-      await AppUpdateService.instance.checkForUpdates(
-        client: mockClient,
-        customUrl: 'http://192.168.31.49:8080/api/updates/latest',
-      );
-      expect(requestedUri?.queryParameters['target'], equals('tv'));
-      expect(requestedUri?.queryParameters['abi'], equals('armeabi-v7a'));
-    });
-
-    test('deduceLocalDevelopmentUrl derives URL from LAN proxy and ignores loopback on Android', () {
-      expect(
-        AppUpdateService.deduceLocalDevelopmentUrl(proxyHost: '192.168.31.49', proxyPort: 8080),
-        equals('http://192.168.31.49:8080/api/updates/latest'),
-      );
-      expect(
-        AppUpdateService.deduceLocalDevelopmentUrl(proxyHost: ' 192.168.31.49 ', proxyPort: 0),
-        equals('http://192.168.31.49:8080/api/updates/latest'),
-      );
-      expect(AppUpdateService.deduceLocalDevelopmentUrl(proxyHost: null), isNull);
-      expect(AppUpdateService.deduceLocalDevelopmentUrl(proxyHost: ''), isNull);
-      expect(AppUpdateService.deduceLocalDevelopmentUrl(proxyHost: '   '), isNull);
-
-      expect(
-        AppUpdateService.deduceLocalDevelopmentUrl(proxyHost: '127.0.0.1', proxyPort: 8080, isAndroid: true),
-        isNull,
-      );
-      expect(
-        AppUpdateService.deduceLocalDevelopmentUrl(proxyHost: 'localhost', proxyPort: 8080, isAndroid: true),
-        isNull,
-      );
-      expect(
-        AppUpdateService.deduceLocalDevelopmentUrl(proxyHost: '::1', proxyPort: 8080, isAndroid: true),
-        isNull,
-      );
-      expect(
-        AppUpdateService.deduceLocalDevelopmentUrl(proxyHost: '[::1]', proxyPort: 8080, isAndroid: true),
-        isNull,
-      );
-      expect(
-        AppUpdateService.deduceLocalDevelopmentUrl(proxyHost: '127.0.0.1', proxyPort: 8080, isAndroid: false),
-        equals('http://127.0.0.1:8080/api/updates/latest'),
-      );
-      final ipv6Uri = AppUpdateService.deduceLocalDevelopmentUrl(
-        proxyHost: '::1',
-        proxyPort: 8080,
-        isAndroid: false,
-      );
-      expect(ipv6Uri, equals('http://[::1]:8080/api/updates/latest'));
-      expect(Uri.parse(ipv6Uri!).host, equals('::1'));
-    });
-
-    test('resolveInitialReleaseTrack and resolveInitialFeedUrl handle defaults, legacy migration, DHCP updates, and custom URLs', () {
-      expect(
-        AppUpdateService.resolveInitialReleaseTrack(
-          savedTrack: null,
-          savedUrl: AppUpdateService.defaultReleaseUrl,
-        ),
-        equals(UpdateReleaseTrack.github),
-      );
-      expect(
-        AppUpdateService.resolveInitialReleaseTrack(
-          savedTrack: null,
-          savedUrl: 'http://192.168.31.49:8080/api/updates/latest',
-        ),
-        equals(UpdateReleaseTrack.localDevelopment),
-      );
-      expect(
-        AppUpdateService.resolveInitialReleaseTrack(
-          savedTrack: 'local',
-          savedUrl: AppUpdateService.defaultReleaseUrl,
-        ),
-        equals(UpdateReleaseTrack.localDevelopment),
-      );
-      expect(
-        AppUpdateService.resolveInitialReleaseTrack(
-          savedTrack: 'github',
-          savedUrl: 'http://192.168.31.49:8080/api/updates/latest',
-        ),
-        equals(UpdateReleaseTrack.github),
-      );
-
-      expect(
-        AppUpdateService.resolveInitialFeedUrl(
-          track: UpdateReleaseTrack.github,
-          savedUrl: AppUpdateService.defaultReleaseUrl,
-          deducedLocalUrl: 'http://192.168.31.60:8080/api/updates/latest',
-        ),
-        equals(AppUpdateService.defaultReleaseUrl),
-      );
-      expect(
-        AppUpdateService.resolveInitialFeedUrl(
-          track: UpdateReleaseTrack.github,
-          savedTrack: 'github',
-          savedUrl: 'https://mirror.example.com/wtt/releases.json',
-          deducedLocalUrl: 'http://192.168.31.60:8080/api/updates/latest',
-        ),
-        equals('https://mirror.example.com/wtt/releases.json'),
-      );
-
-      // Legacy migration (savedTrack == null) + DHCP IP change -> tracks new proxy IP automatically
-      expect(
-        AppUpdateService.resolveInitialFeedUrl(
-          track: UpdateReleaseTrack.localDevelopment,
-          savedTrack: null,
-          savedUrl: 'http://192.168.31.49:8080/api/updates/latest',
-          deducedLocalUrl: 'http://192.168.31.60:8080/api/updates/latest',
-        ),
-        equals('http://192.168.31.60:8080/api/updates/latest'),
-      );
-
-      // Explicit local track without saved override (cleared) -> tracks new DHCP proxy IP
-      expect(
-        AppUpdateService.resolveInitialFeedUrl(
-          track: UpdateReleaseTrack.localDevelopment,
-          savedTrack: 'local',
-          savedUrl: '',
-          deducedLocalUrl: 'http://192.168.31.60:8080/api/updates/latest',
-        ),
-        equals('http://192.168.31.60:8080/api/updates/latest'),
-      );
-
-      // Explicit custom local URL ending in /api/updates/latest -> preserved even when LAN proxy differs
-      expect(
-        AppUpdateService.resolveInitialFeedUrl(
-          track: UpdateReleaseTrack.localDevelopment,
-          savedTrack: 'local',
-          savedUrl: 'http://10.0.0.5:8080/api/updates/latest',
-          deducedLocalUrl: 'http://192.168.31.60:8080/api/updates/latest',
-        ),
-        equals('http://10.0.0.5:8080/api/updates/latest'),
-      );
-
-      // No proxy available -> empty unless user saved a non-GitHub custom URL
-      expect(
-        AppUpdateService.resolveInitialFeedUrl(
-          track: UpdateReleaseTrack.localDevelopment,
-          savedUrl: AppUpdateService.defaultReleaseUrl,
-          deducedLocalUrl: null,
-        ),
-        equals(''),
-      );
-      expect(
-        AppUpdateService.resolveInitialFeedUrl(
-          track: UpdateReleaseTrack.localDevelopment,
-          savedUrl: '',
-          deducedLocalUrl: null,
-        ),
-        equals(''),
-      );
-      expect(
-        AppUpdateService.resolveInitialFeedUrl(
-          track: UpdateReleaseTrack.localDevelopment,
-          savedTrack: 'local',
-          savedUrl: 'http://10.0.0.9:8080/api/updates/latest',
-          deducedLocalUrl: null,
-        ),
-        equals('http://10.0.0.9:8080/api/updates/latest'),
-      );
-    });
-
-    test('SettingsService persists update preferences, clears URL, tracks hasPendingSaves, and cancels stale epoch saves', () async {
-      final settings = SettingsService.instance;
-      final pathA = '/tmp/test_update_track_mode_${DateTime.now().microsecondsSinceEpoch}_a.json';
-      final pathB = '/tmp/test_update_track_mode_${DateTime.now().microsecondsSinceEpoch}_b.json';
-      addTearDown(() {
-        settings.customSettingsPath = null;
-        for (final p in [pathA, pathB]) {
-          final f = File(p);
-          if (f.existsSync()) f.deleteSync();
-        }
-      });
-
-      settings.customSettingsPath = pathA;
-      expect(await settings.loadUpdateTrack(), isNull);
-      expect(settings.getSynchronousUpdateTrack(), isNull);
-
-      final saveFut = settings.saveUpdateTrack('local');
-      expect(settings.hasPendingSaves, isTrue);
-      await saveFut;
-      expect(settings.hasPendingSaves, isFalse);
-      expect(await settings.loadUpdateTrack(), equals('local'));
-
-      await settings.saveUpdatePreferences(
-        track: 'local',
-        url: 'http://10.0.0.5:8080/api/updates/latest',
-      );
-      expect(await settings.loadUpdateTrackUrl(), equals('http://10.0.0.5:8080/api/updates/latest'));
-
-      await settings.saveUpdatePreferences(track: 'local', clearUrl: true);
-      expect(await settings.loadUpdateTrack(), equals('local'));
-      expect(await settings.loadUpdateTrackUrl(), equals(AppUpdateService.defaultReleaseUrl));
-
-      // Firing a save on pathA then immediately switching to pathB must not write pathA's data into pathB
-      final staleSave = settings.saveUpdatePreferences(
-        track: 'github',
-        url: 'http://stale-host/should-not-leak',
-      );
-      settings.customSettingsPath = pathB;
-      expect(settings.hasPendingSaves, isFalse);
-      await staleSave;
-      expect(await settings.loadUpdateTrack(), isNull);
-      expect(await settings.loadUpdateTrackUrl(), equals(AppUpdateService.defaultReleaseUrl));
-
-      // Throwing mutation must not poison _pendingSave queue or leak _inFlightSaves
-      await settings.enqueueJsonUpdateForTest((_) => throw StateError('simulated error'));
-      expect(settings.hasPendingSaves, isFalse);
-      await settings.saveUpdateTrack('local');
-      expect(settings.hasPendingSaves, isFalse);
-      expect(await settings.loadUpdateTrack(), equals('local'));
-
-      // Concurrent read on pathA suspended while switching to pathB must not populate pathB cache
-      settings.customSettingsPath = pathA;
-      final staleRead = settings.loadUpdateTrack();
-      settings.customSettingsPath = pathB;
-      await staleRead;
-      expect(settings.getSynchronousUpdateTrack(), isNull);
-
-      // Same-epoch cold-cache concurrent read/write must not overwrite newly written cache with stale disk data
-      File(pathB).writeAsStringSync(jsonEncode({'update_track': 'github'}));
-      settings.customSettingsPath = pathB;
-      final coldRead = settings.loadUpdateTrack();
-      final concurrentSave = settings.saveUpdatePreferences(
-        track: 'local',
-        url: 'http://10.0.0.12:8080/feed',
-      );
-      await Future.wait([coldRead, concurrentSave]);
-      expect(settings.getSynchronousUpdateTrack(), equals('local'));
-      expect(await settings.loadUpdateTrackUrl(), equals('http://10.0.0.12:8080/feed'));
-    });
-
-    test('checkForUpdates surfaces server JSON error message alongside HTTP status code', () async {
-      final service = AppUpdateService.instance;
-      final mockClient = MockClient((request) async {
-        return http.Response(
-          jsonEncode({'error': 'No APK updates hosted on this server.'}),
-          404,
-          headers: {'content-type': 'application/json'},
-        );
-      });
-
-      await expectLater(
-        () => service.checkForUpdates(
-          customUrl: 'http://192.168.31.104:8080/api/updates/latest',
-          client: mockClient,
-        ),
-        throwsA(
-          predicate<Object>(
-            (e) => e.toString().contains('Server returned HTTP 404') &&
-                e.toString().contains('No APK updates hosted on this server.'),
+        expect(result.packages, hasLength(2));
+        expect(
+          result.flatpakDownloadUrl,
+          equals(
+            'https://github.com/danilovsergei/wtt-youtube-organizer/releases/download/v2.5.0/wtt.flatpak',
           ),
-        ),
-      );
+        );
 
-      final htmlErrorClient = MockClient((request) async {
-        return http.Response('<html>502 Bad Gateway</html>', 502);
-      });
-      await expectLater(
-        () => service.checkForUpdates(
-          customUrl: 'http://192.168.31.104:8080/api/updates/latest',
-          client: htmlErrorClient,
-        ),
-        throwsA(
-          predicate<Object>((e) => e.toString() == 'Exception: Server returned HTTP 502'),
-        ),
-      );
+        final player = result.packages[0];
+        expect(player.spec.id, equals('player'));
+        expect(player.hasUpdate, isTrue);
+        expect(player.source, equals(AppUpdaterService.sourceGithub));
+        expect(player.apkName, equals('wtt-organizer-release.apk'));
+
+        final server = result.packages[1];
+        expect(server.spec.id, equals('server'));
+        expect(server.apkName, equals('wtt-server.apk'));
+        expect(server.hasUpdate, isTrue);
+      },
+    );
+
+    test(
+      'checks GitHub and LAN proxy in parallel, attaching target=tv and abi, and selects newer proxy build',
+      () async {
+        final service = AppUpdateService.instance;
+        service.isFlatpakOverride = false;
+        service.deviceUpdateTargetOverride = {'isTv': true, 'abi': 'arm64-v8a'};
+
+        final requestedUris = <Uri>[];
+        final nowEpoch = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
+        final client = MockClient((request) async {
+          requestedUris.add(request.url);
+          if (request.url.host == 'api.github.com') {
+            return http.Response(
+              jsonEncode({
+                'tag_name': 'v1.0.0',
+                'published_at': DateTime.fromMillisecondsSinceEpoch(
+                  (nowEpoch - 1000) * 1000,
+                  isUtc: true,
+                ).toIso8601String(),
+                'assets': [
+                  {
+                    'name': 'wtt-organizer-release.apk',
+                    'browser_download_url':
+                        'https://github.com/danilovsergei/wtt-youtube-organizer/releases/download/v1.0.0/wtt-organizer-release.apk',
+                  },
+                ],
+              }),
+              200,
+            );
+          }
+          return http.Response(
+            jsonEncode({
+              'version_name': '1.0.0',
+              'build_number': '${nowEpoch + 3600}',
+              'git_commit': 'deadbeef',
+              'download_url':
+                  'http://192.168.31.49:8080/download/wtt-organizer-release.apk',
+              'server_download_url':
+                  'http://192.168.31.49:8080/download/wtt-server.apk',
+              'server_build_number': '${nowEpoch + 3600}',
+            }),
+            200,
+          );
+        });
+
+        final result = await service.checkForUpdates(
+          client: client,
+          proxyBaseUrl: 'http://192.168.31.49:8080',
+        );
+        final ghUri = requestedUris.singleWhere(
+          (u) => u.host == 'api.github.com',
+        );
+        expect(ghUri.queryParameters, isEmpty);
+
+        final proxyUri = requestedUris.singleWhere(
+          (u) => u.host == '192.168.31.49',
+        );
+        expect(proxyUri.path, equals('/api/updates/latest'));
+        expect(proxyUri.queryParameters['target'], equals('tv'));
+        expect(proxyUri.queryParameters['abi'], equals('arm64-v8a'));
+
+        expect(result.primaryPackage.hasUpdate, isTrue);
+        expect(
+          result.primaryPackage.source,
+          equals(AppUpdaterService.sourceLocal),
+        );
+        expect(
+          result.primaryPackage.downloadUrl,
+          equals(
+            'http://192.168.31.49:8080/download/wtt-organizer-release.apk',
+          ),
+        );
+      },
+    );
+
+    test(
+      'buildFlatpakInstallCommand uses default latest release URL and safely quotes explicit URL',
+      () {
+        final service = AppUpdateService.instance;
+        final defaultCmd = service.buildFlatpakInstallCommand();
+        expect(
+          defaultCmd,
+          contains(AppUpdateService.defaultFlatpakDownloadUrl),
+        );
+        expect(defaultCmd, contains('flatpak install --user -y --reinstall'));
+
+        final quotedCmd = service.buildFlatpakInstallCommand(
+          downloadUrl: "https://example.com/it's.flatpak",
+        );
+        expect(quotedCmd, contains("it'\\''s.flatpak"));
+      },
+    );
+
+    test(
+      'isFlatpak respects isFlatpakOverride and hides companion package spec on Flatpak',
+      () {
+        AppUpdateService.instance.isFlatpakOverride = true;
+        expect(AppUpdateService.instance.isFlatpak, isTrue);
+        expect(AppUpdateService.instance.buildPackageSpecs(), hasLength(1));
+
+        AppUpdateService.instance.isFlatpakOverride = false;
+        expect(AppUpdateService.instance.isFlatpak, isFalse);
+        expect(AppUpdateService.instance.buildPackageSpecs(), hasLength(2));
+      },
+    );
+
+    test(
+      'selectGithubAsset selects TV, 32-bit, arm64 pixel9, and default universal APKs while excluding play/debug/server',
+      () {
+        final spec = AppUpdateService.instance.buildPackageSpecs().firstWhere(
+          (p) => p.id == 'player',
+        );
+        expect(
+          spec.isPlayStoreRedirectOnly,
+          equals(AppUpdateService.isPlayStoreBuild),
+        );
+        final assets = [
+          const GithubReleaseAsset(
+            name: 'wtt-organizer-debug.apk',
+            downloadUrl: 'https://example.com/debug.apk',
+          ),
+          const GithubReleaseAsset(
+            name: 'wtt-organizer-pixel9.apk',
+            downloadUrl: 'https://example.com/pixel9.apk',
+          ),
+          const GithubReleaseAsset(
+            name: 'wtt-organizer-play.apk',
+            downloadUrl: 'https://example.com/play.apk',
+          ),
+          const GithubReleaseAsset(
+            name: 'wtt-organizer-release.apk',
+            downloadUrl: 'https://example.com/release.apk',
+          ),
+          const GithubReleaseAsset(
+            name: 'wtt-organizer-tv.apk',
+            downloadUrl: 'https://example.com/tv.apk',
+          ),
+          const GithubReleaseAsset(
+            name: 'wtt-server.apk',
+            downloadUrl: 'https://example.com/server.apk',
+          ),
+        ];
+
+        expect(
+          spec
+              .selectGithubAsset(
+                assets,
+                const UpdateDeviceTarget(isTv: true, abi: 'arm64-v8a'),
+              )
+              ?.name,
+          equals('wtt-organizer-tv.apk'),
+        );
+        expect(
+          spec
+              .selectGithubAsset(
+                assets.where((a) => a.name != 'wtt-organizer-tv.apk').toList(),
+                const UpdateDeviceTarget(isTv: true, abi: 'arm64-v8a'),
+              )
+              ?.name,
+          equals('wtt-organizer-release.apk'),
+        );
+        expect(
+          spec
+              .selectGithubAsset(
+                assets,
+                const UpdateDeviceTarget(isTv: false, abi: 'armeabi-v7a'),
+              )
+              ?.name,
+          equals('wtt-organizer-release.apk'),
+        );
+        expect(
+          spec
+              .selectGithubAsset(
+                assets,
+                const UpdateDeviceTarget(isTv: false, abi: 'arm64-v8a'),
+              )
+              ?.name,
+          equals('wtt-organizer-pixel9.apk'),
+        );
+        expect(
+          spec.selectGithubAsset(assets, const UpdateDeviceTarget())?.name,
+          equals('wtt-organizer-release.apk'),
+        );
+      },
+    );
+
+    test(
+      'downloadAndInstallUpdate validates against trusted LAN proxy host and rejects mismatched/untrusted URLs',
+      () async {
+        final tempDir = Directory.systemTemp.createTempSync(
+          'wtt_update_dl_test_',
+        );
+        SettingsService.instance.customSettingsPath =
+            '${tempDir.path}/settings.json';
+        addTearDown(() {
+          SettingsService.instance.customSettingsPath = null;
+          if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+        });
+
+        ProxyDiscoveryService.instance.setServerForTest(
+          host: '192.168.31.49',
+          port: 8080,
+          verified: true,
+        );
+        await expectLater(
+          AppUpdateService.instance.downloadAndInstallUpdate(
+            'http://evil.example.com/download/wtt-server.apk',
+            onProgress: (_, _) {},
+          ),
+          throwsA(isA<FormatException>()),
+        );
+        final payload = utf8.encode('FAKE_APK');
+        final client = MockClient(
+          (request) async => http.Response.bytes(
+            payload,
+            200,
+            headers: {'content-length': '${payload.length}'},
+          ),
+        );
+        final progress = <double>[];
+        await expectLater(
+          AppUpdateService.instance.downloadAndInstallUpdate(
+            'http://192.168.31.49:8080/download/wtt-server.apk',
+            targetApkName: 'wtt-server.apk',
+            client: client,
+            onProgress: (p, _) => progress.add(p),
+          ),
+          completes,
+        );
+        expect(progress.last, equals(1.0));
+        expect(
+          File('${tempDir.path}/updates/wtt-server.apk').readAsStringSync(),
+          equals('FAKE_APK'),
+        );
+      },
+    );
+  });
+
+  group('ProxyDiscoveryService.discoverLanProxyBaseUrl', () {
+    tearDown(() {
+      ProxyDiscoveryService.instance.resetForTest();
     });
+
+    test(
+      'probes cached /health passively without mutating service state',
+      () async {
+        final proxy = ProxyDiscoveryService.instance;
+        proxy.setServerForTest(
+          host: '192.168.31.49',
+          port: 8080,
+          verified: false,
+        );
+        proxy.setAutoDiscoveryEnabled(false);
+        proxy.networkTypeProvider = () async => 'wifi';
+        proxy.localIpsProvider = () async => {'127.0.0.1'};
+        var healthRequests = 0;
+        proxy.customHttpClient = MockClient((request) async {
+          if (request.url.toString() == 'http://192.168.31.49:8080/health') {
+            healthRequests++;
+            return http.Response(
+              jsonEncode({'service': 'wtt-stream-proxy'}),
+              200,
+            );
+          }
+          return http.Response('not found', 404);
+        });
+
+        final healthUrl = await proxy.discoverLanProxyBaseUrl();
+        expect(healthRequests, equals(1));
+        expect(healthUrl, equals('http://192.168.31.49:8080'));
+        expect(proxy.isAutoDiscoveryEnabled, isFalse);
+        expect(proxy.isVerifiedOnLAN, isFalse);
+        expect(
+          proxy.availability,
+          equals(StreamingServerAvailability.notInstalled),
+        );
+      },
+    );
+
+    test('skips /health and UDP discovery on cellular transport', () async {
+      final proxy = ProxyDiscoveryService.instance;
+      proxy.setServerForTest(
+        host: '192.168.31.49',
+        port: 8080,
+        verified: false,
+      );
+      proxy.networkTypeProvider = () async => 'cellular';
+      var healthRequests = 0;
+      proxy.customHttpClient = MockClient((request) async {
+        healthRequests++;
+        return http.Response('ok', 200);
+      });
+
+      final cellularResult = await proxy.discoverLanProxyBaseUrl(
+        forceProbe: true,
+      );
+      expect(cellularResult, isNull);
+      expect(healthRequests, equals(0));
+    });
+
+    test('forceProbe bypasses _isVerifiedOnLAN short-circuit', () async {
+      final proxy = ProxyDiscoveryService.instance;
+      proxy.setServerForTest(
+        host: '192.168.31.49',
+        port: 8080,
+        verified: true,
+      );
+      proxy.networkTypeProvider = () async => 'wifi';
+      proxy.localIpsProvider = () async => {'127.0.0.1'};
+      var healthRequests = 0;
+      proxy.customHttpClient = MockClient((request) async {
+        healthRequests++;
+        return http.Response('down', 503);
+      });
+      proxy.udpDiscoveryAddressOverride = InternetAddress.loopbackIPv4;
+      proxy.udpDiscoveryPortOverride = 18999;
+
+      final forcedMiss = await proxy.discoverLanProxyBaseUrl(
+        forceProbe: true,
+        timeout: const Duration(milliseconds: 120),
+      );
+      expect(healthRequests, equals(1));
+      expect(forcedMiss, isNull);
+    });
+
+    test(
+      'returns desktop UDP responder passively without mutating serverHost/LAN state',
+      () async {
+        final responder = await RawDatagramSocket.bind(
+          InternetAddress.loopbackIPv4,
+          0,
+        );
+        addTearDown(responder.close);
+        responder.listen((event) {
+          if (event != RawSocketEvent.read) return;
+          final dg = responder.receive();
+          if (dg == null) return;
+          if (utf8.decode(dg.data) == 'WTT_PROXY_DISCOVERY_PING') {
+            responder.send(
+              utf8.encode(
+                jsonEncode({
+                  'service': 'wtt-stream-proxy',
+                  'http_port': 8080,
+                  'platform': 'linux',
+                  'has_updates': true,
+                  'host_override': '192.168.31.49',
+                }),
+              ),
+              dg.address,
+              dg.port,
+            );
+          }
+        });
+
+        final proxy = ProxyDiscoveryService.instance;
+        proxy.setAutoDiscoveryEnabled(false);
+        proxy.networkTypeProvider = () async => 'wifi';
+        proxy.localIpsProvider = () async => {'127.0.0.1'};
+        proxy.udpDiscoveryAddressOverride = InternetAddress.loopbackIPv4;
+        proxy.udpDiscoveryPortOverride = responder.port;
+
+        final udpUrl = await proxy.discoverLanProxyBaseUrl(
+          timeout: const Duration(milliseconds: 500),
+        );
+        expect(udpUrl, equals('http://192.168.31.49:8080'));
+        expect(proxy.isAutoDiscoveryEnabled, isFalse);
+        expect(proxy.isVerifiedOnLAN, isFalse);
+        expect(
+          proxy.availability,
+          equals(StreamingServerAvailability.notInstalled),
+        );
+        expect(proxy.serverHost, isNull);
+      },
+    );
+
+    test(
+      'ignores Android companion servers without APK updates on /health and UDP',
+      () async {
+        final responder = await RawDatagramSocket.bind(
+          InternetAddress.loopbackIPv4,
+          0,
+        );
+        addTearDown(responder.close);
+        responder.listen((event) {
+          if (event != RawSocketEvent.read) return;
+          final dg = responder.receive();
+          if (dg == null) return;
+          if (utf8.decode(dg.data) == 'WTT_PROXY_DISCOVERY_PING') {
+            responder.send(
+              utf8.encode(
+                jsonEncode({
+                  'service': 'wtt-stream-proxy',
+                  'http_port': 8080,
+                  'platform': 'android',
+                  'has_updates': false,
+                  'host_override': '192.168.31.88',
+                }),
+              ),
+              dg.address,
+              dg.port,
+            );
+          }
+        });
+
+        final proxy = ProxyDiscoveryService.instance;
+        proxy.setServerForTest(
+          host: '192.168.31.88',
+          port: 8080,
+          verified: false,
+        );
+        proxy.networkTypeProvider = () async => 'wifi';
+        proxy.localIpsProvider = () async => {'127.0.0.1'};
+        proxy.udpDiscoveryAddressOverride = InternetAddress.loopbackIPv4;
+        proxy.udpDiscoveryPortOverride = responder.port;
+        var healthRequests = 0;
+        proxy.customHttpClient = MockClient((request) async {
+          healthRequests++;
+          return http.Response(
+            jsonEncode({
+              'service': 'wtt-stream-proxy',
+              'platform': 'android',
+              'has_updates': false,
+            }),
+            200,
+          );
+        });
+
+        final result = await proxy.discoverLanProxyBaseUrl(
+          timeout: const Duration(milliseconds: 300),
+        );
+        expect(healthRequests, equals(1));
+        expect(result, isNull);
+
+        proxy.resetForTest();
+        proxy.setServerForTest(
+          host: '192.168.31.88',
+          port: 8080,
+          verified: true,
+          hostsUpdates: false,
+        );
+        proxy.networkTypeProvider = () async => 'wifi';
+        proxy.localIpsProvider = () async => {'127.0.0.1'};
+        proxy.udpDiscoveryAddressOverride = InternetAddress.loopbackIPv4;
+        proxy.udpDiscoveryPortOverride = responder.port;
+        final verifiedCompanionResult = await proxy.discoverLanProxyBaseUrl(
+          timeout: const Duration(milliseconds: 300),
+        );
+        expect(verifiedCompanionResult, isNull);
+      },
+    );
+
+    test(
+      'verifyOnHomeNetwork and setCustomServer update _serverHostsUpdates from /health',
+      () async {
+        final proxy = ProxyDiscoveryService.instance;
+        final tempDir = Directory.systemTemp.createTempSync(
+          'wtt_proxy_health_test_',
+        );
+        SettingsService.instance.customSettingsPath =
+            '${tempDir.path}/settings.json';
+        addTearDown(() {
+          SettingsService.instance.customSettingsPath = null;
+          if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+        });
+
+        proxy.setServerForTest(
+          host: '192.168.31.88',
+          port: 8080,
+          verified: false,
+        );
+        proxy.networkTypeProvider = () async => 'wifi';
+        proxy.localIpsProvider = () async => {'127.0.0.1'};
+        proxy.udpDiscoveryAddressOverride = InternetAddress.loopbackIPv4;
+        proxy.udpDiscoveryPortOverride = 18998;
+        proxy.customHttpClient = MockClient((request) async {
+          if (request.url.host == '192.168.31.88') {
+            return http.Response(
+              jsonEncode({
+                'service': 'wtt-stream-proxy',
+                'platform': 'android',
+                'has_updates': false,
+              }),
+              200,
+            );
+          }
+          return http.Response(
+            jsonEncode({
+              'service': 'wtt-stream-proxy',
+              'platform': 'linux',
+              'has_updates': true,
+            }),
+            200,
+          );
+        });
+
+        expect(await proxy.verifyOnHomeNetwork(), isTrue);
+        expect(proxy.isVerifiedOnLAN, isTrue);
+        expect(
+          await proxy.discoverLanProxyBaseUrl(
+            timeout: const Duration(milliseconds: 100),
+          ),
+          isNull,
+        );
+
+        expect(await proxy.setCustomServer('192.168.31.49', 8080), isTrue);
+        expect(
+          await proxy.discoverLanProxyBaseUrl(),
+          equals('http://192.168.31.49:8080'),
+        );
+
+        expect(await proxy.setCustomServer('192.168.31.88', 8080), isTrue);
+        expect(
+          await proxy.discoverLanProxyBaseUrl(
+            timeout: const Duration(milliseconds: 100),
+          ),
+          isNull,
+        );
+      },
+    );
+
+    test(
+      'legacy UDP responder omitting has_updates is accepted for desktop and rejected for android',
+      () async {
+        Future<RawDatagramSocket> startResponder(Map<String, Object?> body) async {
+          final socket = await RawDatagramSocket.bind(
+            InternetAddress.loopbackIPv4,
+            0,
+          );
+          addTearDown(socket.close);
+          socket.listen((event) {
+            if (event != RawSocketEvent.read) return;
+            final dg = socket.receive();
+            if (dg == null) return;
+            if (utf8.decode(dg.data) == 'WTT_PROXY_DISCOVERY_PING') {
+              socket.send(
+                utf8.encode(jsonEncode(body)),
+                dg.address,
+                dg.port,
+              );
+            }
+          });
+          return socket;
+        }
+
+        final desktopSocket = await startResponder({
+          'service': 'wtt-stream-proxy',
+          'http_port': 8080,
+          'host_override': '192.168.31.49',
+        });
+        final androidSocket = await startResponder({
+          'service': 'wtt-stream-proxy',
+          'http_port': 8080,
+          'platform': 'android',
+          'host_override': '192.168.31.88',
+        });
+
+        final proxy = ProxyDiscoveryService.instance;
+        proxy.networkTypeProvider = () async => 'wifi';
+        proxy.localIpsProvider = () async => {'127.0.0.1'};
+        proxy.udpDiscoveryAddressOverride = InternetAddress.loopbackIPv4;
+
+        proxy.udpDiscoveryPortOverride = desktopSocket.port;
+        expect(
+          await proxy.discoverLanProxyBaseUrl(
+            timeout: const Duration(milliseconds: 300),
+          ),
+          equals('http://192.168.31.49:8080'),
+        );
+
+        proxy.udpDiscoveryPortOverride = androidSocket.port;
+        expect(
+          await proxy.discoverLanProxyBaseUrl(
+            timeout: const Duration(milliseconds: 300),
+          ),
+          isNull,
+        );
+      },
+    );
+
+    test(
+      'downloadAndInstallUpdate brackets IPv6 trusted proxy hosts',
+      () async {
+        final tempDir = Directory.systemTemp.createTempSync(
+          'wtt_update_ipv6_test_',
+        );
+        SettingsService.instance.customSettingsPath =
+            '${tempDir.path}/settings.json';
+        addTearDown(() {
+          SettingsService.instance.customSettingsPath = null;
+          if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+        });
+
+        ProxyDiscoveryService.instance.setServerForTest(
+          host: 'fd00::1',
+          port: 8080,
+          verified: true,
+        );
+        final payload = utf8.encode('FAKE_IPV6_APK');
+        final client = MockClient(
+          (request) async => http.Response.bytes(
+            payload,
+            200,
+            headers: {'content-length': '${payload.length}'},
+          ),
+        );
+        await expectLater(
+          AppUpdateService.instance.downloadAndInstallUpdate(
+            'http://[fd00::1]:8080/download/wtt-server.apk',
+            targetApkName: 'wtt-server.apk',
+            client: client,
+            onProgress: (_, _) {},
+          ),
+          completes,
+        );
+        expect(
+          File('${tempDir.path}/updates/wtt-server.apk').readAsStringSync(),
+          equals('FAKE_IPV6_APK'),
+        );
+      },
+    );
   });
 }

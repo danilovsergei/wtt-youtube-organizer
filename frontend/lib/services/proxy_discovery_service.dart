@@ -1,4 +1,5 @@
 import 'app_update_service.dart';
+import 'package:flutter_app_updater/flutter_app_updater.dart' as updater;
 import 'package:flutter/widgets.dart';
 import 'package:flutter/services.dart';
 import 'dart:async';
@@ -26,7 +27,9 @@ class ProxyDiscoveryService extends ChangeNotifier {
   ProxyDiscoveryService._();
 
   static const MethodChannel _settingsChannel = MethodChannel('wtt/settings');
-  static const EventChannel _networkEventsChannel = EventChannel('wtt/network_events');
+  static const EventChannel _networkEventsChannel = EventChannel(
+    'wtt/network_events',
+  );
 
   bool _isAutoDiscoveryEnabled = true;
   String? _serverHost;
@@ -34,10 +37,12 @@ class ProxyDiscoveryService extends ChangeNotifier {
   String? _serverInstanceId;
   String? _serverHostname;
   bool _isVerifiedOnLAN = false;
+  bool _serverHostsUpdates = true;
   bool _isInitializing = false;
   bool _isLocalServerBound = false;
   bool _isAppInBackground = false;
-  StreamingServerAvailability _availability = StreamingServerAvailability.notInstalled;
+  StreamingServerAvailability _availability =
+      StreamingServerAvailability.notInstalled;
   Future<StreamingServerAvailability>? _inFlightEnsure;
   bool _inFlightAllowsAutoStart = false;
   StreamSubscription<dynamic>? _networkEventSub;
@@ -78,6 +83,9 @@ class ProxyDiscoveryService extends ChangeNotifier {
   Future<bool> Function()? lanDiscoverOverride;
 
   @visibleForTesting
+  Future<String?> Function()? lanUpdateFeedDiscoverOverride;
+
+  @visibleForTesting
   http.Client? customHttpClient;
 
   @visibleForTesting
@@ -98,8 +106,10 @@ class ProxyDiscoveryService extends ChangeNotifier {
   String? get serverHostname => _serverHostname;
   bool get isVerifiedOnLAN => _isVerifiedOnLAN;
   StreamingServerAvailability get availability => _availability;
-  bool get isLocalhostActive => _availability == StreamingServerAvailability.connectedLocalhost;
-  bool get isCheckingServer => _availability == StreamingServerAvailability.checking;
+  bool get isLocalhostActive =>
+      _availability == StreamingServerAvailability.connectedLocalhost;
+  bool get isCheckingServer =>
+      _availability == StreamingServerAvailability.checking;
   bool get isStartingLocalServer =>
       _availability == StreamingServerAvailability.startingLocalhost;
   bool get hasActiveStreamingServer =>
@@ -107,34 +117,23 @@ class ProxyDiscoveryService extends ChangeNotifier {
       _availability == StreamingServerAvailability.connectedLan ||
       _availability == StreamingServerAvailability.connectedLocalhost;
   bool get isLocalServerBound => _isLocalServerBound;
-  bool get isAndroidPlatform => isAndroidOverride ?? (!kIsWeb && Platform.isAndroid);
+  bool get isAndroidPlatform =>
+      isAndroidOverride ?? (!kIsWeb && Platform.isAndroid);
   int get effectiveLocalPort => localServerPortOverride ?? 8080;
 
   static bool get _isAutomatedTestBinding {
     try {
-      return WidgetsBinding.instance.runtimeType.toString().contains('Automated');
+      return WidgetsBinding.instance.runtimeType.toString().contains(
+        'Automated',
+      );
     } catch (_) {
       return true;
     }
   }
 
   /// Returns true when [host] refers to loopback or a local network interface IP.
-  static bool isLocalSelfHost(String? host, Set<String> localIps) {
-    final normalized = host?.trim().toLowerCase() ?? '';
-    if (normalized.isEmpty) return false;
-    final unbracketed = (normalized.startsWith('[') && normalized.endsWith(']'))
-        ? normalized.substring(1, normalized.length - 1)
-        : normalized;
-    return localIps.contains(unbracketed);
-  }
-
-  static int _proxyPriorityScore(Map<String, dynamic> candidate) {
-    if (candidate['has_updates'] == true) return 3;
-    final platform = candidate['platform']?.toString().trim().toLowerCase();
-    if (platform != null && platform.isNotEmpty && platform != 'android') return 2;
-    if (platform == null || platform.isEmpty) return 1;
-    return 0;
-  }
+  static bool isLocalSelfHost(String? host, Set<String> localIps) =>
+      updater.isLocalSelfHost(host, localIps);
 
   /// Excludes self-device addresses and prefers desktop/update-hosting servers
   /// (`has_updates == true` or non-Android `platform`) over remote Android companions.
@@ -142,22 +141,24 @@ class ProxyDiscoveryService extends ChangeNotifier {
     List<Map<String, dynamic>> candidates, {
     required Set<String> localIps,
   }) {
-    final remote = candidates
-        .where((c) => !isLocalSelfHost(c['host']?.toString(), localIps))
+    final mapped = candidates
+        .map(
+          (c) => updater.LanProxyCandidate(
+            host: c['host']?.toString() ?? '',
+            httpPort: (c['http_port'] as num?)?.toInt() ?? 8080,
+            instanceId: c['instance_id']?.toString(),
+            hostname: c['hostname']?.toString(),
+            platform: c['platform']?.toString(),
+            hasUpdates: c['has_updates'] == true,
+            rawPayload: c,
+          ),
+        )
         .toList();
-    if (remote.isEmpty) return null;
-
-    var best = remote.first;
-    var bestScore = _proxyPriorityScore(best);
-    for (var i = 1; i < remote.length; i++) {
-      final candidate = remote[i];
-      final candidateScore = _proxyPriorityScore(candidate);
-      if (candidateScore > bestScore) {
-        best = candidate;
-        bestScore = candidateScore;
-      }
-    }
-    return best;
+    final best = updater.selectBestLanProxyCandidate(
+      mapped,
+      localIps: localIps,
+    );
+    return best?.rawPayload;
   }
 
   Future<Set<String>> _getLocalIpv4Addresses() async {
@@ -166,7 +167,9 @@ class ProxyDiscoveryService extends ChangeNotifier {
     }
     final ips = <String>{'127.0.0.1', 'localhost', '::1'};
     try {
-      final interfaces = await NetworkInterface.list(type: InternetAddressType.IPv4);
+      final interfaces = await NetworkInterface.list(
+        type: InternetAddressType.IPv4,
+      );
       for (final iface in interfaces) {
         for (final addr in iface.addresses) {
           ips.add(addr.address.toLowerCase());
@@ -190,7 +193,8 @@ class ProxyDiscoveryService extends ChangeNotifier {
       }
       _serverHost = await SettingsService.instance.loadStreamProxyHost();
       _serverHttpPort = await SettingsService.instance.loadStreamProxyPort();
-      _serverInstanceId = await SettingsService.instance.loadStreamProxyInstanceId();
+      _serverInstanceId = await SettingsService.instance
+          .loadStreamProxyInstanceId();
 
       final localIps = await _getLocalIpv4Addresses();
       if (_serverHost != null && isLocalSelfHost(_serverHost, localIps)) {
@@ -215,7 +219,9 @@ class ProxyDiscoveryService extends ChangeNotifier {
   }
 
   void _subscribeNetworkEventsIfAndroid() {
-    if (!isAndroidPlatform || _networkEventSub != null || _isAutomatedTestBinding) {
+    if (!isAndroidPlatform ||
+        _networkEventSub != null ||
+        _isAutomatedTestBinding) {
       return;
     }
     _settingsChannel.setMethodCallHandler((call) async {
@@ -223,7 +229,10 @@ class ProxyDiscoveryService extends ChangeNotifier {
         _isLocalServerBound = false;
         if (_availability == StreamingServerAvailability.connectedLocalhost ||
             _availability == StreamingServerAvailability.startingLocalhost) {
-          _setAvailability(StreamingServerAvailability.installedNotRunning, lanVerified: false);
+          _setAvailability(
+            StreamingServerAvailability.installedNotRunning,
+            lanVerified: false,
+          );
         }
       }
       return null;
@@ -239,7 +248,9 @@ class ProxyDiscoveryService extends ChangeNotifier {
         },
       );
     } catch (e) {
-      LogService.instance.log('[PROXY] Failed to subscribe to network events: $e');
+      LogService.instance.log(
+        '[PROXY] Failed to subscribe to network events: $e',
+      );
     }
   }
 
@@ -250,12 +261,14 @@ class ProxyDiscoveryService extends ChangeNotifier {
     String? instanceId,
     String? hostname,
     bool verified = true,
+    bool hostsUpdates = true,
   }) {
     _serverHost = host;
     _serverHttpPort = port;
     _serverInstanceId = instanceId;
     _serverHostname = hostname;
     _isVerifiedOnLAN = verified;
+    _serverHostsUpdates = hostsUpdates;
     _availability = verified
         ? StreamingServerAvailability.connectedLan
         : StreamingServerAvailability.notInstalled;
@@ -277,6 +290,7 @@ class ProxyDiscoveryService extends ChangeNotifier {
     _serverInstanceId = null;
     _serverHostname = null;
     _isVerifiedOnLAN = false;
+    _serverHostsUpdates = true;
     _isLocalServerBound = false;
     _isAppInBackground = false;
     _availability = StreamingServerAvailability.notInstalled;
@@ -299,6 +313,7 @@ class ProxyDiscoveryService extends ChangeNotifier {
     bindLocalServerStopper = null;
     lanHealthCheckerOverride = null;
     lanDiscoverOverride = null;
+    lanUpdateFeedDiscoverOverride = null;
     customHttpClient = null;
     localServerPortOverride = null;
     localStartPollInterval = const Duration(milliseconds: 300);
@@ -311,30 +326,47 @@ class ProxyDiscoveryService extends ChangeNotifier {
     final cleanHost = host.trim();
     if (cleanHost.isEmpty) return false;
 
-    LogService.instance.log('[PROXY] Testing custom server: http://$cleanHost:$port/health');
+    LogService.instance.log(
+      '[PROXY] Testing custom server: http://$cleanHost:$port/health',
+    );
     try {
       final url = Uri.parse('http://$cleanHost:$port/health');
       final client = customHttpClient ?? http.Client();
       try {
-        final response = await client.get(url).timeout(const Duration(seconds: 4));
+        final response = await client
+            .get(url)
+            .timeout(const Duration(seconds: 4));
 
         if (response.statusCode == 200) {
           final data = jsonDecode(response.body) as Map<String, dynamic>;
           if (data['service'] == 'wtt-stream-proxy') {
-            final isLocal = isLocalSelfHost(cleanHost, await _getLocalIpv4Addresses());
+            final isLocal = isLocalSelfHost(
+              cleanHost,
+              await _getLocalIpv4Addresses(),
+            );
             if (isLocal) {
               // Do not overwrite cached LAN proxy host with loopback/self-device IP;
               // returning to Home Wi-Fi must still probe or discover the workstation proxy.
-              _setAvailability(StreamingServerAvailability.connectedLocalhost, lanVerified: false);
+              _setAvailability(
+                StreamingServerAvailability.connectedLocalhost,
+                lanVerified: false,
+              );
             } else {
               _serverHost = cleanHost;
               _serverHttpPort = port;
               _serverInstanceId = data['instance_id'] as String?;
               _serverHostname = data['hostname'] as String?;
+              _serverHostsUpdates = _hostsApkUpdates(
+                hasUpdates: data['has_updates'],
+                platform: data['platform'],
+              );
               if (_isLocalServerBound) {
                 await stopLocalCompanionServer();
               }
-              _setAvailability(StreamingServerAvailability.connectedLan, lanVerified: true);
+              _setAvailability(
+                StreamingServerAvailability.connectedLan,
+                lanVerified: true,
+              );
 
               await SettingsService.instance.saveStreamProxyConfig(
                 host: _serverHost!,
@@ -343,7 +375,9 @@ class ProxyDiscoveryService extends ChangeNotifier {
               );
             }
 
-            LogService.instance.log('[PROXY] Successfully verified server $cleanHost:$port (local=$isLocal)');
+            LogService.instance.log(
+              '[PROXY] Successfully verified server $cleanHost:$port (local=$isLocal)',
+            );
             return true;
           }
         }
@@ -360,7 +394,9 @@ class ProxyDiscoveryService extends ChangeNotifier {
   }
 
   /// Discovers the WTT stream proxy using standard Chromecast mDNS (Multicast DNS on 224.0.0.251:5353).
-  Future<bool> discoverServer({Duration timeout = const Duration(seconds: 3)}) async {
+  Future<bool> discoverServer({
+    Duration timeout = const Duration(seconds: 3),
+  }) async {
     if (lanDiscoverOverride != null) {
       return await lanDiscoverOverride!();
     }
@@ -373,38 +409,58 @@ class ProxyDiscoveryService extends ChangeNotifier {
     if (mdnsFound) return true;
 
     // 2. Secondary: UDP Broadcast
-    LogService.instance.log('[PROXY] mDNS yielded no response, checking UDP broadcast...');
+    LogService.instance.log(
+      '[PROXY] mDNS yielded no response, checking UDP broadcast...',
+    );
     return await _discoverViaUDP(const Duration(milliseconds: 1000));
   }
 
   /// Performs mDNS lookup for _wtt-proxy._tcp.local
-  Future<bool> discoverViaMDNS({Duration timeout = const Duration(seconds: 3)}) async {
+  Future<bool> discoverViaMDNS({
+    Duration timeout = const Duration(seconds: 3),
+  }) async {
     final MDnsClient client = MDnsClient();
     final localIps = await _getLocalIpv4Addresses();
     try {
       await client.start();
 
-      await for (final PtrResourceRecord ptr in client.lookup<PtrResourceRecord>(
-        ResourceRecordQuery.serverPointer('_wtt-proxy._tcp.local'),
-      ).timeout(timeout, onTimeout: (sink) => sink.close())) {
-        
+      await for (final PtrResourceRecord ptr
+          in client
+              .lookup<PtrResourceRecord>(
+                ResourceRecordQuery.serverPointer('_wtt-proxy._tcp.local'),
+              )
+              .timeout(timeout, onTimeout: (sink) => sink.close())) {
         LogService.instance.log('[PROXY] mDNS found PTR: ${ptr.domainName}');
 
-        await for (final SrvResourceRecord srv in client.lookup<SrvResourceRecord>(
-          ResourceRecordQuery.service(ptr.domainName),
-        ).timeout(const Duration(seconds: 1), onTimeout: (sink) => sink.close())) {
-          
-          LogService.instance.log('[PROXY] mDNS found SRV: target=${srv.target}, port=${srv.port}');
+        await for (final SrvResourceRecord srv
+            in client
+                .lookup<SrvResourceRecord>(
+                  ResourceRecordQuery.service(ptr.domainName),
+                )
+                .timeout(
+                  const Duration(seconds: 1),
+                  onTimeout: (sink) => sink.close(),
+                )) {
+          LogService.instance.log(
+            '[PROXY] mDNS found SRV: target=${srv.target}, port=${srv.port}',
+          );
 
-          await for (final IPAddressResourceRecord a in client.lookup<IPAddressResourceRecord>(
-            ResourceRecordQuery.addressIPv4(srv.target),
-          ).timeout(const Duration(seconds: 1), onTimeout: (sink) => sink.close())) {
-            
+          await for (final IPAddressResourceRecord a
+              in client
+                  .lookup<IPAddressResourceRecord>(
+                    ResourceRecordQuery.addressIPv4(srv.target),
+                  )
+                  .timeout(
+                    const Duration(seconds: 1),
+                    onTimeout: (sink) => sink.close(),
+                  )) {
             final resolvedIp = a.address.address;
-            if (!isLocalSelfHost(resolvedIp, localIps) && !resolvedIp.startsWith('172.17.')) {
+            if (!isLocalSelfHost(resolvedIp, localIps) &&
+                !resolvedIp.startsWith('172.17.')) {
               _serverHost = resolvedIp;
               _serverHttpPort = srv.port;
               _serverHostname = srv.target;
+              _serverHostsUpdates = true;
               _isVerifiedOnLAN = true;
 
               LogService.instance.log(
@@ -432,110 +488,154 @@ class ProxyDiscoveryService extends ChangeNotifier {
   }
 
   @visibleForTesting
-  Future<bool> discoverViaUDPForTest(Duration timeout) => _discoverViaUDP(timeout);
+  Future<bool> discoverViaUDPForTest(Duration timeout) =>
+      _discoverViaUDP(timeout);
 
-  Future<bool> _discoverViaUDP(Duration timeout) async {
-    Timer? graceTimer;
-    Timer? timeoutTimer;
-    RawDatagramSocket? socket;
-    try {
-      final localIps = await _getLocalIpv4Addresses();
-      socket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
-      socket.broadcastEnabled = true;
-
-      final completer = Completer<bool>();
-      final pingBytes = utf8.encode('WTT_PROXY_DISCOVERY_PING');
-      final candidates = <Map<String, dynamic>>[];
-      final seenHosts = <String>{};
-
-      socket.listen((event) {
-        if (event == RawSocketEvent.read) {
-          final datagram = socket?.receive();
-          if (datagram != null) {
-            try {
-              final jsonStr = utf8.decode(datagram.data);
-              final data = jsonDecode(jsonStr) as Map<String, dynamic>;
-              if (data['service'] == 'wtt-stream-proxy') {
-                final host = (udpDiscoveryAddressOverride != null
-                        ? data['host_override']?.toString()
-                        : null) ??
-                    datagram.address.address;
-                if (isLocalSelfHost(host, localIps)) return;
-
-                if (seenHosts.add(host)) {
-                  candidates.add({...data, 'host': host});
-                }
-
-                if (_proxyPriorityScore(data) >= 2) {
-                  graceTimer?.cancel();
-                  if (!completer.isCompleted) {
-                    completer.complete(true);
-                  }
-                } else {
-                  graceTimer ??= Timer(const Duration(milliseconds: 350), () {
-                    if (!completer.isCompleted) {
-                      completer.complete(candidates.isNotEmpty);
-                    }
-                  });
-                }
-              }
-            } catch (_) {}
-          }
-        }
-      });
-
-      socket.send(
-        pingBytes,
-        udpDiscoveryAddressOverride ?? InternetAddress('255.255.255.255'),
-        udpDiscoveryPortOverride,
+  static const updater.LanDiscoveryConfig _wttDiscoveryConfig =
+      updater.LanDiscoveryConfig(
+        udpPort: 8081,
+        pingMessage: 'WTT_PROXY_DISCOVERY_PING',
+        expectedServiceName: 'wtt-stream-proxy',
+        defaultHttpPort: 8080,
       );
 
-      timeoutTimer = Timer(timeout, () {
-        graceTimer?.cancel();
-        if (!completer.isCompleted) {
-          completer.complete(candidates.isNotEmpty);
-        }
-        socket?.close();
-      });
+  Future<updater.LanProxyCandidate?> _probeLanProxy(Duration timeout) {
+    return updater.discoverLanProxy(
+      _wttDiscoveryConfig,
+      timeout: timeout,
+      discoveryAddressOverride: udpDiscoveryAddressOverride,
+      udpPortOverride: udpDiscoveryPortOverride,
+      localIpsProvider: localIpsProvider != null
+          ? () => localIpsProvider!()
+          : null,
+      log: LogService.instance.log,
+    );
+  }
 
-      final anyFound = await completer.future;
-      graceTimer?.cancel();
-      timeoutTimer.cancel();
-      socket.close();
-
-      if (!anyFound) return false;
-      final best = selectBestDiscoveredProxy(candidates, localIps: localIps);
-      if (best == null) return false;
-
-      _serverHost = best['host'] as String;
-      _serverHttpPort = best['http_port'] as int? ?? 8080;
-      _serverInstanceId = best['instance_id'] as String?;
-      _serverHostname = best['hostname'] as String?;
-      _isVerifiedOnLAN = true;
-
-      LogService.instance.log(
-        '[PROXY] Discovered proxy via UDP at $_serverHost:$_serverHttpPort '
-        '(platform=${best['platform']}, has_updates=${best['has_updates']})',
-      );
-
-      SettingsService.instance.saveStreamProxyConfig(
-        host: _serverHost!,
-        port: _serverHttpPort,
-        instanceId: _serverInstanceId,
-      );
-
-      notifyListeners();
-      return true;
-    } catch (e) {
-      graceTimer?.cancel();
-      timeoutTimer?.cancel();
-      socket?.close();
+  static bool _hostsApkUpdates({Object? hasUpdates, Object? platform}) {
+    if (hasUpdates == false) return false;
+    if (hasUpdates != true &&
+        platform?.toString().trim().toLowerCase() == 'android') {
       return false;
     }
+    return true;
+  }
+
+  /// Passively discovers a LAN proxy base URL (`http://<ip>:<port>`) without
+  /// enabling Home Streaming Proxy, changing [_isVerifiedOnLAN] / [_availability],
+  /// mutating [_serverHost], or starting the companion app.
+  Future<String?> discoverLanProxyBaseUrl({
+    Duration timeout = const Duration(seconds: 2),
+    bool forceProbe = false,
+  }) async {
+    if (lanUpdateFeedDiscoverOverride != null) {
+      return await lanUpdateFeedDiscoverOverride!();
+    }
+    if (kIsWeb) return null;
+    final isAutomatedNoOverrides =
+        _isAutomatedTestBinding &&
+        customHttpClient == null &&
+        udpDiscoveryAddressOverride == null &&
+        networkTypeProvider == null;
+    if (isAutomatedNoOverrides) {
+      final host = _serverHost?.trim() ?? '';
+      if (host.isEmpty ||
+          !_serverHostsUpdates ||
+          isLocalSelfHost(host, {'127.0.0.1', 'localhost', '::1'})) {
+        return null;
+      }
+      final port = _serverHttpPort > 0 ? _serverHttpPort : 8080;
+      return updater.LanProxyCandidate(host: host, httpPort: port).baseUrl;
+    }
+
+    final transport = await _getNetworkType();
+    if (transport == 'cellular' || transport == 'none') {
+      return null;
+    }
+
+    final localIps = await _getLocalIpv4Addresses();
+    final cachedHost = _serverHost?.trim() ?? '';
+    final normalizedPort = _serverHttpPort > 0 ? _serverHttpPort : 8080;
+    if (cachedHost.isNotEmpty && !isLocalSelfHost(cachedHost, localIps)) {
+      final cachedBaseUrl = updater.LanProxyCandidate(
+        host: cachedHost,
+        httpPort: normalizedPort,
+      ).baseUrl;
+      if (!forceProbe && _isVerifiedOnLAN && _serverHostsUpdates) {
+        return cachedBaseUrl;
+      }
+
+      if (!(_isVerifiedOnLAN && !_serverHostsUpdates)) {
+        final client = customHttpClient ?? http.Client();
+        try {
+          final healthUrl = Uri.parse('$cachedBaseUrl/health');
+          final response = await client
+              .get(healthUrl)
+              .timeout(const Duration(milliseconds: 600));
+          if (response.statusCode == 200) {
+            final data = jsonDecode(response.body);
+            if (data is Map<String, dynamic> &&
+                data['service'] == 'wtt-stream-proxy' &&
+                _hostsApkUpdates(
+                  hasUpdates: data['has_updates'],
+                  platform: data['platform'],
+                )) {
+              return cachedBaseUrl;
+            }
+          }
+        } catch (_) {
+          // Fall through to UDP LAN discovery when cached host is unreachable.
+        } finally {
+          if (customHttpClient == null) {
+            client.close();
+          }
+        }
+      }
+    }
+
+    final best = await _probeLanProxy(timeout);
+    if (best != null &&
+        _hostsApkUpdates(
+          hasUpdates: best.rawPayload['has_updates'],
+          platform: best.rawPayload['platform'] ?? best.platform,
+        )) {
+      return best.baseUrl;
+    }
+    return null;
+  }
+
+  Future<bool> _discoverViaUDP(Duration timeout) async {
+    final best = await _probeLanProxy(timeout);
+    if (best == null) return false;
+
+    _serverHost = best.host;
+    _serverHttpPort = best.httpPort;
+    _serverInstanceId = best.instanceId;
+    _serverHostname = best.hostname;
+    _serverHostsUpdates = _hostsApkUpdates(
+      hasUpdates: best.rawPayload['has_updates'],
+      platform: best.rawPayload['platform'] ?? best.platform,
+    );
+    _isVerifiedOnLAN = true;
+
+    LogService.instance.log(
+      '[PROXY] Discovered proxy via UDP at $_serverHost:$_serverHttpPort '
+      '(platform=${best.platform}, has_updates=${best.hasUpdates})',
+    );
+
+    SettingsService.instance.saveStreamProxyConfig(
+      host: _serverHost!,
+      port: _serverHttpPort,
+      instanceId: _serverInstanceId,
+    );
+
+    notifyListeners();
+    return true;
   }
 
   void _clearStaleLanAvailability() {
-    if (_availability == StreamingServerAvailability.connectedLan || _isVerifiedOnLAN) {
+    if (_availability == StreamingServerAvailability.connectedLan ||
+        _isVerifiedOnLAN) {
       _setAvailability(
         isLocalhostActive
             ? StreamingServerAvailability.connectedLocalhost
@@ -548,7 +648,9 @@ class ProxyDiscoveryService extends ChangeNotifier {
   /// Ultra-fast LAN health probe (400ms timeout).
   /// Never clobbers an active [StreamingServerAvailability.connectedLocalhost]
   /// or [StreamingServerAvailability.installedNotRunning] state when Home LAN is unreachable.
-  Future<bool> verifyOnHomeNetwork({Duration timeout = const Duration(milliseconds: 400)}) async {
+  Future<bool> verifyOnHomeNetwork({
+    Duration timeout = const Duration(milliseconds: 400),
+  }) async {
     final localIps = await _getLocalIpv4Addresses();
     if (_serverHost != null && isLocalSelfHost(_serverHost, localIps)) {
       _serverHost = null;
@@ -558,14 +660,17 @@ class ProxyDiscoveryService extends ChangeNotifier {
     if (lanHealthCheckerOverride != null) {
       final reachable = await lanHealthCheckerOverride!(timeout: timeout);
       if (reachable) {
-        _setAvailability(StreamingServerAvailability.connectedLan, lanVerified: true);
+        _setAvailability(
+          StreamingServerAvailability.connectedLan,
+          lanVerified: true,
+        );
       } else {
         _clearStaleLanAvailability();
       }
       return reachable;
     }
     if (kIsWeb) return false;
-    if (_isAutomatedTestBinding) return false;
+    if (_isAutomatedTestBinding && customHttpClient == null) return false;
     if (_serverHost == null || _serverHost!.isEmpty) {
       final discovered = await discoverServer();
       if (!discovered || _serverHost == null) {
@@ -582,14 +687,22 @@ class ProxyDiscoveryService extends ChangeNotifier {
         if (response.statusCode == 200) {
           final data = jsonDecode(response.body) as Map<String, dynamic>;
           if (data['service'] == 'wtt-stream-proxy') {
-            if (_serverInstanceId != null && data['instance_id'] != _serverInstanceId) {
+            if (_serverInstanceId != null &&
+                data['instance_id'] != _serverInstanceId) {
               LogService.instance.log('[PROXY] Server instance ID mismatch');
               _clearStaleLanAvailability();
               return false;
             }
             _serverInstanceId ??= data['instance_id'] as String?;
             _serverHostname ??= data['hostname'] as String?;
-            _setAvailability(StreamingServerAvailability.connectedLan, lanVerified: true);
+            _serverHostsUpdates = _hostsApkUpdates(
+              hasUpdates: data['has_updates'],
+              platform: data['platform'],
+            );
+            _setAvailability(
+              StreamingServerAvailability.connectedLan,
+              lanVerified: true,
+            );
             return true;
           }
         }
@@ -605,7 +718,8 @@ class ProxyDiscoveryService extends ChangeNotifier {
   }
 
   void _setAvailability(StreamingServerAvailability next, {bool? lanVerified}) {
-    final nextLan = lanVerified ?? (next == StreamingServerAvailability.connectedLan);
+    final nextLan =
+        lanVerified ?? (next == StreamingServerAvailability.connectedLan);
     if (_availability == next && _isVerifiedOnLAN == nextLan) return;
     _availability = next;
     _isVerifiedOnLAN = nextLan;
@@ -638,20 +752,34 @@ class ProxyDiscoveryService extends ChangeNotifier {
     );
   }
 
-  Uri _buildResolveUri(String host, String youtubeId, {bool forceRefresh = false, int? startSq}) {
+  Uri _buildResolveUri(
+    String host,
+    String youtubeId, {
+    bool forceRefresh = false,
+    int? startSq,
+  }) {
     final queryParams = <String, String>{};
     if (forceRefresh) queryParams['refresh'] = '1';
     if (startSq != null && startSq >= 0) queryParams['start_sq'] = '$startSq';
-    return Uri.parse('http://$host/api/resolve/$youtubeId').replace(
-      queryParameters: queryParams.isEmpty ? null : queryParams,
-    );
+    return Uri.parse(
+      'http://$host/api/resolve/$youtubeId',
+    ).replace(queryParameters: queryParams.isEmpty ? null : queryParams);
   }
 
-  Future<VideoStreamMetadata> resolveFromProxy(String youtubeId, {int? startSq}) async {
+  Future<VideoStreamMetadata> resolveFromProxy(
+    String youtubeId, {
+    int? startSq,
+  }) async {
     // 1. Primary: Resolve via proxy relay endpoint (/api/resolve/) to get proxy-relayed stream URLs!
     // This avoids GoogleVideo IP-pinning HTTP 403 Forbidden errors on mobile devices.
-    final url = _buildResolveUri('$_serverHost:$_serverHttpPort', youtubeId, startSq: startSq);
-    LogService.instance.log('[PROXY] Resolving stream via proxy relay endpoint: $url');
+    final url = _buildResolveUri(
+      '$_serverHost:$_serverHttpPort',
+      youtubeId,
+      startSq: startSq,
+    );
+    LogService.instance.log(
+      '[PROXY] Resolving stream via proxy relay endpoint: $url',
+    );
 
     try {
       final httpClient = customHttpClient;
@@ -660,7 +788,9 @@ class ProxyDiscoveryService extends ChangeNotifier {
           : await http.get(url).timeout(const Duration(seconds: 10));
       if (response.statusCode == 200) {
         final metadata = _parseResolvePayload(response.body);
-        LogService.instance.log('[PROXY] Successfully resolved ${metadata.videoStreams.length} proxy-relayed streams for $youtubeId');
+        LogService.instance.log(
+          '[PROXY] Successfully resolved ${metadata.videoStreams.length} proxy-relayed streams for $youtubeId',
+        );
         return metadata;
       }
     } catch (e) {
@@ -668,15 +798,21 @@ class ProxyDiscoveryService extends ChangeNotifier {
     }
 
     // 2. Fallback: Fetch raw manifest pass-through
-    final manifestUrl = Uri.parse('http://$_serverHost:$_serverHttpPort/api/manifest/$youtubeId');
-    LogService.instance.log('[PROXY] Fallback fetching raw manifest: $manifestUrl');
+    final manifestUrl = Uri.parse(
+      'http://$_serverHost:$_serverHttpPort/api/manifest/$youtubeId',
+    );
+    LogService.instance.log(
+      '[PROXY] Fallback fetching raw manifest: $manifestUrl',
+    );
 
     final httpClient = customHttpClient;
     final response = httpClient != null
         ? await httpClient.get(manifestUrl).timeout(const Duration(seconds: 10))
         : await http.get(manifestUrl).timeout(const Duration(seconds: 10));
     if (response.statusCode != 200) {
-      throw Exception('Proxy returned status ${response.statusCode}: ${response.body}');
+      throw Exception(
+        'Proxy returned status ${response.statusCode}: ${response.body}',
+      );
     }
 
     final rawManifest = jsonDecode(response.body) as Map<String, dynamic>;
@@ -690,19 +826,30 @@ class ProxyDiscoveryService extends ChangeNotifier {
     int? startSq,
   }) async {
     final host = hostOverride ?? '$_serverHost:$_serverHttpPort';
-    final url = _buildResolveUri(host, youtubeId, forceRefresh: forceRefresh, startSq: startSq);
-    LogService.instance.log('[PROXY] Resolving stream via proxy relay endpoint: $url');
+    final url = _buildResolveUri(
+      host,
+      youtubeId,
+      forceRefresh: forceRefresh,
+      startSq: startSq,
+    );
+    LogService.instance.log(
+      '[PROXY] Resolving stream via proxy relay endpoint: $url',
+    );
 
     final httpClient = customHttpClient;
     final response = httpClient != null
         ? await httpClient.get(url).timeout(const Duration(seconds: 10))
         : await http.get(url).timeout(const Duration(seconds: 10));
     if (response.statusCode != 200) {
-      throw Exception('Proxy returned status ${response.statusCode}: ${response.body}');
+      throw Exception(
+        'Proxy returned status ${response.statusCode}: ${response.body}',
+      );
     }
 
     final metadata = _parseResolvePayload(response.body);
-    LogService.instance.log('[PROXY] Successfully resolved ${metadata.videoStreams.length} proxy-relayed streams for $youtubeId');
+    LogService.instance.log(
+      '[PROXY] Successfully resolved ${metadata.videoStreams.length} proxy-relayed streams for $youtubeId',
+    );
     return metadata;
   }
 
@@ -719,7 +866,8 @@ class ProxyDiscoveryService extends ChangeNotifier {
           .timeout(const Duration(milliseconds: 1500));
       if (resp.statusCode != 200) return false;
       final data = jsonDecode(resp.body);
-      return data is Map<String, dynamic> && data['service'] == 'wtt-stream-proxy';
+      return data is Map<String, dynamic> &&
+          data['service'] == 'wtt-stream-proxy';
     } catch (_) {
       return false;
     } finally {
@@ -735,9 +883,9 @@ class ProxyDiscoveryService extends ChangeNotifier {
     }
     if (!isAndroidPlatform) return 'wifi';
     try {
-      return (await _settingsChannel.invokeMethod<String>('getNetworkType'))
-              ?.trim()
-              .toLowerCase() ??
+      return (await _settingsChannel.invokeMethod<String>(
+            'getNetworkType',
+          ))?.trim().toLowerCase() ??
           'none';
     } catch (_) {
       return 'none';
@@ -750,7 +898,10 @@ class ProxyDiscoveryService extends ChangeNotifier {
     }
     if (!isAndroidPlatform) return 'FAILED';
     try {
-      return (await _settingsChannel.invokeMethod<String>('startBoundLocalServer')) ?? 'FAILED';
+      return (await _settingsChannel.invokeMethod<String>(
+            'startBoundLocalServer',
+          )) ??
+          'FAILED';
     } catch (e) {
       LogService.instance.log('[PROXY] startBoundLocalServer failed: $e');
       return 'FAILED';
@@ -775,7 +926,10 @@ class ProxyDiscoveryService extends ChangeNotifier {
     }
     if (_availability == StreamingServerAvailability.connectedLocalhost ||
         _availability == StreamingServerAvailability.startingLocalhost) {
-      _setAvailability(StreamingServerAvailability.installedNotRunning, lanVerified: false);
+      _setAvailability(
+        StreamingServerAvailability.installedNotRunning,
+        lanVerified: false,
+      );
     }
   }
 
@@ -784,7 +938,9 @@ class ProxyDiscoveryService extends ChangeNotifier {
     _networkDebounceTimer?.cancel();
     if (!_isAutoDiscoveryEnabled) return;
     if (_isAppInBackground) {
-      LogService.instance.log('[PROXY] Skipping background auto-switch ($transport); will re-evaluate on resume');
+      LogService.instance.log(
+        '[PROXY] Skipping background auto-switch ($transport); will re-evaluate on resume',
+      );
       return;
     }
     _networkDebounceTimer = Timer(const Duration(milliseconds: 400), () {
@@ -802,12 +958,15 @@ class ProxyDiscoveryService extends ChangeNotifier {
       unawaited(stopLocalCompanionServer());
       return;
     }
-    if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
       _isAppInBackground = true;
       if (_isLocalServerBound) {
         _backgroundStopTimer?.cancel();
         _backgroundStopTimer = Timer(backgroundStopGraceDuration, () {
-          LogService.instance.log('[PROXY] Background grace elapsed; stopping bound local server');
+          LogService.instance.log(
+            '[PROXY] Background grace elapsed; stopping bound local server',
+          );
           unawaited(stopLocalCompanionServer());
         });
       }
@@ -827,7 +986,9 @@ class ProxyDiscoveryService extends ChangeNotifier {
   /// Wi-Fi/Ethernet, or silent background local companion server on Android when
   /// away from Home LAN). Coalesces concurrent callers while upgrading a passive
   /// in-flight probe when an auto-start caller arrives.
-  Future<StreamingServerAvailability> ensureBestServer({bool allowAutoStartLocal = true}) async {
+  Future<StreamingServerAvailability> ensureBestServer({
+    bool allowAutoStartLocal = true,
+  }) async {
     if (AppUpdateService.isPlayStoreBuild) {
       return StreamingServerAvailability.notInstalled;
     }
@@ -843,7 +1004,9 @@ class ProxyDiscoveryService extends ChangeNotifier {
       return result;
     }
     _inFlightAllowsAutoStart = allowAutoStartLocal;
-    final future = _runEnsureBestServer(allowAutoStartLocal: allowAutoStartLocal);
+    final future = _runEnsureBestServer(
+      allowAutoStartLocal: allowAutoStartLocal,
+    );
     _inFlightEnsure = future;
     future.whenComplete(() {
       if (identical(_inFlightEnsure, future)) {
@@ -859,22 +1022,26 @@ class ProxyDiscoveryService extends ChangeNotifier {
   }) async {
     final isAutomatedNoOverrides =
         _isAutomatedTestBinding &&
-            lanHealthCheckerOverride == null &&
-            lanDiscoverOverride == null &&
-            networkTypeProvider == null &&
-            localhostHealthChecker == null &&
-            serverInstalledChecker == null &&
-            bindLocalServerStarter == null;
+        lanHealthCheckerOverride == null &&
+        lanDiscoverOverride == null &&
+        networkTypeProvider == null &&
+        localhostHealthChecker == null &&
+        serverInstalledChecker == null &&
+        bindLocalServerStarter == null;
     if (isAutomatedNoOverrides) {
       return _availability;
     }
 
     if (!_isAutoDiscoveryEnabled) {
       if (await isLocalhostServerRunning()) {
-        _setAvailability(StreamingServerAvailability.connectedLocalhost, lanVerified: false);
+        _setAvailability(
+          StreamingServerAvailability.connectedLocalhost,
+          lanVerified: false,
+        );
         return StreamingServerAvailability.connectedLocalhost;
       }
-      final fallback = (isAndroidPlatform && await isServerCompanionAppInstalled())
+      final fallback =
+          (isAndroidPlatform && await isServerCompanionAppInstalled())
           ? StreamingServerAvailability.installedNotRunning
           : StreamingServerAvailability.notInstalled;
       _setAvailability(fallback, lanVerified: false);
@@ -882,7 +1049,10 @@ class ProxyDiscoveryService extends ChangeNotifier {
     }
 
     if (!hasActiveStreamingServer) {
-      _setAvailability(StreamingServerAvailability.checking, lanVerified: false);
+      _setAvailability(
+        StreamingServerAvailability.checking,
+        lanVerified: false,
+      );
     }
 
     final localIps = await _getLocalIpv4Addresses();
@@ -896,14 +1066,21 @@ class ProxyDiscoveryService extends ChangeNotifier {
     // 1. Check cached LAN host first if present (fast timeout); skip broadcast discovery on cellular/none.
     bool lanReachable = false;
     final canReachLan = transport != 'cellular' && transport != 'none';
-    if (canReachLan || (_serverHost != null && _serverHost!.isNotEmpty && transport != 'none')) {
+    if (canReachLan ||
+        (_serverHost != null &&
+            _serverHost!.isNotEmpty &&
+            transport != 'none')) {
       if (_serverHost != null && _serverHost!.isNotEmpty) {
-        lanReachable = await verifyOnHomeNetwork(timeout: const Duration(milliseconds: 800));
+        lanReachable = await verifyOnHomeNetwork(
+          timeout: const Duration(milliseconds: 800),
+        );
       }
       if (!lanReachable && canReachLan) {
         final discovered = await discoverServer();
         if (discovered) {
-          lanReachable = await verifyOnHomeNetwork(timeout: const Duration(milliseconds: 800));
+          lanReachable = await verifyOnHomeNetwork(
+            timeout: const Duration(milliseconds: 800),
+          );
         }
       }
     }
@@ -912,44 +1089,72 @@ class ProxyDiscoveryService extends ChangeNotifier {
       if (_isLocalServerBound) {
         await stopLocalCompanionServer();
       }
-      _setAvailability(StreamingServerAvailability.connectedLan, lanVerified: true);
+      _setAvailability(
+        StreamingServerAvailability.connectedLan,
+        lanVerified: true,
+      );
       return StreamingServerAvailability.connectedLan;
     }
 
     // 2. Away from Home LAN: check or silently start on-device companion server on Android.
     if (!isAndroidPlatform) {
-      _setAvailability(StreamingServerAvailability.notInstalled, lanVerified: false);
+      _setAvailability(
+        StreamingServerAvailability.notInstalled,
+        lanVerified: false,
+      );
       return StreamingServerAvailability.notInstalled;
     }
 
     if (await isLocalhostServerRunning()) {
-      _setAvailability(StreamingServerAvailability.connectedLocalhost, lanVerified: false);
+      _setAvailability(
+        StreamingServerAvailability.connectedLocalhost,
+        lanVerified: false,
+      );
       return StreamingServerAvailability.connectedLocalhost;
     }
 
     if (!(await isServerCompanionAppInstalled())) {
-      _setAvailability(StreamingServerAvailability.notInstalled, lanVerified: false);
+      _setAvailability(
+        StreamingServerAvailability.notInstalled,
+        lanVerified: false,
+      );
       return StreamingServerAvailability.notInstalled;
     }
 
     if (!allowAutoStartLocal || _isAppInBackground) {
-      _setAvailability(StreamingServerAvailability.installedNotRunning, lanVerified: false);
+      _setAvailability(
+        StreamingServerAvailability.installedNotRunning,
+        lanVerified: false,
+      );
       return StreamingServerAvailability.installedNotRunning;
     }
 
-    _setAvailability(StreamingServerAvailability.startingLocalhost, lanVerified: false);
+    _setAvailability(
+      StreamingServerAvailability.startingLocalhost,
+      lanVerified: false,
+    );
     final bindOutcome = await _startBoundLocalServer();
     if (bindOutcome != 'BOUND') {
-      LogService.instance.log('[PROXY] Bound local server start outcome=$bindOutcome');
-      _setAvailability(StreamingServerAvailability.installedNotRunning, lanVerified: false);
+      LogService.instance.log(
+        '[PROXY] Bound local server start outcome=$bindOutcome',
+      );
+      _setAvailability(
+        StreamingServerAvailability.installedNotRunning,
+        lanVerified: false,
+      );
       return StreamingServerAvailability.installedNotRunning;
     }
 
     _isLocalServerBound = true;
     if (_isAppInBackground) {
-      LogService.instance.log('[PROXY] App moved to background during local bind; unbinding immediately');
+      LogService.instance.log(
+        '[PROXY] App moved to background during local bind; unbinding immediately',
+      );
       await stopLocalCompanionServer();
-      _setAvailability(StreamingServerAvailability.installedNotRunning, lanVerified: false);
+      _setAvailability(
+        StreamingServerAvailability.installedNotRunning,
+        lanVerified: false,
+      );
       return StreamingServerAvailability.installedNotRunning;
     }
     final deadline = DateTime.now().add(localStartTimeout);
@@ -959,14 +1164,22 @@ class ProxyDiscoveryService extends ChangeNotifier {
         return _availability;
       }
       if (await isLocalhostServerRunning()) {
-        _setAvailability(StreamingServerAvailability.connectedLocalhost, lanVerified: false);
+        _setAvailability(
+          StreamingServerAvailability.connectedLocalhost,
+          lanVerified: false,
+        );
         return StreamingServerAvailability.connectedLocalhost;
       }
     }
 
-    LogService.instance.log('[PROXY] Timed out waiting for bound local server on 127.0.0.1');
+    LogService.instance.log(
+      '[PROXY] Timed out waiting for bound local server on 127.0.0.1',
+    );
     await stopLocalCompanionServer();
-    _setAvailability(StreamingServerAvailability.installedNotRunning, lanVerified: false);
+    _setAvailability(
+      StreamingServerAvailability.installedNotRunning,
+      lanVerified: false,
+    );
     return StreamingServerAvailability.installedNotRunning;
   }
 
@@ -974,15 +1187,17 @@ class ProxyDiscoveryService extends ChangeNotifier {
     if (kIsWeb || !Platform.isAndroid) return null;
     try {
       const channel = MethodChannel('wtt/settings');
-      final res = await channel.invokeMethod<Map<dynamic, dynamic>>('getServerVersionDetails');
+      final res = await channel.invokeMethod<Map<dynamic, dynamic>>(
+        'getServerVersionDetails',
+      );
       if (res != null) {
         final versionName = res['versionName']?.toString() ?? '1.0.0';
         String buildNumber = res['buildNumber']?.toString() ?? '';
         final installTimestamp = res['installTimestamp']?.toString() ?? '';
 
-        String formatted = AppUpdateService.formatTimestamp(buildNumber);
+        String formatted = AppVersionDetails.formatEpochTimestamp(buildNumber);
         if (formatted.isEmpty && installTimestamp.isNotEmpty) {
-          formatted = AppUpdateService.formatTimestamp(installTimestamp);
+          formatted = AppVersionDetails.formatEpochTimestamp(installTimestamp);
           if (buildNumber == '1' || buildNumber.isEmpty) {
             buildNumber = installTimestamp;
           }
@@ -1004,7 +1219,8 @@ class ProxyDiscoveryService extends ChangeNotifier {
     }
     if (!isAndroidPlatform) return false;
     try {
-      return await _settingsChannel.invokeMethod<bool>('isServerInstalled') ?? false;
+      return await _settingsChannel.invokeMethod<bool>('isServerInstalled') ??
+          false;
     } catch (_) {
       return false;
     }
@@ -1013,20 +1229,24 @@ class ProxyDiscoveryService extends ChangeNotifier {
   Future<bool> launchServerCompanionApp() async {
     if (!isAndroidPlatform) return false;
     try {
-      return await _settingsChannel.invokeMethod<bool>('launchServerApp') ?? false;
+      return await _settingsChannel.invokeMethod<bool>('launchServerApp') ??
+          false;
     } catch (_) {
       return false;
     }
   }
 
-  Future<StreamingServerAvailability> checkServerStatus({bool allowAutoStartLocal = false}) async {
+  Future<StreamingServerAvailability> checkServerStatus({
+    bool allowAutoStartLocal = false,
+  }) async {
     return await ensureBestServer(allowAutoStartLocal: allowAutoStartLocal);
   }
 
   /// Direct proxy APK URL only when Home LAN proxy is verified on non–Play Store builds.
   String? getProxyServerApkDownloadUrl() {
     if (AppUpdateService.isPlayStoreBuild) return null;
-    if (_availability != StreamingServerAvailability.connectedLan && !_isVerifiedOnLAN) {
+    if (_availability != StreamingServerAvailability.connectedLan &&
+        !_isVerifiedOnLAN) {
       return null;
     }
     final host = _serverHost?.trim() ?? '';

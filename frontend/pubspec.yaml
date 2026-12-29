@@ -53,6 +53,10 @@ dependencies:
   multicast_dns: ^0.3.3+1
   webview_flutter: ^4.14.1
   package_info_plus: ^10.2.2
+  flutter_app_updater:
+    git:
+      url: https://github.com/danilovsergei/flutter-app-updater.git
+      ref: v0.1.1
 
 dev_dependencies:
   flutter_test:

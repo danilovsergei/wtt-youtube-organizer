@@ -190,6 +190,15 @@ packages:
     description: flutter
     source: sdk
     version: "0.0.0"
+  flutter_app_updater:
+    dependency: "direct main"
+    description:
+      path: "."
+      ref: "v0.1.1"
+      resolved-ref: "141bc210051450dc563066e0707f5fbee42f84ee"
+      url: "https://github.com/danilovsergei/flutter-app-updater.git"
+    source: git
+    version: "0.1.1"
   flutter_driver:
     dependency: transitive
     description: flutter

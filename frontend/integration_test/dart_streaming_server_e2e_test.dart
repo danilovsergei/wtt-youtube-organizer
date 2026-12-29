@@ -359,15 +359,31 @@ void main() {
       expect(s['url'], isNot(contains('itag=299')), reason: 'Format 299 must be blocked by StreamPolicy');
     }
 
-    // 9. Regression Invariant: Verify In-App Update Service parses updates cleanly
-    final updateInfo = AppUpdateService.instance.parseUpdateResponse({
-      'tag_name': 'v2.0.0',
-      'assets': [
-        {'name': 'wtt-organizer.apk', 'browser_download_url': 'https://domain.com/app.apk'},
-        {'name': 'wtt-server.apk', 'browser_download_url': 'https://domain.com/server.apk'}
-      ]
-    }, currentVersion: '1.0.0');
-    expect(updateInfo.hasUpdate, isTrue);
-    expect(updateInfo.serverApkDownloadUrl, isNotNull);
+    // 9. Regression Invariant: Verify In-App Update Service selects player and server assets cleanly
+    final specs = AppUpdateService.instance.buildPackageSpecs();
+    const assets = [
+      GithubReleaseAsset(
+        name: 'wtt-organizer-release.apk',
+        downloadUrl: 'https://domain.com/app.apk',
+      ),
+      GithubReleaseAsset(
+        name: 'wtt-server.apk',
+        downloadUrl: 'https://domain.com/server.apk',
+      ),
+    ];
+    final playerSpec = specs.firstWhere((s) => s.id == 'player');
+    final serverSpec = specs.firstWhere((s) => s.id == 'server');
+    expect(
+      playerSpec
+          .selectGithubAsset(assets, const UpdateDeviceTarget())
+          ?.downloadUrl,
+      equals('https://domain.com/app.apk'),
+    );
+    expect(
+      serverSpec
+          .selectGithubAsset(assets, const UpdateDeviceTarget())
+          ?.downloadUrl,
+      equals('https://domain.com/server.apk'),
+    );
   });
 }
