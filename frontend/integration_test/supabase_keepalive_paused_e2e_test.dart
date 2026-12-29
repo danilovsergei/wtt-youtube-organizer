@@ -92,6 +92,8 @@ void main() {
         // =====================================================================
         // STEP 1: INITIAL STATE & CONNECTING CLOUD SYNC
         // =====================================================================
+        await tester.tap(find.byKey(const Key('sidebar_logo_menu_button')));
+        await tester.pumpAndSettle();
         final cloudSyncBtn = find.text('Cloud Sync');
         expect(cloudSyncBtn, findsOneWidget);
         expect(find.text('Offline / Local only'), findsOneWidget);
@@ -121,8 +123,12 @@ void main() {
         Navigator.of(tester.element(find.byType(CloudSyncScreen))).pop();
         await tester.pumpAndSettle();
 
-        // Main sidebar button should now show Connected to Supabase
+        // Quick Menu should now show Connected to Supabase
+        await tester.tap(find.byKey(const Key('sidebar_logo_menu_button')));
+        await tester.pumpAndSettle();
         expect(find.text('Connected to Supabase'), findsOneWidget);
+        Navigator.of(tester.element(find.text('Quick Menu'))).pop();
+        await tester.pumpAndSettle();
 
         // =====================================================================
         // STEP 2: SIMULATE SUPABASE PROJECT PAUSED (7-DAY INACTIVITY)
@@ -134,14 +140,16 @@ void main() {
         // Verify service detects paused state
         expect(UserDatabaseSyncService.instance.status, SyncStatus.paused);
 
-        // Verify sidebar button shows amber PAUSED badge and 'Paused (Action Required)'
+        // Open Quick Menu and verify amber PAUSED badge and 'Paused (Action Required)'
+        await tester.tap(find.byKey(const Key('sidebar_logo_menu_button')));
+        await tester.pumpAndSettle();
         expect(find.text('PAUSED'), findsWidgets);
         expect(find.text('Paused (Action Required)'), findsOneWidget);
 
         // =====================================================================
         // STEP 3: OPEN CLOUD SYNC & VERIFY PAUSED CARD + COPY RESTORE LINK
         // =====================================================================
-        await tester.tap(cloudSyncBtn);
+        await tester.tap(find.text('Cloud Sync'));
         await tester.pumpAndSettle();
 
         // Verify Amber Paused Card
@@ -198,9 +206,13 @@ void main() {
         Navigator.of(tester.element(find.byType(CloudSyncScreen))).pop();
         await tester.pumpAndSettle();
 
-        // Sidebar button should return to green Connected to Supabase
+        // Quick Menu should return to green Connected to Supabase with no PAUSED badge
+        await tester.tap(find.byKey(const Key('sidebar_logo_menu_button')));
+        await tester.pumpAndSettle();
         expect(find.text('Connected to Supabase'), findsOneWidget);
         expect(find.text('PAUSED'), findsNothing);
+        Navigator.of(tester.element(find.text('Quick Menu'))).pop();
+        await tester.pumpAndSettle();
 
         // =====================================================================
         // STEP 5: APP RESTART THROTTLING (NO REDUNDANT KEEP-ALIVE RPC CALLS)

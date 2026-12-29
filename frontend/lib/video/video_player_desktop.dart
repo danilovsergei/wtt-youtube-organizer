@@ -785,7 +785,7 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
     super.didUpdateWidget(oldWidget);
     final matchChanged = widget.matchId != oldWidget.matchId;
     if (matchChanged) {
-      _saveCurrentProgress(oldWidget);
+      _saveCurrentProgress(oldWidget, true);
     }
     final autoPlayTriggered = !oldWidget.autoPlay && widget.autoPlay;
 
@@ -806,7 +806,10 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
     unawaited(_lifecycleCoordinator.onAppLifecycleStateChanged(state));
   }
 
-  void _saveCurrentProgress([_DesktopVideoPlayerWidget? sourceWidget]) {
+  void _saveCurrentProgress([
+    _DesktopVideoPlayerWidget? sourceWidget,
+    bool deferNotify = false,
+  ]) {
     if (_isLoadingVideo || !_hasStarted) return;
     final target = sourceWidget ?? widget;
     final mId = target.matchId;
@@ -823,13 +826,14 @@ class _DesktopVideoPlayerState extends State<_DesktopVideoPlayerWidget> with Wid
         defaultOffsetSeconds: defOffset,
         matchDurationSeconds: dur,
         youtubeId: ytId,
+        deferNotify: deferNotify,
       );
     }
   }
 
   @override
   void dispose() {
-    _saveCurrentProgress();
+    _saveCurrentProgress(null, true);
     _stopPeriodicTimers();
     WidgetsBinding.instance.removeObserver(this);
     filterController.showControlsTrigger.removeListener(_handleShowControlsTrigger);

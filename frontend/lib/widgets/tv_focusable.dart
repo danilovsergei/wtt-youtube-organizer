@@ -19,6 +19,8 @@ class TvFocusable extends StatefulWidget {
   final Color? focusedBorderColor;
   final double? focusedBorderWidth;
   final double? scaleFactor;
+  final bool? isChecked;
+  final String? semanticsLabel;
 
   const TvFocusable({
     super.key,
@@ -39,6 +41,8 @@ class TvFocusable extends StatefulWidget {
     this.focusedBorderColor,
     this.focusedBorderWidth,
     this.scaleFactor,
+    this.isChecked,
+    this.semanticsLabel,
   });
 
   @override
@@ -46,7 +50,7 @@ class TvFocusable extends StatefulWidget {
 }
 
 class _TvFocusableState extends State<TvFocusable> {
-  late final FocusNode _focusNode;
+  late FocusNode _focusNode;
   bool _isFocused = false;
 
   @override
@@ -55,41 +59,49 @@ class _TvFocusableState extends State<TvFocusable> {
     _focusNode = widget.focusNode ?? FocusNode();
     _isFocused = _focusNode.hasFocus;
     _focusNode.addListener(_onFocusChange);
-    _focusNode.onKeyEvent = (node, event) {
-      final isDown = event is KeyDownEvent;
-      final isRepeat = event is KeyRepeatEvent;
+    _focusNode.onKeyEvent = _handleKeyEvent;
+  }
 
-      if (isDown || isRepeat) {
-        if (isDown &&
-            (event.logicalKey == LogicalKeyboardKey.select ||
-                event.logicalKey == LogicalKeyboardKey.enter ||
-                event.logicalKey == LogicalKeyboardKey.gameButtonSelect ||
-                event.logicalKey == LogicalKeyboardKey.space ||
-                event.logicalKey == LogicalKeyboardKey.numpadEnter)) {
-          debugPrint('[TV_KEY] SELECT triggered onTap()!');
-          widget.onTap();
-          return KeyEventResult.handled;
-        }
-        // Allow both KeyDown and KeyRepeat for continuous Left/Right seeking
-        if (event.logicalKey == LogicalKeyboardKey.arrowLeft && widget.onLeft != null) {
-          widget.onLeft!();
-          return KeyEventResult.handled;
-        }
-        if (event.logicalKey == LogicalKeyboardKey.arrowRight && widget.onRight != null) {
-          widget.onRight!();
-          return KeyEventResult.handled;
-        }
-        if (isDown && event.logicalKey == LogicalKeyboardKey.arrowUp && widget.onUp != null) {
-          widget.onUp!();
-          return KeyEventResult.handled;
-        }
-        if (isDown && event.logicalKey == LogicalKeyboardKey.arrowDown && widget.onDown != null) {
-          widget.onDown!();
-          return KeyEventResult.handled;
-        }
+  KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
+    final isDown = event is KeyDownEvent;
+    final isRepeat = event is KeyRepeatEvent;
+
+    if (isDown || isRepeat) {
+      if (isDown &&
+          (event.logicalKey == LogicalKeyboardKey.select ||
+              event.logicalKey == LogicalKeyboardKey.enter ||
+              event.logicalKey == LogicalKeyboardKey.gameButtonSelect ||
+              event.logicalKey == LogicalKeyboardKey.space ||
+              event.logicalKey == LogicalKeyboardKey.numpadEnter)) {
+        debugPrint('[TV_KEY] SELECT triggered onTap()!');
+        widget.onTap();
+        return KeyEventResult.handled;
       }
-      return KeyEventResult.ignored;
-    };
+      // Allow both KeyDown and KeyRepeat for continuous Left/Right seeking
+      if (event.logicalKey == LogicalKeyboardKey.arrowLeft &&
+          widget.onLeft != null) {
+        widget.onLeft!();
+        return KeyEventResult.handled;
+      }
+      if (event.logicalKey == LogicalKeyboardKey.arrowRight &&
+          widget.onRight != null) {
+        widget.onRight!();
+        return KeyEventResult.handled;
+      }
+      if (isDown &&
+          event.logicalKey == LogicalKeyboardKey.arrowUp &&
+          widget.onUp != null) {
+        widget.onUp!();
+        return KeyEventResult.handled;
+      }
+      if (isDown &&
+          event.logicalKey == LogicalKeyboardKey.arrowDown &&
+          widget.onDown != null) {
+        widget.onDown!();
+        return KeyEventResult.handled;
+      }
+    }
+    return KeyEventResult.ignored;
   }
 
   @override
@@ -100,9 +112,13 @@ class _TvFocusableState extends State<TvFocusable> {
         _focusNode.dispose();
       } else {
         _focusNode.removeListener(_onFocusChange);
+        if (_focusNode.onKeyEvent == _handleKeyEvent) {
+          _focusNode.onKeyEvent = null;
+        }
       }
       _focusNode = widget.focusNode ?? FocusNode();
       _focusNode.addListener(_onFocusChange);
+      _focusNode.onKeyEvent = _handleKeyEvent;
     }
     _isFocused = _focusNode.hasFocus;
   }
@@ -113,6 +129,9 @@ class _TvFocusableState extends State<TvFocusable> {
       _focusNode.dispose();
     } else {
       _focusNode.removeListener(_onFocusChange);
+      if (_focusNode.onKeyEvent == _handleKeyEvent) {
+        _focusNode.onKeyEvent = null;
+      }
     }
     super.dispose();
   }
@@ -136,7 +155,7 @@ class _TvFocusableState extends State<TvFocusable> {
   Widget build(BuildContext context) {
     final radius = widget.borderRadius ?? BorderRadius.circular(8);
 
-    return Focus(
+    final focusWidget = Focus(
       focusNode: _focusNode,
       autofocus: widget.autoFocus,
       child: GestureDetector(
@@ -174,6 +193,15 @@ class _TvFocusableState extends State<TvFocusable> {
           child: widget.child,
         ),
       ),
+    );
+    if (widget.isChecked == null && widget.semanticsLabel == null) {
+      return focusWidget;
+    }
+    return Semantics(
+      button: true,
+      checked: widget.isChecked,
+      label: widget.semanticsLabel,
+      child: focusWidget,
     );
   }
 }

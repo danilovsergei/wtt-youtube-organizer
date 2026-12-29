@@ -1,14 +1,41 @@
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_app/main.dart';
 import 'package:flutter_app/services/app_update_service.dart';
+import 'package:flutter_app/services/playback_progress_service.dart';
 import 'package:flutter_app/services/proxy_discovery_service.dart';
 import 'package:flutter_app/services/settings_service.dart';
 import 'package:flutter_app/services/supabase_management_service.dart';
+import 'package:flutter_app/services/user_database_sync_service.dart';
 import 'package:flutter_app/video/video_player_service.dart';
 import 'package:flutter_app/video/video_player_web.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+class _StubStatusHttpClient extends http.BaseClient {
+  final int statusCode;
+  final String body;
+  final Object? throwError;
+
+  _StubStatusHttpClient(this.statusCode, this.body, {this.throwError});
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    if (throwError != null) {
+      throw throwError!;
+    }
+    return http.StreamedResponse(
+      Stream<List<int>>.value(body.codeUnits),
+      statusCode,
+      request: request,
+      headers: const {'content-type': 'application/json'},
+    );
+  }
+}
 
 bool Function() _wireEnsureBestServerProbe() {
   var probeCalled = false;
@@ -81,6 +108,7 @@ void main() {
           findsOneWidget,
         );
         expect(find.text('Link Device'), findsOneWidget);
+        expect(find.text('Logs'), findsOneWidget);
         expect(find.text('Link TV'), findsNothing);
       },
     );
@@ -143,7 +171,7 @@ void main() {
     });
 
     testWidgets(
-      'Native sidebar keeps Menu buttons and uses consistent Link Device label',
+      'Native sidebar keeps single Menu button without duplicate quick action bar or footer rows',
       (tester) async {
         SupabaseManagementService.isWebRuntime = () => false;
         tester.view.physicalSize = const Size(1280, 800);
@@ -162,13 +190,14 @@ void main() {
           find.byKey(const Key('sidebar_logo_menu_button')),
           findsOneWidget,
         );
-        expect(find.text('Menu'), findsNWidgets(2));
+        expect(find.text('Menu'), findsOneWidget);
         expect(
           find.byKey(const Key('sidebar_web_refresh_button')),
           findsNothing,
         );
-        expect(find.text('Link Device'), findsOneWidget);
-        expect(find.text('Link TV'), findsNothing);
+        expect(find.text('Link Device'), findsNothing);
+        expect(find.text('Cloud Sync'), findsNothing);
+        expect(find.text('Diagnostics'), findsNothing);
       },
     );
 
@@ -274,6 +303,119 @@ void main() {
         expect(find.text('Streaming Proxy Disabled'), findsNothing);
         expect(find.text('Streaming Server Required'), findsNothing);
         expect(find.text('Enable Home Streaming Proxy'), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'Native Menu button shows live sync alert dot for paused/error states and hides when disconnected',
+      (tester) async {
+        final tempDir = Directory.systemTemp.createTempSync('menu_sync_dot_');
+        final prevSettingsPath = SettingsService.instance.customSettingsPath;
+        final prevProgressPath =
+            PlaybackProgressService.instance.customStoragePath;
+        SettingsService.instance.customSettingsPath =
+            '${tempDir.path}/settings.json';
+        PlaybackProgressService.instance.customStoragePath =
+            '${tempDir.path}/progress.json';
+        SupabaseManagementService.isWebRuntime = () => false;
+        tester.view.physicalSize = const Size(392, 850);
+        tester.view.devicePixelRatio = 1.0;
+
+        addTearDown(() {
+          SettingsService.instance.customSettingsPath = prevSettingsPath;
+          PlaybackProgressService.instance.customStoragePath = prevProgressPath;
+          SupabaseManagementService.resetWebOAuthTestingHooks();
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        });
+
+        await tester.runAsync(
+          () => UserDatabaseSyncService.instance.disconnect(),
+        );
+        await tester.pumpWidget(
+          MaterialApp(home: Scaffold(body: MobileHeader(onRefresh: () {}))),
+        );
+        await tester.pump();
+        expect(find.byKey(const Key('menu_sync_alert_dot')), findsNothing);
+
+        final pausedClient = await tester.runAsync(() async {
+          final client = SupabaseClient(
+            'http://127.0.0.1:1',
+            'anon',
+            authOptions: const AuthClientOptions(autoRefreshToken: false),
+            httpClient: _StubStatusHttpClient(
+              0,
+              '',
+              throwError: const SocketException(
+                'Failed host lookup: "paused.supabase.co"',
+              ),
+            ),
+          );
+          UserDatabaseSyncService.instance.setClientForTesting(
+            client,
+            projectUrl: 'http://127.0.0.1:1',
+          );
+          await UserDatabaseSyncService.instance.syncAll();
+          return client;
+        });
+        await tester.pump();
+
+        expect(UserDatabaseSyncService.instance.status, SyncStatus.paused);
+        final pausedDot = find.byKey(const Key('menu_sync_alert_dot'));
+        expect(pausedDot, findsOneWidget);
+        expect(
+          (tester.widget<Container>(pausedDot).decoration as BoxDecoration)
+              .color,
+          const Color(0xFFF59E0B),
+        );
+        expect(
+          find.byWidgetPredicate(
+            (w) => w is Semantics && w.properties.label == 'Cloud sync paused',
+          ),
+          findsOneWidget,
+        );
+
+        final errorClient = await tester.runAsync(() async {
+          final client = SupabaseClient(
+            'http://127.0.0.1:1',
+            'anon',
+            authOptions: const AuthClientOptions(autoRefreshToken: false),
+            httpClient: _StubStatusHttpClient(401, '{"message":"Invalid JWT"}'),
+          );
+          UserDatabaseSyncService.instance.setClientForTesting(
+            client,
+            projectUrl: 'http://127.0.0.1:1',
+          );
+          await UserDatabaseSyncService.instance.syncAll();
+          return client;
+        });
+        await tester.pump();
+
+        expect(UserDatabaseSyncService.instance.status, SyncStatus.error);
+        final errorDot = find.byKey(const Key('menu_sync_alert_dot'));
+        expect(errorDot, findsOneWidget);
+        expect(
+          (tester.widget<Container>(errorDot).decoration as BoxDecoration)
+              .color,
+          const Color(0xFFF87171),
+        );
+        expect(
+          find.byWidgetPredicate(
+            (w) => w is Semantics && w.properties.label == 'Cloud sync error',
+          ),
+          findsOneWidget,
+        );
+
+        await tester.runAsync(() async {
+          await UserDatabaseSyncService.instance.disconnect();
+          await pausedClient!.dispose();
+          await errorClient!.dispose();
+        });
+        await tester.pump();
+        expect(find.byKey(const Key('menu_sync_alert_dot')), findsNothing);
       },
     );
   });
@@ -411,7 +553,7 @@ void main() {
         );
         expect(
           find.byKey(const Key('quick_menu_timeout_button')),
-          findsOneWidget,
+          findsNothing,
         );
         expect(
           find.byKey(const Key('quick_menu_updates_button')),
@@ -425,6 +567,10 @@ void main() {
         await tester.tap(proxySwitch);
         await tester.pumpAndSettle();
         expect(ProxyDiscoveryService.instance.isAutoDiscoveryEnabled, isTrue);
+        expect(
+          find.byKey(const Key('quick_menu_timeout_button')),
+          findsOneWidget,
+        );
 
         Navigator.of(capturedContext).pop();
         await tester.pumpAndSettle();
@@ -503,6 +649,40 @@ void main() {
           find.byKey(const Key('quick_menu_updates_button')),
           findsNothing,
         );
+      },
+    );
+
+    testWidgets(
+      'Quick Menu hides TV Remote Menu label on narrow phone width and omits v1.0.0 placeholder flash',
+      (tester) async {
+        tester.view.physicalSize = const Size(392, 850);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        SupabaseManagementService.isWebRuntime = () => false;
+        late BuildContext capturedContext;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Builder(
+                builder: (context) {
+                  capturedContext = context;
+                  return const SizedBox.shrink();
+                },
+              ),
+            ),
+          ),
+        );
+
+        MainScreen.openQuickMenu(capturedContext);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
+
+        expect(find.text('TV Remote Menu'), findsNothing);
+        expect(find.byKey(const Key('quick_menu_version_label')), findsNothing);
       },
     );
 

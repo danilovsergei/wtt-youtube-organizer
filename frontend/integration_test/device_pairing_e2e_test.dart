@@ -123,7 +123,9 @@ void main() {
         await tester.pumpWidget(const WttApp());
         await tester.pumpAndSettle();
 
-        // 1. Verify "Linked Devices" is accessible from sidebar
+        // 1. Verify "Linked Devices" is accessible from Quick Menu
+        await tester.tap(find.byKey(const Key('sidebar_logo_menu_button')));
+        await tester.pumpAndSettle();
         final linkedDevicesBtn = find.text('Linked Devices');
         expect(linkedDevicesBtn, findsOneWidget);
 

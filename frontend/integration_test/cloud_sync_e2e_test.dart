@@ -117,9 +117,11 @@ void main() {
       // =======================================================================
       // STEP 2: OPEN CLOUD SYNC UI & CONNECT TO HERMETIC CLOUD DATABASE
       // =======================================================================
-      // Navigate to CloudSyncScreen via Sidebar tap
+      // Navigate to CloudSyncScreen via Quick Menu
+      await tester.tap(find.byKey(const Key('sidebar_logo_menu_button')));
+      await tester.pumpAndSettle();
       final cloudSyncNavBtn = find.text('Cloud Sync');
-      expect(cloudSyncNavBtn, findsOneWidget, reason: 'Cloud Sync button must be visible in sidebar');
+      expect(cloudSyncNavBtn, findsOneWidget, reason: 'Cloud Sync button must be visible in Quick Menu');
       await tester.tap(cloudSyncNavBtn);
       await tester.pumpAndSettle();
 
@@ -190,6 +192,8 @@ void main() {
 
       // Check 3: Real-time sync timestamp update in CloudSyncScreen
       isFullscreenNotifier.value = false;
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('sidebar_logo_menu_button')));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Cloud Sync'));
       await tester.pumpAndSettle();

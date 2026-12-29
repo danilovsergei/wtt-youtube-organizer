@@ -439,7 +439,7 @@ void main() {
     );
 
     testWidgets(
-      'Mobile drawer closes and enters fullscreen when Now Playing banner is tapped',
+      'Mobile portrait Now Playing banner returns to inline player without forcing fullscreen',
       (WidgetTester tester) async {
         tester.view.physicalSize = const Size(500, 800);
         tester.view.devicePixelRatio = 1.0;
@@ -459,20 +459,25 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 150));
 
-        // Open mobile navigation drawer
-        final scaffoldState = tester.state<ScaffoldState>(find.byType(Scaffold).first);
-        scaffoldState.openDrawer();
+        // Return to mobile tournament browser via header button
+        final backBtn = find.byKey(const Key('mobile_back_to_tournaments_button'));
+        expect(backBtn, findsOneWidget);
+        await tester.tap(backBtn);
         await tester.pumpAndSettle();
 
         final bannerFinder = find.byKey(const Key('sidebar_return_fullscreen_banner'));
         expect(bannerFinder, findsOneWidget);
-        expect(scaffoldState.isDrawerOpen, isTrue);
+        expect(find.text('NOW PLAYING • RESUME'), findsOneWidget);
 
         await tester.tap(bannerFinder);
         await tester.pumpAndSettle();
 
-        expect(scaffoldState.isDrawerOpen, isFalse);
-        expect(isFullscreenNotifier.value, isTrue);
+        expect(isFullscreenNotifier.value, isFalse);
+        expect(
+          find.byKey(const Key('mobile_back_to_tournaments_button')),
+          findsOneWidget,
+        );
+        expect(find.byType(MatchDetails), findsOneWidget);
       },
     );
 

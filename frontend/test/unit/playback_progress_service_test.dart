@@ -322,5 +322,35 @@ void main() {
       expect(encoded, contains('"position_seconds":215'));
       await expectLater(future, completes);
     });
+
+    test('saveProgress with deferNotify updates cache synchronously and notifies on next microtask', () async {
+      var notifyCount = 0;
+      void listener() => notifyCount++;
+      PlaybackProgressService.instance.addListener(listener);
+      addTearDown(
+        () => PlaybackProgressService.instance.removeListener(listener),
+      );
+
+      final future = PlaybackProgressService.instance.saveProgress(
+        matchId: 'm_web_deferred',
+        positionSeconds: 180,
+        defaultOffsetSeconds: 60,
+        matchDurationSeconds: 600,
+        youtubeId: 'yt_def',
+        deferNotify: true,
+      );
+
+      expect(notifyCount, 0);
+      expect(
+        PlaybackProgressService.instance.getResumePositionSync(
+          matchId: 'm_web_deferred',
+          defaultOffsetSeconds: 60,
+        ),
+        180,
+      );
+      await future;
+      await Future<void>.delayed(Duration.zero);
+      expect(notifyCount, 1);
+    });
   });
 }

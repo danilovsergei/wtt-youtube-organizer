@@ -13,7 +13,6 @@ void main() {
 
     test('Initial state defaults', () {
       expect(controller.isLoading, isTrue);
-      expect(controller.selectedYears, {2025, 2026});
       expect(controller.selectedTypes, isEmpty);
       expect(controller.selectedTournamentId, isEmpty);
       expect(controller.showSingles, isTrue);
@@ -68,16 +67,30 @@ void main() {
       expect(controller.selectedMatch.title, 'Wang Chuqin vs Fan Zhendong');
     });
 
-    test('Year filtering toggles correctly', () {
-      controller.toggleYear(2026); // Remove 2026
-      expect(controller.selectedYears, {2025});
-
-      controller.toggleYear(2024); // Add 2024
-      expect(controller.selectedYears, {2025, 2024});
-
-      controller.toggleYear(2025); // Remove 2025
-      controller.toggleYear(2024); // Remove 2024
-      expect(controller.selectedYears, isEmpty); // Empty = All years
+    test('Tournaments from any year are returned with no year filter', () {
+      controller.setDebugData(
+        const [
+          Tournament(
+            id: 't_old',
+            name: 'WTT Old',
+            year: 2024,
+            type: TournamentType.contender,
+            location: '',
+          ),
+          Tournament(
+            id: 't_future',
+            name: 'WTT Future',
+            year: 2027,
+            type: TournamentType.champions,
+            location: '',
+          ),
+        ],
+        const [],
+      );
+      expect(
+        controller.availableTournaments.map((t) => t.id),
+        ['t_old', 't_future'],
+      );
     });
 
     test('Tournament type filtering toggles correctly', () {
@@ -305,7 +318,6 @@ void main() {
     });
 
     test('Reset clears all filters to defaults', () {
-      controller.toggleYear(2026);
       controller.toggleType(TournamentType.smash);
       controller.selectTournament('t1');
       controller.setSearchQuery('search');
@@ -313,7 +325,6 @@ void main() {
 
       controller.reset();
 
-      expect(controller.selectedYears, {2025, 2026});
       expect(controller.selectedTypes, isEmpty);
       expect(controller.selectedTournamentId, isEmpty);
       expect(controller.showSingles, isTrue);

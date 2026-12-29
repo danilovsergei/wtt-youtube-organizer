@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_app/main.dart';
+import 'package:flutter_app/services/supabase_management_service.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:flutter_app/video/ytdlp/ytdlp_service.dart';
 import 'package:flutter_app/video/ytdlp/test_ytdlp.dart';
@@ -129,11 +130,13 @@ void main() {
   ];
 
   setUp(() {
+    filterController.reset();
+    isFullscreenNotifier.value = false;
     filterController.setDebugData(mockTournaments, mockMatches);
   });
 
   group('Multi-Platform Responsive Viewport Tests', () {
-    testWidgets('Mobile Android Viewport (392x850): shows drawer button and no overflow', (
+    testWidgets('Mobile Android Viewport (392x850): starts directly on tournament browser with no drawer or bottom nav', (
       WidgetTester tester,
     ) async {
       tester.view.physicalSize = const Size(392, 850);
@@ -143,25 +146,19 @@ void main() {
       await tester.pumpWidget(const WttApp());
       await tester.pump();
 
-      // Verify no overflow exception occurred
       final err = tester.takeException(); if (err != null) { for (final d in (err as FlutterError).diagnostics) { print(d.toStringDeep()); } } expect(err, isNull);
 
-      // On mobile (<768), MobileHeader is visible
       expect(find.byType(MobileHeader), findsOneWidget);
-
-      // Desktop sidebar should NOT be visible in main row
+      expect(find.byKey(const Key('mobile_header_menu_button')), findsOneWidget);
+      expect(find.text('TT Organizer Hosted'), findsOneWidget);
       expect(
-        find.descendant(of: find.byType(Row), matching: find.byType(Sidebar)),
-        findsNothing,
+        tester.getSize(find.byKey(const Key('mobile_header_menu_button'))).height,
+        greaterThanOrEqualTo(48.0),
       );
-
-      // Open the Drawer
-      final scaffoldState = tester.state<ScaffoldState>(find.byType(Scaffold));
-      scaffoldState.openDrawer();
-      await tester.pumpAndSettle();
-
-      // Drawer is now open with Sidebar inside
-      expect(find.byType(Drawer), findsOneWidget);
+      expect(find.byKey(const Key('cold_start_banner')), findsNothing);
+      expect(find.byType(Drawer), findsNothing);
+      expect(find.text('Saved'), findsNothing);
+      expect(find.byType(Sidebar), findsOneWidget);
       expect(find.text('WTT Champions Incheon 2026'), findsWidgets);
     });
 
@@ -211,7 +208,7 @@ void main() {
         findsOneWidget,
       );
     });
-    testWidgets('Mobile Android Viewport: verifies SafeArea wraps header and navigation bar to avoid status bar overlap', (
+    testWidgets('Mobile Android Viewport: verifies SafeArea wraps header and option B back-to-tournaments navigation', (
       WidgetTester tester,
     ) async {
       tester.view.physicalSize = const Size(392, 850);
@@ -221,17 +218,38 @@ void main() {
       await tester.pumpWidget(const WttApp());
       await tester.pump();
 
-      // MobileHeader should have SafeArea to protect from status bar
       expect(
         find.descendant(of: find.byType(MobileHeader), matching: find.byType(SafeArea)),
         findsOneWidget,
       );
 
-      // MobileBottomNav should have SafeArea to protect from system navigation bar
-      expect(
-        find.descendant(of: find.byType(MobileBottomNav), matching: find.byType(SafeArea)),
-        findsOneWidget,
-      );
+      filterController.selectMatch(mockMatches.first);
+      isFullscreenNotifier.value = false;
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+
+      final backBtn = find.byKey(const Key('mobile_back_to_tournaments_button'));
+      expect(backBtn, findsOneWidget);
+      await tester.tap(backBtn);
+      await tester.pump();
+
+      expect(find.byKey(const Key('sidebar_return_fullscreen_banner')), findsOneWidget);
+    });
+
+    testWidgets('Wide/TV Viewport (1920x1080): focuses first tournament automatically on startup', (
+      WidgetTester tester,
+    ) async {
+      tester.view.physicalSize = const Size(1920, 1080);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      await tester.pumpWidget(const WttApp());
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      final focusNode = FocusManager.instance.primaryFocus;
+      expect(focusNode, isNotNull);
+      expect(focusNode!.debugLabel, equals('first_tournament_item'));
     });
     testWidgets('Mobile Android Viewport: verifies RefreshIndicator and MobileHeader refresh button', (
       WidgetTester tester,
@@ -273,5 +291,236 @@ void main() {
       expect(find.text('Refreshing...'), findsNothing);
       expect(refreshCalls, 1);
     });
+
+    testWidgets('Mobile Android Back (PopScope) returns from player to browser and label reflects context', (
+      WidgetTester tester,
+    ) async {
+      tester.view.physicalSize = const Size(392, 850);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      await tester.pumpWidget(const WttApp());
+      await tester.pump();
+
+      filterController.selectMatch(mockMatches.first);
+      isFullscreenNotifier.value = false;
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+
+      expect(find.text('Matches'), findsOneWidget);
+      final popHandled = await tester.binding.handlePopRoute();
+      await tester.pump();
+      expect(popHandled, isTrue);
+      expect(find.byKey(const Key('sidebar_return_fullscreen_banner')), findsOneWidget);
+    });
+
+    testWidgets('Flavor titles match Play Store and Web builds', (
+      WidgetTester tester,
+    ) async {
+      tester.view.physicalSize = const Size(392, 850);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+        isPlayStoreBuildRuntime = () => false;
+      });
+
+      isPlayStoreBuildRuntime = () => true;
+      await tester.pumpWidget(const WttApp());
+      await tester.pump();
+      expect(find.text('TT Match Organizer'), findsOneWidget);
+    });
+
+    testWidgets(
+      'Portrait phone tapping a match opens inline player with header and match details (non-fullscreen)',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(392, 850);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        await tester.pumpWidget(const WttApp());
+        await tester.pump();
+
+        await tester.tap(find.text('WTT Champions Incheon 2026'));
+        await tester.pump();
+        await tester.tap(find.text('Day 1'));
+        await tester.pump();
+        await tester.tap(find.text('Lin Yun-Ju vs Ma Long'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 150));
+
+        expect(isFullscreenNotifier.value, isFalse);
+        expect(
+          find.byKey(const Key('mobile_back_to_tournaments_button')),
+          findsOneWidget,
+        );
+        expect(find.text('Matches'), findsOneWidget);
+        expect(find.byType(VideoHero), findsOneWidget);
+        expect(find.byType(MatchDetails), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Rotating phone to horizontal enters true fullscreen and rotating back to portrait restores inline player',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(392, 850);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        await tester.pumpWidget(const WttApp());
+        await tester.pump();
+
+        filterController.selectMatch(mockMatches.first, autoFullscreen: false);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 150));
+        expect(isFullscreenNotifier.value, isFalse);
+        expect(find.byType(MobileHeader), findsOneWidget);
+        expect(find.byType(MatchDetails), findsOneWidget);
+
+        // Rotate phone to horizontal (850x392, shortestSide = 392 < 500)
+        tester.view.physicalSize = const Size(850, 392);
+        await tester.pump();
+        await tester.pump();
+
+        expect(isFullscreenNotifier.value, isTrue);
+        expect(find.byType(MobileHeader), findsNothing);
+        expect(find.byType(MatchDetails), findsNothing);
+        expect(find.byType(Sidebar), findsNothing);
+
+        // Rotate back to portrait (392x850)
+        tester.view.physicalSize = const Size(392, 850);
+        await tester.pump();
+        await tester.pump();
+
+        expect(isFullscreenNotifier.value, isFalse);
+        expect(find.byType(MobileHeader), findsOneWidget);
+        expect(find.byType(MatchDetails), findsOneWidget);
+
+        // Google TV viewport (960x540, shortestSide = 540 >= 500) keeps side-by-side Sidebar
+        tester.view.physicalSize = const Size(960, 540);
+        await tester.pump();
+        await tester.pump();
+        expect(
+          find.descendant(of: find.byType(Row), matching: find.byType(Sidebar)),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'Phone landscape (915x412): no TV focus/label, tapping match enters fullscreen, exiting returns to browser, rotating to portrait shows inline player',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(915, 412);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        await tester.pumpWidget(const WttApp());
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+
+        expect(
+          FocusManager.instance.primaryFocus?.debugLabel,
+          isNot(equals('first_tournament_item')),
+        );
+
+        MainScreen.openQuickMenu(tester.element(find.byType(MainScreen)));
+        await tester.pumpAndSettle();
+        expect(find.text('TV Remote Menu'), findsNothing);
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('WTT Champions Incheon 2026'));
+        await tester.pump();
+        await tester.tap(find.text('Day 1'));
+        await tester.pump();
+        await tester.tap(find.text('Lin Yun-Ju vs Ma Long'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 150));
+
+        expect(isFullscreenNotifier.value, isTrue);
+
+        isFullscreenNotifier.value = false;
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+
+        expect(
+          find.byKey(const Key('sidebar_return_fullscreen_banner')),
+          findsOneWidget,
+        );
+        expect(find.byType(VideoHero), findsNothing);
+
+        await tester.tap(
+          find.byKey(const Key('sidebar_return_fullscreen_banner')),
+        );
+        await tester.pump();
+        expect(isFullscreenNotifier.value, isTrue);
+
+        tester.view.physicalSize = const Size(412, 915);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 150));
+
+        expect(isFullscreenNotifier.value, isFalse);
+        expect(find.byType(MobileHeader), findsOneWidget);
+        expect(find.byType(VideoHero), findsOneWidget);
+        expect(find.byType(MatchDetails), findsOneWidget);
+      },
+    );
+
+    testWidgets('Web flavor displays WTT Organizer title', (
+      WidgetTester tester,
+    ) async {
+      tester.view.physicalSize = const Size(392, 850);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+        SupabaseManagementService.resetWebOAuthTestingHooks();
+      });
+
+      SupabaseManagementService.isWebRuntime = () => true;
+      await tester.pumpWidget(const WttApp());
+      await tester.pump();
+      expect(find.text('WTT Organizer'), findsOneWidget);
+    });
+
+    testWidgets(
+      'Rotating phone to landscape while a pushed route covers MainScreen does not trigger fullscreen',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(392, 850);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        await tester.pumpWidget(const WttApp());
+        await tester.pump();
+
+        filterController.selectMatch(mockMatches.first, autoFullscreen: false);
+        await tester.pump();
+        expect(isFullscreenNotifier.value, isFalse);
+
+        Navigator.of(tester.element(find.byType(MainScreen))).push(
+          MaterialPageRoute<void>(
+            builder: (_) => const Scaffold(body: Text('Overlay Screen')),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        tester.view.physicalSize = const Size(850, 392);
+        await tester.pump();
+        await tester.pump();
+
+        expect(isFullscreenNotifier.value, isFalse);
+        expect(find.text('Overlay Screen'), findsOneWidget);
+
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(isFullscreenNotifier.value, isFalse);
+      },
+    );
   });
 }

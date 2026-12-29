@@ -10,6 +10,7 @@ import 'services/stream_policy_service.dart';
 import 'widgets/app_updates_dialog.dart';
 import 'widgets/diagnostics_screen.dart';
 import 'widgets/cloud_sync_screen.dart';
+import 'widgets/filters_dialog.dart';
 import 'widgets/linked_devices_screen.dart';
 import 'widgets/tv_focusable.dart';
 import 'widgets/tv_text_field_navigation_scope.dart';
@@ -123,7 +124,7 @@ class _WttAppState extends State<WttApp> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     return TvTextFieldNavigationScope(
       child: MaterialApp(
-        title: 'WTT Organizer',
+        title: _appDisplayTitle(),
         debugShowCheckedModeBanner: false,
         theme: _buildTheme(Brightness.light),
         darkTheme: _buildTheme(Brightness.dark),
@@ -281,7 +282,6 @@ class FilterController extends ChangeNotifier {
   bool get lastLoadMoreFailed => _lastLoadMoreFailed;
   bool get isLoadingTournamentMatches => _isLoadingTournamentMatches;
 
-  Set<int> _selectedYears = {2025, 2026}; // Default years
   Set<TournamentType> _selectedTypes = {};
   String _selectedTournamentId = '';
   Set<String>? _expandedDayKeys; // Tracks expanded days: "tournamentId_day"
@@ -302,12 +302,13 @@ class FilterController extends ChangeNotifier {
   List<Match> get allMatches => _allMatches;
   bool get isLoading => _isLoading;
 
-  Set<int> get selectedYears => _selectedYears;
   Set<TournamentType> get selectedTypes => _selectedTypes;
   String get selectedTournamentId => _selectedTournamentId;
   String get searchQuery => _searchQuery;
   bool get showSingles => _showSingles;
   bool get showDoubles => _showDoubles;
+  bool get hasCustomFilters =>
+      _selectedTypes.isNotEmpty || !_showSingles || _showDoubles;
 
   Match get selectedMatch {
     if (_selectedMatch != null) return _selectedMatch!;
@@ -746,7 +747,7 @@ class FilterController extends ChangeNotifier {
 
   void focusProgressBar() => _focusControlNode(progressBarFocusNode);
 
-  void selectMatch(Match match) {
+  void selectMatch(Match match, {bool autoFullscreen = true}) {
     _hasUserSelectedMatch = true;
     _selectedMatch = match;
     _selectionNonce++;
@@ -759,7 +760,9 @@ class FilterController extends ChangeNotifier {
     if (match.stage.isNotEmpty) {
       _safeExpandedDayKeys.add('${match.tournamentId}_${match.stage}');
     }
-    isFullscreenNotifier.value = true;
+    if (autoFullscreen) {
+      isFullscreenNotifier.value = true;
+    }
     notifyListeners();
   }
 
@@ -812,16 +815,6 @@ class FilterController extends ChangeNotifier {
     } else {
       notifyListeners();
     }
-  }
-
-  void toggleYear(int year) {
-    if (_selectedYears.contains(year)) {
-      _selectedYears.remove(year);
-    } else {
-      _selectedYears.add(year);
-    }
-    _lastLoadMoreFailed = false;
-    notifyListeners();
   }
 
   Future<void> loadSettings() async {
@@ -1023,8 +1016,17 @@ class FilterController extends ChangeNotifier {
     }
   }
 
+  void resetFilters() {
+    if (!hasCustomFilters) return;
+    _selectedTypes = {};
+    _showSingles = true;
+    _showDoubles = false;
+    _lastLoadMoreFailed = false;
+    _persistSelectedTypes();
+    notifyListeners();
+  }
+
   void reset() {
-    _selectedYears = {2025, 2026};
     _selectedTypes = {};
     _selectedTournamentId = '';
     _expandedDayKeys?.clear();
@@ -1084,8 +1086,6 @@ class FilterController extends ChangeNotifier {
         ),
       );
 
-      final yearMatch =
-          _selectedYears.isEmpty || _selectedYears.contains(tournament.year);
       final bool typeMatch;
       if (tournament.type == TournamentType.youthContender) {
         typeMatch = _selectedTypes.contains(TournamentType.youthContender);
@@ -1108,15 +1108,13 @@ class FilterController extends ChangeNotifier {
       final matchTypeFilter = (match.tag == 'Singles' && _showSingles) ||
                               (match.tag == 'Doubles' && _showDoubles);
 
-      return yearMatch && typeMatch && tournamentMatch && searchMatch && matchTypeFilter;
+      return typeMatch && tournamentMatch && searchMatch && matchTypeFilter;
     }).toList();
   }
 
   List<Tournament> get availableTournaments {
     final query = _searchQuery.trim().toLowerCase();
     return _allTournaments.where((tournament) {
-      final yearMatch =
-          _selectedYears.isEmpty || _selectedYears.contains(tournament.year);
       final bool typeMatch;
       if (tournament.type == TournamentType.youthContender) {
         typeMatch = _selectedTypes.contains(TournamentType.youthContender);
@@ -1125,7 +1123,7 @@ class FilterController extends ChangeNotifier {
             _selectedTypes.isEmpty || _selectedTypes.contains(tournament.type);
       }
       final searchMatch = _tournamentMatchesSearch(tournament, query);
-      return yearMatch && typeMatch && searchMatch;
+      return typeMatch && searchMatch;
     }).toList();
   }
 }
@@ -1145,6 +1143,34 @@ bool _isPlayStoreBuildUi() => isPlayStoreBuildRuntime();
 
 bool _isAndroidPlatformUi() =>
     !_isWebUi() && defaultTargetPlatform == TargetPlatform.android;
+
+String _appDisplayTitle() {
+  if (_isPlayStoreBuildUi()) return 'TT Match Organizer';
+  if (_isWebUi()) return 'WTT Organizer';
+  return 'TT Organizer Hosted';
+}
+
+bool _isPhoneLandscapeSize(Size size) =>
+    size.width > size.height && size.shortestSide < 500;
+
+bool _isPortraitMobileSize(Size size) =>
+    size.width < 768 && size.height > size.width;
+
+bool isWideDesktopOrTvSize(Size size) =>
+    size.width >= 768 && !_isPhoneLandscapeSize(size);
+
+void _enterMobileLandscapeFullscreen() {
+  if (!kIsWeb &&
+      (Platform.isAndroid || Platform.isIOS) &&
+      !Platform.environment.containsKey('FLUTTER_TEST')) {
+    FullscreenService.toggleFullscreen(
+      (v) => isFullscreenNotifier.value = v,
+      currentFullscreen: false,
+    );
+    return;
+  }
+  isFullscreenNotifier.value = true;
+}
 
 bool _isAndroidYoutubeIframeActive() {
   if (!_isAndroidPlatformUi()) return false;
@@ -1186,10 +1212,50 @@ class _MainScreenState extends State<MainScreen> {
   final GlobalKey _videoHeroKey = GlobalKey();
 
   bool _isRefreshing = false;
+  bool _mobileBrowseOverride = false;
+  int _lastSelectionNonce = 0;
+  bool _wasPhoneLandscape = false;
+  bool _hasInitializedOrientation = false;
+  bool _isCurrentRoute = true;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final isCurrentRoute = ModalRoute.isCurrentOf(context) ?? true;
+    _isCurrentRoute = isCurrentRoute;
+    final isPhoneLandscape = _isPhoneLandscapeSize(MediaQuery.sizeOf(context));
+    if (!_hasInitializedOrientation) {
+      _hasInitializedOrientation = true;
+      _wasPhoneLandscape = isPhoneLandscape;
+      return;
+    }
+    if (isPhoneLandscape == _wasPhoneLandscape) return;
+    _wasPhoneLandscape = isPhoneLandscape;
+    if (!isCurrentRoute) return;
+    if (filterController.hasUserSelectedMatch && !_mobileBrowseOverride) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted ||
+            !_isCurrentRoute ||
+            !filterController.hasUserSelectedMatch ||
+            _mobileBrowseOverride) {
+          return;
+        }
+        final currentSize = MediaQuery.sizeOf(context);
+        if (_isPhoneLandscapeSize(currentSize)) {
+          _enterMobileLandscapeFullscreen();
+        } else if (currentSize.height > currentSize.width &&
+            isFullscreenNotifier.value) {
+          _handleExitFullscreen();
+        }
+      });
+    }
+  }
 
   @override
   void initState() {
     super.initState();
+    _lastSelectionNonce = filterController.selectionNonce;
+    filterController.addListener(_onFilterControllerChanged);
     HardwareKeyboard.instance.addHandler(_handleKeyEvent);
     isFullscreenNotifier.addListener(_onFullscreenChanged);
     FullscreenService.attachFullscreenListener((isActive) {
@@ -1216,8 +1282,27 @@ class _MainScreenState extends State<MainScreen> {
     }
   }
 
+  void _onFilterControllerChanged() {
+    var shouldRebuild = false;
+    if (filterController.selectionNonce != _lastSelectionNonce) {
+      _lastSelectionNonce = filterController.selectionNonce;
+      if (_mobileBrowseOverride) {
+        _mobileBrowseOverride = false;
+        shouldRebuild = true;
+      }
+    }
+    if (!filterController.hasUserSelectedMatch && _mobileBrowseOverride) {
+      _mobileBrowseOverride = false;
+      shouldRebuild = true;
+    }
+    if (shouldRebuild && mounted) {
+      setState(() {});
+    }
+  }
+
   @override
   void dispose() {
+    filterController.removeListener(_onFilterControllerChanged);
     FullscreenService.detachFullscreenListener();
     isFullscreenNotifier.removeListener(_onFullscreenChanged);
     HardwareKeyboard.instance.removeHandler(_handleKeyEvent);
@@ -1231,6 +1316,12 @@ class _MainScreenState extends State<MainScreen> {
 
   void _onFullscreenChanged() {
     if (!isFullscreenNotifier.value) {
+      if (mounted &&
+          _isPhoneLandscapeSize(MediaQuery.sizeOf(context)) &&
+          filterController.hasUserSelectedMatch &&
+          !_mobileBrowseOverride) {
+        setState(() => _mobileBrowseOverride = true);
+      }
       filterController.showControls(seconds: 5);
       WidgetsBinding.instance.addPostFrameCallback((_) {
         filterController.focusCurrentMatch();
@@ -1681,7 +1772,10 @@ class _MainScreenState extends State<MainScreen> {
                       ),
                     ),
                     const Spacer(),
-                    if (!isWeb)
+                    if (!isWeb &&
+                        isWideDesktopOrTvSize(
+                          MediaQuery.sizeOf(sheetContext),
+                        ))
                       Text(
                         'TV Remote Menu',
                         style: TextStyle(fontSize: 11, color: Colors.grey[500]),
@@ -1709,16 +1803,16 @@ class _MainScreenState extends State<MainScreen> {
                         statusSubtitle = 'Paused (Action Required)';
                         break;
                       case SyncStatus.error:
-                        statusColor = const Color(0xFFEF4444);
-                        statusIcon = const Icon(Icons.error_outline_rounded, color: Color(0xFFEF4444), size: 20);
+                        statusColor = const Color(0xFFF87171);
+                        statusIcon = const Icon(Icons.error_outline_rounded, color: Color(0xFFF87171), size: 20);
                         statusSubtitle = 'Sync Error';
                         break;
                       case SyncStatus.syncing:
-                        statusColor = const Color(0xFF0D7FF2);
+                        statusColor = const Color(0xFF38BDF8);
                         statusIcon = const SizedBox(
                           width: 16,
                           height: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF0D7FF2)),
+                          child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF38BDF8)),
                         );
                         statusSubtitle = 'Syncing...';
                         break;
@@ -1915,12 +2009,15 @@ class _MainScreenState extends State<MainScreen> {
                                 children: [
                                   Row(
                                     children: [
-                                      const Text(
-                                        'Home Streaming Proxy',
-                                        style: TextStyle(
-                                          fontSize: 15,
-                                          fontWeight: FontWeight.bold,
-                                          color: Colors.white,
+                                      const Flexible(
+                                        child: Text(
+                                          'Home Streaming Proxy',
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 15,
+                                            fontWeight: FontWeight.bold,
+                                            color: Colors.white,
+                                          ),
                                         ),
                                       ),
                                       const SizedBox(width: 6),
@@ -2005,43 +2102,68 @@ class _MainScreenState extends State<MainScreen> {
 
                 // Playback Loading Timeout & App Updates (GitHub/desktop native only)
                 if (shouldShowProxySettings) ...[
-                  TvFocusable(
-                    key: const Key('quick_menu_timeout_button'),
-                    onTap: () {
-                      Navigator.of(sheetContext).pop();
-                      _showLoadingTimeoutDialog(context);
-                    },
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                    borderRadius: BorderRadius.circular(8),
-                    child: const Row(
-                      children: [
-                        Icon(Icons.timer_outlined, color: Color(0xFF38BDF8), size: 20),
-                        SizedBox(width: 14),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
+                  ListenableBuilder(
+                    listenable: ProxyDiscoveryService.instance,
+                    builder: (context, _) {
+                      final showTimeout =
+                          !_isAndroidPlatformUi() ||
+                          ProxyDiscoveryService.instance.isAutoDiscoveryEnabled;
+                      if (!showTimeout) return const SizedBox.shrink();
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: TvFocusable(
+                          key: const Key('quick_menu_timeout_button'),
+                          onTap: () {
+                            Navigator.of(sheetContext).pop();
+                            _showLoadingTimeoutDialog(context);
+                          },
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 12,
+                          ),
+                          borderRadius: BorderRadius.circular(8),
+                          child: const Row(
                             children: [
-                              Text(
-                                'Playback Loading Timeout',
-                                style: TextStyle(
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.bold,
-                                  color: Colors.white,
+                              Icon(
+                                Icons.timer_outlined,
+                                color: Color(0xFF38BDF8),
+                                size: 20,
+                              ),
+                              SizedBox(width: 14),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'Playback Loading Timeout',
+                                      style: TextStyle(
+                                        fontSize: 15,
+                                        fontWeight: FontWeight.bold,
+                                        color: Colors.white,
+                                      ),
+                                    ),
+                                    SizedBox(height: 2),
+                                    Text(
+                                      'Configure maximum wait time for streams (default 15s)',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: Color(0xFF94A3B8),
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
-                              SizedBox(height: 2),
-                              Text(
-                                'Configure maximum wait time for streams (default 15s)',
-                                style: TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
+                              Icon(
+                                Icons.arrow_forward_ios,
+                                size: 14,
+                                color: Colors.grey,
                               ),
                             ],
                           ),
                         ),
-                        Icon(Icons.arrow_forward_ios, size: 14, color: Colors.grey),
-                      ],
-                    ),
+                      );
+                    },
                   ),
-                  const SizedBox(height: 8),
 
                   // App Updates & Releases
                   TvFocusable(
@@ -2120,24 +2242,22 @@ class _MainScreenState extends State<MainScreen> {
                       ],
                     ),
                   ),
-                  if (!isWeb) ...[
-                    const SizedBox(height: 12),
+                  if (!isWeb)
                     FutureBuilder<AppVersionDetails>(
                       future: AppUpdateService.instance.getVersionDetails(),
                       builder: (context, snapshot) {
-                        final label = snapshot.hasData
-                            ? snapshot.data!.displayString
-                            : 'v1.0.0';
-                        return Text(
-                          key: const Key('quick_menu_version_label'),
-                          label,
-                          textAlign: TextAlign.center,
-                          style: TextStyle(fontSize: 11, color: Colors.grey[500], letterSpacing: 0.3),
+                        if (!snapshot.hasData) return const SizedBox.shrink();
+                        return Padding(
+                          padding: const EdgeInsets.only(top: 12, bottom: 4),
+                          child: Text(
+                            key: const Key('quick_menu_version_label'),
+                            snapshot.data!.displayString,
+                            textAlign: TextAlign.center,
+                            style: TextStyle(fontSize: 11, color: Colors.grey[500], letterSpacing: 0.3),
+                          ),
                         );
                       },
                     ),
-                    const SizedBox(height: 4),
-                  ],
               ],
             ),
           ),
@@ -2332,7 +2452,8 @@ class _MainScreenState extends State<MainScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final isDesktop = MediaQuery.of(context).size.width >= 768;
+    final size = MediaQuery.sizeOf(context);
+    final isDesktop = isWideDesktopOrTvSize(size);
 
     return PopScope(
       canPop: false,
@@ -2346,6 +2467,14 @@ class _MainScreenState extends State<MainScreen> {
           WidgetsBinding.instance.addPostFrameCallback((_) {
             filterController.focusCurrentMatch();
           });
+          return;
+        }
+        final showPlayerOnMobileNow =
+            !isDesktop &&
+            filterController.hasUserSelectedMatch &&
+            !_mobileBrowseOverride;
+        if (showPlayerOnMobileNow) {
+          setState(() => _mobileBrowseOverride = true);
           return;
         }
         if (filterController.selectedTournamentId.isNotEmpty) {
@@ -2369,6 +2498,14 @@ class _MainScreenState extends State<MainScreen> {
               });
               return;
             }
+            final showPlayerOnMobileNow =
+                !isDesktop &&
+                filterController.hasUserSelectedMatch &&
+                !_mobileBrowseOverride;
+            if (showPlayerOnMobileNow) {
+              setState(() => _mobileBrowseOverride = true);
+              return;
+            }
             if (filterController.selectedTournamentId.isNotEmpty) {
               filterController.selectTournament('');
             }
@@ -2380,15 +2517,16 @@ class _MainScreenState extends State<MainScreen> {
         if (filterController.isLoading && filterController.allTournaments.isEmpty) {
           return const Scaffold(body: Center(child: CircularProgressIndicator()));
         }
+        final showPlayerOnMobile =
+            !isDesktop &&
+            filterController.hasUserSelectedMatch &&
+            !_mobileBrowseOverride;
 
         return ValueListenableBuilder<bool>(
           valueListenable: isFullscreenNotifier,
           builder: (context, isFullscreen, _) {
             return Scaffold(
               backgroundColor: isFullscreen ? Colors.black : Theme.of(context).scaffoldBackgroundColor,
-              drawer: !isDesktop && !isFullscreen
-                  ? PointerInterceptor(child: const Drawer(backgroundColor: Colors.transparent, child: Sidebar()))
-                  : null,
               body: SafeArea(
                 top: !isFullscreen,
                 bottom: false,
@@ -2422,43 +2560,83 @@ class _MainScreenState extends State<MainScreen> {
                         child: Column(
                           children: [
                             if (!isDesktop && !isFullscreen)
-                              MobileHeader(onRefresh: _triggerRefresh),
-                            Expanded(
-                              child: RefreshIndicator(
-                                color: const Color(0xFF0D7FF2),
-                                backgroundColor: const Color(0xFF182634),
-                                onRefresh: () async {
-                                  await filterController.fetchData();
+                              MobileHeader(
+                                onRefresh: _triggerRefresh,
+                                showBackToTournaments: showPlayerOnMobile,
+                                onBackToTournaments: () {
+                                  setState(() => _mobileBrowseOverride = true);
                                 },
-                                notificationPredicate: (notification) => !isFullscreen,
-                                child: SingleChildScrollView(
-                                  physics: isFullscreen
-                                      ? const NeverScrollableScrollPhysics()
-                                      : const AlwaysScrollableScrollPhysics(),
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      if (isFullscreen)
-                                        Container(
-                                          height: MediaQuery.of(context).size.height,
-                                          width: MediaQuery.of(context).size.width,
-                                          color: Colors.black,
-                                          child: Center(
-                                            child: AspectRatio(
-                                              aspectRatio: 16 / 9,
-                                              child: VideoHero(key: _videoHeroKey, resizingNotifier: _resizingNotifier),
+                              ),
+                            if (!isDesktop &&
+                                !isFullscreen &&
+                                !showPlayerOnMobile)
+                              Expanded(
+                                child: Sidebar(
+                                  showHeader: false,
+                                  onRefresh: () => filterController.fetchData(),
+                                  onResumeMatch: () {
+                                    final isPortraitMobile =
+                                        _isPortraitMobileSize(
+                                          MediaQuery.sizeOf(context),
+                                        );
+                                    setState(
+                                      () => _mobileBrowseOverride = false,
+                                    );
+                                    if (!isPortraitMobile) {
+                                      _enterMobileLandscapeFullscreen();
+                                    }
+                                  },
+                                ),
+                              )
+                            else
+                              Expanded(
+                                child: RefreshIndicator(
+                                  color: const Color(0xFF0D7FF2),
+                                  backgroundColor: const Color(0xFF182634),
+                                  onRefresh: () async {
+                                    await filterController.fetchData();
+                                  },
+                                  notificationPredicate: (notification) =>
+                                      !isFullscreen,
+                                  child: SingleChildScrollView(
+                                    physics: isFullscreen
+                                        ? const NeverScrollableScrollPhysics()
+                                        : const AlwaysScrollableScrollPhysics(),
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        if (isFullscreen)
+                                          Container(
+                                            height: MediaQuery.of(
+                                              context,
+                                            ).size.height,
+                                            width: MediaQuery.of(
+                                              context,
+                                            ).size.width,
+                                            color: Colors.black,
+                                            child: Center(
+                                              child: AspectRatio(
+                                                aspectRatio: 16 / 9,
+                                                child: VideoHero(
+                                                  key: _videoHeroKey,
+                                                  resizingNotifier:
+                                                      _resizingNotifier,
+                                                ),
+                                              ),
                                             ),
+                                          )
+                                        else
+                                          VideoHero(
+                                            key: _videoHeroKey,
+                                            resizingNotifier: _resizingNotifier,
                                           ),
-                                        )
-                                      else
-                                        VideoHero(key: _videoHeroKey, resizingNotifier: _resizingNotifier),
-                                      if (!isFullscreen) const MatchDetails(),
-                                    ],
+                                        if (!isFullscreen) const MatchDetails(),
+                                      ],
+                                    ),
                                   ),
                                 ),
                               ),
-                            ),
-                            if (!isDesktop && !isFullscreen) const MobileBottomNav(),
                           ],
                         ),
                       ),
@@ -2488,13 +2666,89 @@ class _MainScreenState extends State<MainScreen> {
 
 // --- Components ---
 
+Widget _buildMenuSyncAlertDot() {
+  return ListenableBuilder(
+    listenable: UserDatabaseSyncService.instance,
+    builder: (context, _) {
+      final status = UserDatabaseSyncService.instance.status;
+      if (status != SyncStatus.paused && status != SyncStatus.error) {
+        return const SizedBox.shrink();
+      }
+      final color = status == SyncStatus.paused
+          ? const Color(0xFFF59E0B)
+          : const Color(0xFFF87171);
+      final label = status == SyncStatus.paused
+          ? 'Cloud sync paused'
+          : 'Cloud sync error';
+      return Semantics(
+        label: label,
+        child: Container(
+          key: const Key('menu_sync_alert_dot'),
+          width: 8,
+          height: 8,
+          margin: const EdgeInsets.only(left: 5),
+          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+        ),
+      );
+    },
+  );
+}
+
+Widget _buildHeaderMenuButton(
+  BuildContext context, {
+  required Key key,
+  required EdgeInsetsGeometry padding,
+  double minHeight = 0,
+}) {
+  final child = Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      const Icon(Icons.menu_rounded, color: Color(0xFF38BDF8), size: 16),
+      const SizedBox(width: 5),
+      const Text(
+        'Menu',
+        style: TextStyle(
+          color: Colors.white,
+          fontSize: 13,
+          fontWeight: FontWeight.bold,
+        ),
+      ),
+      _buildMenuSyncAlertDot(),
+    ],
+  );
+  return TvFocusable(
+    key: key,
+    onTap: () => _MainScreenState.openTvQuickMenu(context),
+    borderRadius: BorderRadius.circular(8),
+    normalBackgroundColor: const Color(0xFF182634),
+    normalBorderColor: const Color(0xFF0D7FF2),
+    padding: padding,
+    child: minHeight > 0
+        ? ConstrainedBox(
+            constraints: BoxConstraints(minHeight: minHeight),
+            child: Center(child: child),
+          )
+        : child,
+  );
+}
+
 class MobileHeader extends StatelessWidget {
   final VoidCallback? onRefresh;
+  final bool showBackToTournaments;
+  final VoidCallback? onBackToTournaments;
 
-  const MobileHeader({super.key, this.onRefresh});
+  const MobileHeader({
+    super.key,
+    this.onRefresh,
+    this.showBackToTournaments = false,
+    this.onBackToTournaments,
+  });
 
   @override
   Widget build(BuildContext context) {
+    final backLabel = filterController.selectedTournamentId.isNotEmpty
+        ? 'Matches'
+        : 'Tournaments';
     return Container(
       decoration: const BoxDecoration(
         color: Color(0xFF101922),
@@ -2503,32 +2757,71 @@ class MobileHeader extends StatelessWidget {
       child: SafeArea(
         bottom: false,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
           child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Expanded(
-                child: Row(
-                  children: [
-                    SvgPicture.asset(
-                      'assets/app_icon.svg',
-                      width: 24,
-                      height: 24,
-                    ),
-                    const SizedBox(width: 8),
-                    Flexible(
-                      child: Text(
-                        'WTT Organizer',
-                        overflow: TextOverflow.ellipsis,
-                        style: GoogleFonts.splineSans(
-                          fontSize: 18,
-                          fontWeight: FontWeight.bold,
-                          color: Colors.white,
+                child: showBackToTournaments
+                    ? Align(
+                        alignment: Alignment.centerLeft,
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(minHeight: 48),
+                          child: InkWell(
+                            key: const Key('mobile_back_to_tournaments_button'),
+                            onTap: onBackToTournaments,
+                            borderRadius: BorderRadius.circular(8),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 10,
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(
+                                    Icons.arrow_back_rounded,
+                                    color: Color(0xFF38BDF8),
+                                    size: 20,
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Flexible(
+                                    child: Text(
+                                      backLabel,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 15,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
                         ),
+                      )
+                    : Row(
+                        children: [
+                          SvgPicture.asset(
+                            'assets/app_icon.svg',
+                            width: 24,
+                            height: 24,
+                          ),
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Text(
+                              _appDisplayTitle(),
+                              overflow: TextOverflow.ellipsis,
+                              style: GoogleFonts.splineSans(
+                                fontSize: 18,
+                                fontWeight: FontWeight.bold,
+                                color: Colors.white,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
-                    ),
-                  ],
-                ),
               ),
               Row(
                 mainAxisSize: MainAxisSize.min,
@@ -2539,11 +2832,15 @@ class MobileHeader extends StatelessWidget {
                     onPressed: onRefresh,
                     icon: const Icon(Icons.refresh, color: Colors.white),
                   ),
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    onPressed: () => Scaffold.of(context).openDrawer(),
-                    icon: const Icon(Icons.menu, color: Colors.white),
-                  ),
+                  if (!_isWebUi()) ...[
+                    const SizedBox(width: 4),
+                    _buildHeaderMenuButton(
+                      context,
+                      key: const Key('mobile_header_menu_button'),
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      minHeight: 48,
+                    ),
+                  ],
                 ],
               ),
             ],
@@ -2555,7 +2852,16 @@ class MobileHeader extends StatelessWidget {
 }
 
 class Sidebar extends StatefulWidget {
-  const Sidebar({super.key});
+  final bool showHeader;
+  final Future<void> Function()? onRefresh;
+  final VoidCallback? onResumeMatch;
+
+  const Sidebar({
+    super.key,
+    this.showHeader = true,
+    this.onRefresh,
+    this.onResumeMatch,
+  });
 
   @override
   State<Sidebar> createState() => _SidebarState();
@@ -2564,7 +2870,11 @@ class Sidebar extends StatefulWidget {
 class _SidebarState extends State<Sidebar> {
   final ScrollController _scrollController = ScrollController();
   final TextEditingController _searchController = TextEditingController();
+  final FocusNode _firstTournamentFocusNode = FocusNode(
+    debugLabel: 'first_tournament_item',
+  );
   bool _fillCheckScheduled = false;
+  bool _hasRequestedInitialTournamentFocus = false;
 
   @override
   void initState() {
@@ -2584,7 +2894,24 @@ class _SidebarState extends State<Sidebar> {
       _fillCheckScheduled = false;
       if (!mounted) return;
       _checkViewportFill();
+      _maybeFocusFirstTournamentOnTv();
     });
+  }
+
+  void _maybeFocusFirstTournamentOnTv() {
+    if (_hasRequestedInitialTournamentFocus) return;
+    if (!isWideDesktopOrTvSize(MediaQuery.sizeOf(context))) return;
+    if (filterController.isLoading ||
+        filterController.selectedTournamentId.isNotEmpty ||
+        filterController.hasUserSelectedMatch ||
+        filterController.availableTournaments.isEmpty ||
+        TvTextFieldNavigationScope.focusedEditableText() != null) {
+      return;
+    }
+    if (_firstTournamentFocusNode.context?.mounted == true) {
+      _hasRequestedInitialTournamentFocus = true;
+      _firstTournamentFocusNode.requestFocus();
+    }
   }
 
   void _checkViewportFill() {
@@ -2607,6 +2934,7 @@ class _SidebarState extends State<Sidebar> {
   @override
   void dispose() {
     filterController.removeListener(_scheduleViewportFillCheck);
+    _firstTournamentFocusNode.dispose();
     _searchController.dispose();
     _scrollController.dispose();
     super.dispose();
@@ -2623,189 +2951,14 @@ class _SidebarState extends State<Sidebar> {
             ? () => filterController.focusFullscreenButton()
             : null;
 
-        return Container(
-          decoration: BoxDecoration(
-            color: const Color(0xFF101922).withValues(alpha: 0.95),
-            border: const Border(right: BorderSide(color: Color(0xFF223649))),
-          ),
-          child: SafeArea(
-            bottom: false,
-            child: Column(
-              children: [
-              // Logo Area
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 16,
-                ),
-                decoration: const BoxDecoration(
-                  border: Border(bottom: BorderSide(color: Color(0xFF223649))),
-                ),
-                child: Row(
-                  children: [
-                    SvgPicture.asset(
-                      'assets/app_icon.svg',
-                      width: 28,
-                      height: 28,
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        'WTT Organizer',
-                        overflow: TextOverflow.ellipsis,
-                        style: GoogleFonts.splineSans(
-                          fontSize: 18,
-                          fontWeight: FontWeight.bold,
-                          color: Colors.white,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    // Prominent on-screen action button (Refresh on Web, Menu on native)
-                    if (_isWebUi())
-                      Tooltip(
-                        message: 'Refresh matches (F5 / Ctrl+R)',
-                        child: Material(
-                          color: const Color(0xFF182634),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(8),
-                            side: const BorderSide(color: Color(0xFF223649)),
-                          ),
-                          child: InkWell(
-                            key: const Key('sidebar_web_refresh_button'),
-                            mouseCursor: SystemMouseCursors.click,
-                            borderRadius: BorderRadius.circular(8),
-                            onTap: () {
-                              Scaffold.maybeOf(context)?.closeDrawer();
-                              _MainScreenState.triggerRefresh(context);
-                            },
-                            child: const Padding(
-                              padding: EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(Icons.refresh_rounded, color: Color(0xFF38BDF8), size: 16),
-                                  SizedBox(width: 5),
-                                  Text(
-                                    'Refresh',
-                                    style: TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.bold,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-                      )
-                    else
-                      InkWell(
-                        key: const Key('sidebar_logo_menu_button'),
-                        onTap: () => _MainScreenState.openTvQuickMenu(context),
-                        borderRadius: BorderRadius.circular(8),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFF182634),
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(color: const Color(0xFF0D7FF2)),
-                          ),
-                          child: const Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(Icons.menu_rounded, color: Color(0xFF0D7FF2), size: 16),
-                              SizedBox(width: 5),
-                              Text(
-                                'Menu',
-                                style: TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-              if (filterController.hasUserSelectedMatch)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
-                  child: TvFocusable(
-                    key: const Key('sidebar_return_fullscreen_banner'),
-                    focusNode: filterController.returnFullscreenFocusNode,
-                    autoFocus: false,
-                    onRight: () => filterController.focusFullscreenButton(),
-                    borderRadius: BorderRadius.circular(8),
-                    normalBackgroundColor: const Color(0xFF13293D),
-                    normalBorderColor: const Color(0xFF0D7FF2).withValues(alpha: 0.6),
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                    onTap: () {
-                      Scaffold.maybeOf(context)?.closeDrawer();
-                      filterController.enterFullscreen();
-                    },
-                    child: Row(
-                      children: [
-                        const Icon(
-                          Icons.play_circle_filled,
-                          color: Color(0xFF0D7FF2),
-                          size: 20,
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              const Text(
-                                'NOW PLAYING • FULLSCREEN',
-                                style: TextStyle(
-                                  color: Color(0xFF64B5F6),
-                                  fontSize: 9,
-                                  fontWeight: FontWeight.bold,
-                                  letterSpacing: 0.7,
-                                ),
-                              ),
-                              const SizedBox(height: 1),
-                              Text(
-                                filterController.selectedMatch.title,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        const Icon(
-                          Icons.fullscreen_rounded,
-                          color: Colors.white,
-                          size: 20,
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              Expanded(
-                child: NotificationListener<ScrollMetricsNotification>(
-                  onNotification: (notification) {
-                    if (notification.depth != 0) return false;
-                    _scheduleViewportFillCheck();
-                    return false;
-                  },
-                  child: SingleChildScrollView(
-                    controller: _scrollController,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
+        final scrollContent = SingleChildScrollView(
+          controller: _scrollController,
+          physics: widget.onRefresh != null
+              ? const AlwaysScrollableScrollPhysics()
+              : null,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
                       // Search
                       Padding(
                         padding: const EdgeInsets.all(16),
@@ -2866,339 +3019,259 @@ class _SidebarState extends State<Sidebar> {
                       ),
 
                       if (!isDetailView) ...[
-                      // Top Quick Action Bar (Cloud Sync & Linked Devices)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-                        child: Row(
-                          children: [
-                            // Cloud Sync Quick Button
-                            Expanded(
-                              child: ListenableBuilder(
-                                listenable: UserDatabaseSyncService.instance,
-                                builder: (context, _) {
-                                  final syncService = UserDatabaseSyncService.instance;
-                                  final status = syncService.status;
-                                  final isConnected = syncService.isConnected;
-                                  final Color badgeColor;
-                                  final IconData badgeIcon;
-                                  final String badgeText;
+                        // Web utility bar (Web hides the native Quick Menu)
+                        if (_isWebUi())
+                          Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 16,
+                              vertical: 4,
+                            ),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: ListenableBuilder(
+                                    listenable:
+                                        UserDatabaseSyncService.instance,
+                                    builder: (context, _) {
+                                      final syncService =
+                                          UserDatabaseSyncService.instance;
+                                      final status = syncService.status;
+                                      final isConnected =
+                                          syncService.isConnected;
+                                      final Color badgeColor;
+                                      final IconData badgeIcon;
+                                      final String badgeText;
 
-                                  switch (status) {
-                                    case SyncStatus.paused:
-                                      badgeColor = const Color(0xFFF59E0B);
-                                      badgeIcon = Icons.pause_circle_filled_rounded;
-                                      badgeText = 'PAUSED';
-                                      break;
-                                    case SyncStatus.error:
-                                      badgeColor = const Color(0xFFEF4444);
-                                      badgeIcon = Icons.error_outline_rounded;
-                                      badgeText = 'Error';
-                                      break;
-                                    case SyncStatus.syncing:
-                                      badgeColor = const Color(0xFF0D7FF2);
-                                      badgeIcon = Icons.sync;
-                                      badgeText = 'Syncing';
-                                      break;
-                                    case SyncStatus.idle:
-                                      badgeColor = isConnected ? const Color(0xFF10B981) : Colors.grey[500]!;
-                                      badgeIcon = isConnected ? Icons.cloud_done : Icons.cloud_queue;
-                                      badgeText = isConnected ? 'Sync' : 'Offline';
-                                      break;
-                                    case SyncStatus.disconnected:
-                                      badgeColor = Colors.grey[500]!;
-                                      badgeIcon = Icons.cloud_queue;
-                                      badgeText = 'Offline';
-                                      break;
-                                  }
+                                      switch (status) {
+                                        case SyncStatus.paused:
+                                          badgeColor = const Color(0xFFF59E0B);
+                                          badgeIcon =
+                                              Icons.pause_circle_filled_rounded;
+                                          badgeText = 'PAUSED';
+                                          break;
+                                        case SyncStatus.error:
+                                          badgeColor = const Color(0xFFF87171);
+                                          badgeIcon =
+                                              Icons.error_outline_rounded;
+                                          badgeText = 'Error';
+                                          break;
+                                        case SyncStatus.syncing:
+                                          badgeColor = const Color(0xFF38BDF8);
+                                          badgeIcon = Icons.sync;
+                                          badgeText = 'Syncing';
+                                          break;
+                                        case SyncStatus.idle:
+                                          badgeColor = isConnected
+                                              ? const Color(0xFF10B981)
+                                              : Colors.grey[500]!;
+                                          badgeIcon = isConnected
+                                              ? Icons.cloud_done
+                                              : Icons.cloud_queue;
+                                          badgeText =
+                                              isConnected ? 'Sync' : 'Offline';
+                                          break;
+                                        case SyncStatus.disconnected:
+                                          badgeColor = Colors.grey[500]!;
+                                          badgeIcon = Icons.cloud_queue;
+                                          badgeText = 'Offline';
+                                          break;
+                                      }
 
-                                  return TvFocusable(
+                                      return TvFocusable(
+                                        onTap: () {
+                                          Navigator.of(context).push(
+                                            MaterialPageRoute(
+                                              builder: (_) =>
+                                                  const CloudSyncScreen(),
+                                            ),
+                                          );
+                                        },
+                                        borderRadius: BorderRadius.circular(8),
+                                        normalBackgroundColor:
+                                            const Color(0xFF182634),
+                                        normalBorderColor:
+                                            status == SyncStatus.paused
+                                                ? const Color(0xFFF59E0B)
+                                                : const Color(0xFF223649),
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 6,
+                                          vertical: 8,
+                                        ),
+                                        child: Row(
+                                          mainAxisAlignment:
+                                              MainAxisAlignment.center,
+                                          children: [
+                                            Icon(
+                                              badgeIcon,
+                                              size: 14,
+                                              color: badgeColor,
+                                            ),
+                                            const SizedBox(width: 4),
+                                            Flexible(
+                                              child: Text(
+                                                badgeText,
+                                                style: TextStyle(
+                                                  fontSize: 11,
+                                                  fontWeight: FontWeight.bold,
+                                                  color: badgeColor,
+                                                ),
+                                                overflow: TextOverflow.ellipsis,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: TvFocusable(
                                     onTap: () {
                                       Navigator.of(context).push(
-                                        MaterialPageRoute(builder: (_) => const CloudSyncScreen()),
+                                        MaterialPageRoute(
+                                          builder: (_) =>
+                                              const LinkedDevicesScreen(),
+                                        ),
                                       );
                                     },
                                     borderRadius: BorderRadius.circular(8),
-                                    child: Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-                                      decoration: BoxDecoration(
-                                        color: const Color(0xFF182634),
-                                        borderRadius: BorderRadius.circular(8),
-                                        border: Border.all(
-                                          color: status == SyncStatus.paused
-                                              ? const Color(0xFFF59E0B)
-                                              : const Color(0xFF223649),
-                                        ),
-                                      ),
-                                      child: Row(
-                                        mainAxisAlignment: MainAxisAlignment.center,
-                                        children: [
-                                          Icon(badgeIcon, size: 15, color: badgeColor),
-                                          const SizedBox(width: 5),
-                                          Flexible(
-                                            child: Text(
-                                              badgeText,
-                                              style: TextStyle(
-                                                fontSize: 11,
-                                                fontWeight: FontWeight.bold,
-                                                color: badgeColor,
-                                              ),
-                                              overflow: TextOverflow.ellipsis,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
+                                    normalBackgroundColor:
+                                        const Color(0xFF182634),
+                                    normalBorderColor:
+                                        const Color(0xFF223649),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 8,
                                     ),
-                                  );
-                                },
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-
-                            // Linked Devices Quick Button
-                            Expanded(
-                              child: TvFocusable(
-                                onTap: () {
-                                  Navigator.of(context).push(
-                                    MaterialPageRoute(builder: (_) => const LinkedDevicesScreen()),
-                                  );
-                                },
-                                onRight: _isWebUi() ? jumpRightToFullscreen : null,
-                                borderRadius: BorderRadius.circular(8),
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xFF182634),
-                                    borderRadius: BorderRadius.circular(8),
-                                    border: Border.all(color: const Color(0xFF223649)),
-                                  ),
-                                  child: const Row(
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    children: [
-                                      Icon(Icons.devices_rounded, size: 15, color: Color(0xFF818CF8)),
-                                      SizedBox(width: 5),
-                                      Flexible(
-                                        child: Text(
-                                          'Link Device',
-                                          style: TextStyle(
-                                            fontSize: 11,
-                                            fontWeight: FontWeight.bold,
-                                            color: Color(0xFF818CF8),
-                                          ),
-                                          overflow: TextOverflow.ellipsis,
+                                    child: const Row(
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.center,
+                                      children: [
+                                        Icon(
+                                          Icons.devices_rounded,
+                                          size: 14,
+                                          color: Color(0xFF818CF8),
                                         ),
-                                      ),
-                                    ],
+                                        SizedBox(width: 4),
+                                        Flexible(
+                                          child: Text(
+                                            'Link Device',
+                                            style: TextStyle(
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.bold,
+                                              color: Color(0xFF818CF8),
+                                            ),
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
                                   ),
                                 ),
-                              ),
-                            ),
-                            if (!_isWebUi()) ...[
-                              const SizedBox(width: 8),
-
-                              // Quick Menu Button (native only)
-                              TvFocusable(
-                                onTap: () => _MainScreenState.openTvQuickMenu(context),
-                                onRight: jumpRightToFullscreen,
-                                borderRadius: BorderRadius.circular(8),
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xFF182634),
-                                    borderRadius: BorderRadius.circular(8),
-                                    border: Border.all(color: const Color(0xFF223649)),
+                                const SizedBox(width: 6),
+                                TvFocusable(
+                                  key: const Key('sidebar_web_logs_button'),
+                                  onTap: () {
+                                    Navigator.of(context).push(
+                                      MaterialPageRoute(
+                                        builder: (_) =>
+                                            const DiagnosticsScreen(),
+                                      ),
+                                    );
+                                  },
+                                  onRight: jumpRightToFullscreen,
+                                  borderRadius: BorderRadius.circular(8),
+                                  normalBackgroundColor:
+                                      const Color(0xFF182634),
+                                  normalBorderColor: const Color(0xFF223649),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 8,
                                   ),
                                   child: const Row(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
-                                      Icon(Icons.menu_rounded, size: 15, color: Colors.white70),
+                                      Icon(
+                                        Icons.terminal_rounded,
+                                        size: 14,
+                                        color: Color(0xFF38BDF8),
+                                      ),
                                       SizedBox(width: 4),
                                       Text(
-                                        'Menu',
-                                        style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.white70),
+                                        'Logs',
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.bold,
+                                          color: Color(0xFF38BDF8),
+                                        ),
                                       ),
                                     ],
                                   ),
                                 ),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
+                              ],
+                            ),
+                          ),
 
-                      
-                        // --- LIST VIEW (Filters + Tournament List) ---
+                        // --- LIST VIEW (Single Filters Button + Tournament List) ---
                         Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 16),
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              // Filters
-                              Row(
-                                mainAxisAlignment:
-                                    MainAxisAlignment.spaceBetween,
-                                children: [
-                                  Text(
-                                    'FILTERS',
-                                    style: GoogleFonts.splineSans(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.bold,
-                                      color: Colors.grey[500],
-                                      letterSpacing: 1.2,
+                              const SizedBox(height: 4),
+                              TvFocusable(
+                                key: const Key('sidebar_filters_button'),
+                                onRight: jumpRightToFullscreen,
+                                onTap: () => showWttFiltersDialog(context),
+                                borderRadius: BorderRadius.circular(8),
+                                normalBackgroundColor: const Color(0xFF182634),
+                                normalBorderColor:
+                                    filterController.hasCustomFilters
+                                        ? const Color(0xFF0D7FF2)
+                                        : const Color(0xFF223649),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 10,
+                                ),
+                                child: Row(
+                                  children: [
+                                    const Icon(
+                                      Icons.tune_rounded,
+                                      size: 18,
+                                      color: Color(0xFF38BDF8),
                                     ),
-                                  ),
-                                  TextButton(
-                                    onPressed: () => filterController.reset(),
-                                    child: const Text(
-                                      'Reset',
+                                    const SizedBox(width: 8),
+                                    const Text(
+                                      'Filters',
                                       style: TextStyle(
-                                        fontSize: 10,
-                                        color: Color(0xFF0D7FF2),
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.bold,
+                                        color: Colors.white,
                                       ),
                                     ),
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 8),
-                              const Text(
-                                'Year',
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  color: Colors.grey,
-                                  fontWeight: FontWeight.bold,
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        buildFilterSummary(filterController),
+                                        textAlign: TextAlign.right,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          fontSize: 11,
+                                          color: Color(0xFF94A3B8),
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 4),
+                                    const Icon(
+                                      Icons.chevron_right_rounded,
+                                      size: 18,
+                                      color: Color(0xFF94A3B8),
+                                    ),
+                                  ],
                                 ),
-                              ),
-                              const SizedBox(height: 4),
-                              Wrap(
-                                spacing: 8,
-                                children: [2026, 2025].map((year) {
-                                  final isSelected = filterController
-                                      .selectedYears
-                                      .contains(year);
-                                  return ChoiceChip(
-                                    label: Text(
-                                      year.toString(),
-                                      style: const TextStyle(fontSize: 12),
-                                    ),
-                                    selected: isSelected,
-                                    onSelected:
-                                        (_) =>
-                                            filterController.toggleYear(year),
-                                    backgroundColor: const Color(0xFF182634),
-                                    selectedColor: const Color(
-                                      0xFF0D7FF2,
-                                    ).withValues(alpha: 0.3),
-                                    labelStyle: TextStyle(
-                                      color:
-                                          isSelected
-                                              ? Colors.white
-                                              : Colors.grey,
-                                    ),
-                                  );
-                                }).toList(),
                               ),
                               const SizedBox(height: 16),
-                              const Text(
-                                'Tournament Type',
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  color: Colors.grey,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                              const SizedBox(height: 4),
-                              Wrap(
-                                spacing: 8,
-                                runSpacing: 0,
-                                children: TournamentType.values.map((type) {
-                                  final isSelected = filterController
-                                      .selectedTypes
-                                      .contains(type);
-                                  return ChoiceChip(
-                                    label: Text(
-                                      type.label,
-                                      style: const TextStyle(fontSize: 12),
-                                    ),
-                                    selected: isSelected,
-                                    onSelected:
-                                        (_) =>
-                                            filterController.toggleType(type),
-                                    backgroundColor: const Color(0xFF182634),
-                                    selectedColor: const Color(
-                                      0xFF0D7FF2,
-                                    ).withValues(alpha: 0.3),
-                                    labelStyle: TextStyle(
-                                      color:
-                                          isSelected
-                                              ? Colors.white
-                                              : Colors.grey,
-                                    ),
-                                  );
-                                }).toList(),
-                              ),
-                              const SizedBox(height: 16),
-                              const Text(
-                                'Match Type',
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  color: Colors.grey,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                              const SizedBox(height: 4),
-                              Wrap(
-                                spacing: 8,
-                                children: [
-                                  FilterChip(
-                                    label: const Text('Singles'),
-                                    selected: filterController.showSingles,
-                                    onSelected:
-                                        (_) =>
-                                            filterController
-                                                .toggleShowSingles(),
-                                    backgroundColor: const Color(0xFF182634),
-                                    selectedColor: const Color(
-                                      0xFF0D7FF2,
-                                    ).withValues(alpha: 0.3),
-                                    labelStyle: TextStyle(
-                                      color:
-                                          filterController.showSingles
-                                              ? Colors.white
-                                              : Colors.grey,
-                                      fontSize: 12,
-                                    ),
-                                    shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(8),
-                                      side: BorderSide.none,
-                                    ),
-                                    showCheckmark: false,
-                                  ),
-                                  FilterChip(
-                                    label: const Text('Doubles'),
-                                    selected: filterController.showDoubles,
-                                    onSelected:
-                                        (_) =>
-                                            filterController
-                                                .toggleShowDoubles(),
-                                    backgroundColor: const Color(0xFF182634),
-                                    selectedColor: const Color(
-                                      0xFF0D7FF2,
-                                    ).withValues(alpha: 0.3),
-                                    labelStyle: TextStyle(
-                                      color:
-                                          filterController.showDoubles
-                                              ? Colors.white
-                                              : Colors.grey,
-                                      fontSize: 12,
-                                    ),
-                                    shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(8),
-                                      side: BorderSide.none,
-                                    ),
-                                    showCheckmark: false,
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 24),
                               const Text(
                                 'Tournaments',
                                 style: TextStyle(
@@ -3226,7 +3299,14 @@ class _SidebarState extends State<Sidebar> {
                                 final index = entry.key;
                                 final tournament = entry.value;
                                 return TvFocusable(
-                                  autoFocus: index == 0,
+                                  focusNode: index == 0
+                                      ? _firstTournamentFocusNode
+                                      : null,
+                                  autoFocus:
+                                      index == 0 &&
+                                      isWideDesktopOrTvSize(
+                                        MediaQuery.sizeOf(context),
+                                      ),
                                   onRight: jumpRightToFullscreen,
                                   margin: const EdgeInsets.only(bottom: 6),
                                   padding: const EdgeInsets.symmetric(
@@ -3277,7 +3357,10 @@ class _SidebarState extends State<Sidebar> {
                                     ),
                                   ),
                                 ),
-                              const SizedBox(height: 20),
+                              SizedBox(
+                                height:
+                                    20 + MediaQuery.paddingOf(context).bottom,
+                              ),
                             ],
                           ),
                         ),
@@ -3308,19 +3391,6 @@ class _SidebarState extends State<Sidebar> {
                                 filterController.getMatchesForTournament(
                                   tournament.id,
                                 );
-
-                            if (matches.isEmpty)
-                              Padding(
-                                padding: const EdgeInsets.symmetric(vertical: 24, horizontal: 16),
-                                child: Center(
-                                  child: Text(
-                                    filterController.searchQuery.isNotEmpty
-                                        ? 'No matches found matching "${filterController.searchQuery}"'
-                                        : 'No matches available for this tournament',
-                                    style: TextStyle(color: Colors.grey[400], fontSize: 13),
-                                  ),
-                                ),
-                              );
 
                             // Group matches by canonical stage (e.g. Final, Semi-Final, Quarter-Final, R16, R32)
                             final Map<String, List<Match>> matchesByDay = {};
@@ -3398,7 +3468,7 @@ class _SidebarState extends State<Sidebar> {
                                         Icon(
                                           Icons.arrow_back,
                                           size: 16,
-                                          color: Color(0xFF0D7FF2),
+                                          color: Color(0xFF38BDF8),
                                         ),
                                         SizedBox(width: 8),
                                         Flexible(
@@ -3406,7 +3476,7 @@ class _SidebarState extends State<Sidebar> {
                                             'Back to Tournaments',
                                             overflow: TextOverflow.ellipsis,
                                             style: TextStyle(
-                                              color: Color(0xFF0D7FF2),
+                                              color: Color(0xFF38BDF8),
                                               fontSize: 12,
                                               fontWeight: FontWeight.bold,
                                             ),
@@ -3426,9 +3496,19 @@ class _SidebarState extends State<Sidebar> {
                                   ),
                                   const SizedBox(height: 16),
                                   if (matches.isEmpty)
-                                    const Text(
-                                      'No matches found for current filters.',
-                                      style: TextStyle(color: Colors.grey),
+                                    Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        vertical: 16,
+                                      ),
+                                      child: Text(
+                                        filterController.searchQuery.isNotEmpty
+                                            ? 'No matches found matching "${filterController.searchQuery}"'
+                                            : 'No matches found for current filters.',
+                                        style: TextStyle(
+                                          color: Colors.grey[400],
+                                          fontSize: 13,
+                                        ),
+                                      ),
                                     ),
                                   FocusTraversalGroup(
                                     policy: WidgetOrderTraversalPolicy(),
@@ -3525,9 +3605,23 @@ class _SidebarState extends State<Sidebar> {
                                                         normalBorderColor: isMatchSelected
                                                             ? const Color(0xFF0D7FF2)
                                                             : Colors.transparent,
-                                                        onTap:
-                                                            () => filterController
-                                                                .selectMatch(match),
+                                                        onTap: () {
+                                                          final size = MediaQuery.sizeOf(context);
+                                                          final isPortrait = _isPortraitMobileSize(size);
+                                                          final isPhoneLand = _isPhoneLandscapeSize(size);
+                                                          if (isPhoneLand) {
+                                                            filterController.selectMatch(
+                                                              match,
+                                                              autoFullscreen: false,
+                                                            );
+                                                            _enterMobileLandscapeFullscreen();
+                                                          } else {
+                                                            filterController.selectMatch(
+                                                              match,
+                                                              autoFullscreen: !isPortrait,
+                                                            );
+                                                          }
+                                                        },
                                                         child: Padding(
                                                           padding: const EdgeInsets.only(left: 14),
                                                           child: Column(
@@ -3647,7 +3741,11 @@ class _SidebarState extends State<Sidebar> {
                                       ],
                                     ),
                                   ),
-                                  const SizedBox(height: 20),
+                                  SizedBox(
+                                    height:
+                                        20 +
+                                        MediaQuery.paddingOf(context).bottom,
+                                  ),
                                 ],
                               ),
                             );
@@ -3656,266 +3754,209 @@ class _SidebarState extends State<Sidebar> {
                       ],
                     ],
                   ),
-                ),
-                ),
-              ),
-              // Cloud Sync (Supabase)
-              ListenableBuilder(
-                listenable: UserDatabaseSyncService.instance,
-                builder: (context, _) {
-                  final syncService = UserDatabaseSyncService.instance;
-                  final status = syncService.status;
-                  final isConnected = syncService.isConnected;
+                );
 
-                  final Color statusColor;
-                  final Widget statusIcon;
-                  final String statusSubtitle;
-
-                  switch (status) {
-                    case SyncStatus.paused:
-                      statusColor = const Color(0xFFF59E0B);
-                      statusIcon = const Icon(Icons.pause_circle_filled_rounded, color: Color(0xFFF59E0B), size: 18);
-                      statusSubtitle = 'Paused (Action Required)';
-                      break;
-                    case SyncStatus.error:
-                      statusColor = const Color(0xFFEF4444);
-                      statusIcon = const Icon(Icons.error_outline_rounded, color: Color(0xFFEF4444), size: 18);
-                      statusSubtitle = 'Sync Error';
-                      break;
-                    case SyncStatus.syncing:
-                      statusColor = const Color(0xFF0D7FF2);
-                      statusIcon = const SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF0D7FF2)),
-                      );
-                      statusSubtitle = 'Syncing...';
-                      break;
-                    case SyncStatus.idle:
-                      if (isConnected) {
-                        statusColor = const Color(0xFF10B981);
-                        statusIcon = const Icon(Icons.cloud_done, color: Color(0xFF10B981), size: 18);
-                        statusSubtitle = 'Connected to Supabase';
-                      } else {
-                        statusColor = Colors.grey[500]!;
-                        statusIcon = Icon(Icons.cloud_queue, color: Colors.grey[400], size: 18);
-                        statusSubtitle = 'Offline / Local only';
-                      }
-                      break;
-                    case SyncStatus.disconnected:
-                      statusColor = Colors.grey[500]!;
-                      statusIcon = Icon(Icons.cloud_queue, color: Colors.grey[400], size: 18);
-                      statusSubtitle = 'Offline / Local only';
-                      break;
-                  }
-
-                  return TvFocusable(
-                    onTap: () {
-                      Navigator.of(context).push(
-                        MaterialPageRoute(builder: (context) => const CloudSyncScreen()),
-                      );
-                    },
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                      decoration: const BoxDecoration(
-                        color: Color(0xFF0D1319),
-                        border: Border(top: BorderSide(color: Color(0xFF223649))),
+        return Container(
+          decoration: BoxDecoration(
+            color: const Color(0xFF101922).withValues(alpha: 0.95),
+            border: widget.showHeader
+                ? const Border(right: BorderSide(color: Color(0xFF223649)))
+                : null,
+          ),
+          child: SafeArea(
+            top: widget.showHeader,
+            bottom: false,
+            child: Column(
+              children: [
+                if (widget.showHeader)
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 14,
+                    ),
+                    decoration: const BoxDecoration(
+                      border: Border(
+                        bottom: BorderSide(color: Color(0xFF223649)),
                       ),
-                      child: Row(
-                        children: [
-                          Container(
-                            width: 32,
-                            height: 32,
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              color: statusColor.withValues(alpha: 0.15),
-                              border: Border.all(
-                                color: statusColor,
-                                width: 1,
-                              ),
+                    ),
+                    child: Row(
+                      children: [
+                        SvgPicture.asset(
+                          'assets/app_icon.svg',
+                          width: 28,
+                          height: 28,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            _appDisplayTitle(),
+                            overflow: TextOverflow.ellipsis,
+                            style: GoogleFonts.splineSans(
+                              fontSize: 18,
+                              fontWeight: FontWeight.bold,
+                              color: Colors.white,
                             ),
-                            alignment: Alignment.center,
-                            child: statusIcon,
                           ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  children: [
-                                    const Text(
-                                      'Cloud Sync',
-                                      style: TextStyle(
-                                        fontSize: 13,
-                                        fontWeight: FontWeight.bold,
-                                        color: Colors.white,
+                        ),
+                        const SizedBox(width: 8),
+                        if (_isWebUi())
+                          Tooltip(
+                            message: 'Refresh matches (F5 / Ctrl+R)',
+                            child: Material(
+                              color: const Color(0xFF182634),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(8),
+                                side:
+                                    const BorderSide(color: Color(0xFF223649)),
+                              ),
+                              child: InkWell(
+                                key: const Key('sidebar_web_refresh_button'),
+                                mouseCursor: SystemMouseCursors.click,
+                                borderRadius: BorderRadius.circular(8),
+                                onTap: () {
+                                  Scaffold.maybeOf(context)?.closeDrawer();
+                                  _MainScreenState.triggerRefresh(context);
+                                },
+                                child: const Padding(
+                                  padding: EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 6,
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.refresh_rounded,
+                                        color: Color(0xFF38BDF8),
+                                        size: 16,
                                       ),
-                                    ),
-                                    if (status == SyncStatus.paused) ...[
-                                      const SizedBox(width: 6),
-                                      Container(
-                                        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                                        decoration: BoxDecoration(
-                                          color: const Color(0xFFF59E0B).withValues(alpha: 0.2),
-                                          borderRadius: BorderRadius.circular(4),
-                                          border: Border.all(color: const Color(0xFFF59E0B), width: 0.8),
-                                        ),
-                                        child: const Text(
-                                          'PAUSED',
-                                          style: TextStyle(
-                                            color: Color(0xFFF59E0B),
-                                            fontSize: 9,
-                                            fontWeight: FontWeight.bold,
-                                          ),
+                                      SizedBox(width: 5),
+                                      Text(
+                                        'Refresh',
+                                        style: TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.bold,
                                         ),
                                       ),
                                     ],
-                                  ],
+                                  ),
                                 ),
+                              ),
+                            ),
+                          )
+                        else
+                          _buildHeaderMenuButton(
+                            context,
+                            key: const Key('sidebar_logo_menu_button'),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 6,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                if (filterController.hasUserSelectedMatch)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+                    child: TvFocusable(
+                      key: const Key('sidebar_return_fullscreen_banner'),
+                      focusNode: filterController.returnFullscreenFocusNode,
+                      autoFocus: false,
+                      onRight: () => filterController.focusFullscreenButton(),
+                      borderRadius: BorderRadius.circular(8),
+                      normalBackgroundColor: const Color(0xFF13293D),
+                      normalBorderColor:
+                          const Color(0xFF0D7FF2).withValues(alpha: 0.6),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 8,
+                      ),
+                      onTap: () {
+                        Scaffold.maybeOf(context)?.closeDrawer();
+                        if (widget.onResumeMatch != null) {
+                          widget.onResumeMatch!();
+                        } else {
+                          filterController.enterFullscreen();
+                        }
+                      },
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.play_circle_filled,
+                            color: Color(0xFF0D7FF2),
+                            size: 20,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
                                 Text(
-                                  statusSubtitle,
-                                  style: TextStyle(
-                                    fontSize: 10,
-                                    fontWeight: status == SyncStatus.paused ? FontWeight.w600 : FontWeight.normal,
-                                    color: statusColor,
+                                  _isPortraitMobileSize(
+                                        MediaQuery.sizeOf(context),
+                                      )
+                                      ? 'NOW PLAYING • RESUME'
+                                      : 'NOW PLAYING • FULLSCREEN',
+                                  style: const TextStyle(
+                                    color: Color(0xFF64B5F6),
+                                    fontSize: 9,
+                                    fontWeight: FontWeight.bold,
+                                    letterSpacing: 0.7,
+                                  ),
+                                ),
+                                const SizedBox(height: 1),
+                                Text(
+                                  filterController.selectedMatch.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
                                   ),
                                 ),
                               ],
                             ),
                           ),
+                          const SizedBox(width: 6),
+                          Icon(
+                            _isPortraitMobileSize(MediaQuery.sizeOf(context))
+                                ? Icons.play_arrow_rounded
+                                : Icons.fullscreen_rounded,
+                            color: Colors.white,
+                            size: 20,
+                          ),
                         ],
                       ),
                     ),
-                  );
-                },
-              ),
-
-              // Linked Devices
-              TvFocusable(
-                onTap: () {
-                  Navigator.of(context).push(
-                    MaterialPageRoute(builder: (context) => const LinkedDevicesScreen()),
-                  );
-                },
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                  decoration: const BoxDecoration(
-                    color: Color(0xFF0D1319),
-                    border: Border(top: BorderSide(color: Color(0xFF223649))),
                   ),
-                  child: Row(
-                    children: [
-                      Container(
-                        width: 32,
-                        height: 32,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: const Color(0xFF6366F1).withValues(alpha: 0.15),
-                          border: Border.all(
-                            color: const Color(0xFF6366F1),
-                            width: 1,
-                          ),
-                        ),
-                        alignment: Alignment.center,
-                        child: const Icon(
-                          Icons.devices_rounded,
-                          color: Color(0xFF818CF8),
-                          size: 18,
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      const Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Linked Devices',
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.bold,
-                                color: Colors.white,
-                              ),
-                            ),
-                            Text(
-                              'Link TV, phone, or PC',
-                              style: TextStyle(
-                                fontSize: 10,
-                                color: Color(0xFF94A3B8),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
+                Expanded(
+                  child: NotificationListener<ScrollMetricsNotification>(
+                    onNotification: (notification) {
+                      if (notification.depth != 0) return false;
+                      _scheduleViewportFillCheck();
+                      return false;
+                    },
+                    child: widget.onRefresh != null
+                        ? RefreshIndicator(
+                            color: const Color(0xFF0D7FF2),
+                            backgroundColor: const Color(0xFF182634),
+                            onRefresh: widget.onRefresh!,
+                            child: scrollContent,
+                          )
+                        : scrollContent,
                   ),
                 ),
-              ),
-
-              // Diagnostics & Logs
-              TvFocusable(
-                onTap: () {
-                  Navigator.of(context).push(
-                    MaterialPageRoute(builder: (context) => const DiagnosticsScreen()),
-                  );
-                },
-                child: Container(
-                  padding: const EdgeInsets.all(16),
-                  decoration: const BoxDecoration(
-                    color: Color(0xFF0D1319),
-                    border: Border(top: BorderSide(color: Color(0xFF223649))),
-                  ),
-                  child: Row(
-                    children: [
-                      Container(
-                        width: 32,
-                        height: 32,
-                        decoration: const BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: Color(0xFF0D7FF2),
-                        ),
-                        alignment: Alignment.center,
-                        child: const Icon(Icons.terminal, color: Colors.white, size: 18),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const Text(
-                              'Diagnostics',
-                              style: TextStyle(
-                                fontSize: 14,
-                                fontWeight: FontWeight.bold,
-                                color: Colors.white,
-                              ),
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            Text(
-                              'App Logs & Telemetry',
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: Colors.grey[400],
-                              ),
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      const Icon(Icons.chevron_right, color: Colors.grey, size: 20),
-                    ],
-                  ),
-                ),
-              ),
-            ],
+              ],
+            ),
           ),
-        ),
-      );
-    },
-  );
-}
+        );
+      },
+    );
+  }
 }
 
 class VideoHero extends StatefulWidget {
@@ -4225,8 +4266,11 @@ class MatchDetails extends StatelessWidget {
               location: ''),
         );
 
+        final isMobile = !isWideDesktopOrTvSize(MediaQuery.sizeOf(context));
+        final pad = isMobile ? 16.0 : 24.0;
+        final bottomInset = MediaQuery.paddingOf(context).bottom;
         return Padding(
-          padding: const EdgeInsets.all(24),
+          padding: EdgeInsets.fromLTRB(pad, pad, pad, pad + bottomInset),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -4277,7 +4321,7 @@ class MatchDetails extends StatelessWidget {
               Text(
                 match.title,
                 style: GoogleFonts.splineSans(
-                  fontSize: 26,
+                  fontSize: isMobile ? 20 : 26,
                   fontWeight: FontWeight.bold,
                   height: 1.15,
                   color: Colors.white,
@@ -4413,68 +4457,6 @@ class MatchDetails extends StatelessWidget {
           ),
         );
       },
-    );
-  }
-}
-
-class MobileBottomNav extends StatelessWidget {
-  const MobileBottomNav({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      decoration: const BoxDecoration(
-        color: Color(0xFF101922),
-        border: Border(top: BorderSide(color: Color(0xFF223649))),
-      ),
-      child: SafeArea(
-        top: false,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 8),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceAround,
-            children: [
-              _buildNavItem(Icons.play_circle, 'Live', isActive: true),
-              _buildNavItem(Icons.bookmarks, 'Saved'),
-              _buildNavItem(
-                Icons.terminal,
-                'Diagnostics',
-                onTap: () {
-                  Navigator.of(context).push(
-                    MaterialPageRoute(builder: (context) => const DiagnosticsScreen()),
-                  );
-                },
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildNavItem(IconData icon, String label, {bool isActive = false, VoidCallback? onTap}) {
-    final color = isActive ? const Color(0xFF0D7FF2) : const Color(0xFF90ADCB);
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(8),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, color: color),
-            const SizedBox(height: 4),
-            Text(
-              label,
-              style: TextStyle(
-                color: color,
-                fontSize: 12,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-          ],
-        ),
-      ),
     );
   }
 }

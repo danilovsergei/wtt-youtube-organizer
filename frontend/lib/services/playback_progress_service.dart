@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
@@ -420,6 +421,7 @@ class PlaybackProgressService extends ChangeNotifier {
     int? matchDurationSeconds,
     String? youtubeId,
     bool notify = true,
+    bool deferNotify = false,
   }) {
     if (matchId == null || matchId.isEmpty) return Future.value();
     if (positionSeconds < defaultOffsetSeconds) return Future.value();
@@ -443,7 +445,11 @@ class PlaybackProgressService extends ChangeNotifier {
       '[PROGRESS] saveProgress: matchId=$matchId, yt=$youtubeId, defOffset=$defaultOffsetSeconds, pos=$positionSeconds',
     );
     if (notify) {
-      notifyListeners();
+      if (deferNotify) {
+        scheduleMicrotask(notifyListeners);
+      } else {
+        notifyListeners();
+      }
     }
     final saveFuture = _scheduleSave();
 
