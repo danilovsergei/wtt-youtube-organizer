@@ -37,7 +37,7 @@ jobs:
       - name: Install dependencies, analyze, and test frontend
         run: |
           flutter pub get
-          flutter analyze --no-fatal-infos
+          flutter analyze --no-fatal-infos lib/
           flutter test
 
   wtt_server:

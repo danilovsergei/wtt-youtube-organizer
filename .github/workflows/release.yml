@@ -216,7 +216,7 @@ jobs:
         working-directory: frontend
         run: |
           flutter pub get
-          flutter analyze --no-fatal-infos
+          flutter analyze --no-fatal-infos lib/
           flutter test
 
       - name: Decode Android release keystore

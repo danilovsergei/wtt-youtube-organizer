@@ -1,4 +1,7 @@
 bin/
+!wtt_server/bin/
+wtt_server/bin/*
+!wtt_server/bin/main.dart
 cmd_test/
 TODO
 .vscode/
