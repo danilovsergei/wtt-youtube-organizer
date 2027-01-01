@@ -15,9 +15,9 @@ For the overall architecture, see [../BUILDING.md](../BUILDING.md).
 
 Create `frontend/.env` with `SUPABASE_OAUTH_CLIENT_ID` if you want to override the default OAuth client ID in `frontend/lib/services/supabase_management_service.dart`. Both `frontend/build_android.sh` and `frontend/build_flatpak.sh` read `frontend/.env`; `.github/workflows/flutter-pages.yml` does not pass it.
 
-### 3. Release signing (Play Store only)
+### 3. Release signing
 
-`frontend/android/app/build.gradle.kts` currently signs release builds with the Android debug key. Configure a real upload keystore before uploading `bin/wtt-organizer-play.aab` to Google Play Console.
+Both `frontend/android/app/build.gradle.kts` and `wtt_server_app/android/app/build.gradle.kts` read release signing credentials from environment variables (`ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`) or an untracked `android/key.properties` file (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`). When none are set, local release builds fall back to the Android debug key; providing only a subset fails the Gradle build. GitHub Actions release builds require all four repository secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`).
 
 ## Regular builds
 
@@ -84,8 +84,9 @@ The output goes to `frontend/build/web/`.
 
 ### GitHub Actions
 
+- `.github/workflows/ci.yml` runs analysis and tests for `frontend`, `wtt_server`, `wtt_server_app`, Go CLI/API, `ocr_extractor`, and `scripts/ram_guard_test.sh` on pushes to `main` and pull requests.
 - `.github/workflows/flutter-pages.yml` builds and deploys the Web app on pushes to `main` touching `frontend/**` (or the workflow itself).
-- `.github/workflows/release.yml` builds and publishes `wtt.flatpak` on `v*` tag pushes.
+- `.github/workflows/release.yml` is a manual (`workflow_dispatch`) release pipeline that generates release notes with `git-cliff` and publishes `wtt.flatpak`, `wtt-organizer-release.apk`, `wtt-organizer-tv.apk`, `wtt-streaming-server-linux-x64`, and `wtt-server.apk`.
 
 ## Tests
 

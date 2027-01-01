@@ -7,6 +7,8 @@ For proxy behavior and the desktop/NAS daemon, see [../wtt_server/README.md](../
 ## Initial setup (one-time)
 
 - Flutter SDK and Android SDK/NDK (`build_server.sh` uses `flutter` from `PATH` or `$HOME/Build/flutter/bin/flutter`).
+- Python 3.10 for Chaquopy (`wtt_server_app/android/app/build.gradle.kts` defaults to `/usr/bin/python3.10` and honors `CHAQUOPY_BUILD_PYTHON`).
+- Release signing via `ANDROID_KEYSTORE_*` environment variables or `wtt_server_app/android/key.properties` (falling back to debug signing locally); see [../frontend/README.md#3-release-signing](../frontend/README.md#3-release-signing).
 
 ## Regular build
 

@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-JNI_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/android/app/src/main/jniLibs"
+export JNI_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/android/app/src/main/jniLibs"
 
 if [ -f "$JNI_DIR/arm64-v8a/libmpv.so" ] && [ -f "$JNI_DIR/armeabi-v7a/libmpv.so" ]; then
     echo "✅ MPV v0.41 libraries already present in $JNI_DIR"

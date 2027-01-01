@@ -1,0 +1,144 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  RAM_WAIT_TIMEOUT_SEC: "0"
+
+jobs:
+  frontend:
+    name: Frontend (analyze, test)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.50.3"
+          channel: stable
+          cache: true
+
+      - name: Install libmpv (required by media_kit in widget tests)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libmpv-dev
+
+      - name: Install dependencies, analyze, and test frontend
+        run: |
+          flutter pub get
+          flutter analyze --no-fatal-infos
+          flutter test test/unit/ test/widgets/ test/f5_refresh_test.dart
+
+  wtt_server:
+    name: Streaming Server (analyze, test)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: wtt_server
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Dart
+        uses: dart-lang/setup-dart@v1
+        with:
+          sdk: "3.14.3"
+
+      - name: Install dependencies, analyze, and test server
+        run: |
+          dart pub get
+          dart analyze
+          dart test
+
+  wtt_server_app:
+    name: Server Companion App (analyze)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: wtt_server_app
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.50.3"
+          channel: stable
+          cache: true
+
+      - name: Install dependencies, analyze, and test server app
+        run: |
+          flutter pub get
+          flutter analyze --no-fatal-infos
+          if [ -d test ]; then
+            flutter test
+          fi
+
+  go:
+    name: Go CLI & API (vet, test)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.0"
+
+      - name: Set up Python (for matchfinder_cli E2E test)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: ocr_extractor/requirements.txt
+
+      - name: Install Python dependencies for matchfinder_cli E2E test
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install opencv-python-headless pillow
+
+      - name: Run Go verification suite (without CUDA OCR Docker)
+        env:
+          SKIP_DOCKER_TESTS: "1"
+        run: ./cmd/verify_go.sh
+
+      - name: Test CLI subpackages
+        run: go test ./cmd/wtt-youtube-organizer/wtt_cmd/... ./cmd/wtt-youtube-organizer/delete_cmd/...
+
+  ml_and_scripts:
+    name: OCR Extractor & RAM Guard Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: ocr_extractor/requirements.txt
+
+      - name: Install OCR extractor CPU dependencies
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -r ocr_extractor/requirements.txt yt-dlp
+
+      - name: Run OCR extractor unit tests
+        run: ./ocr_extractor/verify_ml.sh
+
+      - name: Run RAM guard script tests
+        run: ./scripts/ram_guard_test.sh

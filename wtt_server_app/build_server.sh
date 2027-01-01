@@ -19,8 +19,9 @@ if [[ -x "$HOME/Build/flutter/bin/flutter" ]]; then
     FLUTTER_BIN="$HOME/Build/flutter/bin/flutter"
 fi
 cd "$DIR"
+BUILD_NAME="${BUILD_NAME:-1.0.0}"
 "$FLUTTER_BIN" build apk --release \
-    --build-name="1.0.0" \
+    --build-name="$BUILD_NAME" \
     --build-number="$BUILD_TIMESTAMP" \
     --dart-define=BUILD_TIMESTAMP="$BUILD_TIMESTAMP" \
     --dart-define=GIT_COMMIT="$GIT_COMMIT"

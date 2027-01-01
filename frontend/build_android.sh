@@ -137,7 +137,8 @@ else
     BUILD_ARGS+=("apk")
 fi
 
-BUILD_ARGS+=("--flavor" "$FLAVOR" "--${BUILD_TYPE}" "--build-name=1.0.0" "--build-number=$BUILD_TIMESTAMP" "--dart-define=BUILD_TIMESTAMP=$BUILD_TIMESTAMP" "--dart-define=GIT_COMMIT=$GIT_COMMIT" "--dart-define=IS_PLAY_STORE=$PLAY_STORE_BUILD")
+BUILD_NAME="${BUILD_NAME:-1.0.0}"
+BUILD_ARGS+=("--flavor" "$FLAVOR" "--${BUILD_TYPE}" "--build-name=$BUILD_NAME" "--build-number=$BUILD_TIMESTAMP" "--dart-define=BUILD_TIMESTAMP=$BUILD_TIMESTAMP" "--dart-define=GIT_COMMIT=$GIT_COMMIT" "--dart-define=IS_PLAY_STORE=$PLAY_STORE_BUILD")
 
 if [ "$BUILD_FORMAT" = "apk" ] && [ -n "$TARGET_ABI" ]; then
     BUILD_ARGS+=("--target-platform" "$TARGET_ABI")
@@ -151,9 +152,9 @@ if [ -f "$DIR/.env" ]; then
     set -a
     source "$DIR/.env"
     set +a
-    if [ -n "$SUPABASE_OAUTH_CLIENT_ID" ]; then
-        BUILD_ARGS+=("--dart-define=SUPABASE_OAUTH_CLIENT_ID=$SUPABASE_OAUTH_CLIENT_ID")
-    fi
+fi
+if [ -n "${SUPABASE_OAUTH_CLIENT_ID:-}" ]; then
+    BUILD_ARGS+=("--dart-define=SUPABASE_OAUTH_CLIENT_ID=$SUPABASE_OAUTH_CLIENT_ID")
 fi
 
 wtt_wait_for_ram --build --label build_android
