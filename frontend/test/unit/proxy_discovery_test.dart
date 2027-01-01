@@ -9,10 +9,20 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('ProxyDiscoveryService Self-Filter & Priority Tests', () {
+    late Directory settingsTempDir;
+
+    setUp(() {
+      settingsTempDir = Directory.systemTemp.createTempSync('wtt_proxy_disc_test_');
+      SettingsService.instance.customSettingsPath = '${settingsTempDir.path}/settings.json';
+    });
+
     tearDown(() {
       ProxyDiscoveryService.instance.resetForTest();
       SettingsService.instance.customSettingsPath = null;
       LogService.instance.resetForTesting();
+      if (settingsTempDir.existsSync()) {
+        settingsTempDir.deleteSync(recursive: true);
+      }
     });
     test('isLocalSelfHost detects device Wi-Fi IPv4 and loopback addresses', () {
       final localIps = {'127.0.0.1', 'localhost', '::1', '192.168.31.104'};
@@ -181,6 +191,43 @@ void main() {
       expect(ok, isTrue);
       expect(discovery.serverHost, equals('192.168.31.49'));
       expect(discovery.serverHostname, equals('gentoo'));
+    });
+
+    test('discoverViaUDP transitions availability from notInstalled to connectedLan', () async {
+      final discovery = ProxyDiscoveryService.instance;
+      discovery.localIpsProvider = () async => {'127.0.0.1', 'localhost', '::1'};
+      final responder = await RawDatagramSocket.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(responder.close);
+
+      responder.listen((event) {
+        if (event != RawSocketEvent.read) return;
+        final dg = responder.receive();
+        if (dg == null) return;
+        if (utf8.decode(dg.data) != 'WTT_PROXY_DISCOVERY_PING') return;
+        responder.send(
+          utf8.encode(jsonEncode({
+            'service': 'wtt-stream-proxy',
+            'host_override': '10.0.0.77',
+            'instance_id': 'desk-1',
+            'hostname': 'desk',
+            'http_port': 8080,
+            'platform': 'linux',
+            'has_updates': true,
+          })),
+          dg.address,
+          dg.port,
+        );
+      });
+
+      discovery.udpDiscoveryAddressOverride = InternetAddress.loopbackIPv4;
+      discovery.udpDiscoveryPortOverride = responder.port;
+
+      expect(discovery.availability, equals(StreamingServerAvailability.notInstalled));
+      final ok = await discovery.discoverViaUDPForTest(const Duration(milliseconds: 900));
+      expect(ok, isTrue);
+      expect(discovery.availability, equals(StreamingServerAvailability.connectedLan));
+      expect(discovery.isVerifiedOnLAN, isTrue);
+      expect(discovery.hasActiveStreamingServer, isTrue);
     });
   });
 }

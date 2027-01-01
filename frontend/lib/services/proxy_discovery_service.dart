@@ -461,18 +461,23 @@ class ProxyDiscoveryService extends ChangeNotifier {
               _serverHttpPort = srv.port;
               _serverHostname = srv.target;
               _serverHostsUpdates = true;
-              _isVerifiedOnLAN = true;
 
               LogService.instance.log(
                 '[PROXY] ✅ Discovered via Chromecast mDNS: $_serverHost:$_serverHttpPort ($_serverHostname)',
               );
 
-              SettingsService.instance.saveStreamProxyConfig(
+              if (_isLocalServerBound) {
+                await stopLocalCompanionServer();
+              }
+              _setAvailability(
+                StreamingServerAvailability.connectedLan,
+                lanVerified: true,
+              );
+
+              await SettingsService.instance.saveStreamProxyConfig(
                 host: _serverHost!,
                 port: _serverHttpPort,
               );
-
-              notifyListeners();
               return true;
             }
           }
@@ -616,20 +621,25 @@ class ProxyDiscoveryService extends ChangeNotifier {
       hasUpdates: best.rawPayload['has_updates'],
       platform: best.rawPayload['platform'] ?? best.platform,
     );
-    _isVerifiedOnLAN = true;
 
     LogService.instance.log(
       '[PROXY] Discovered proxy via UDP at $_serverHost:$_serverHttpPort '
       '(platform=${best.platform}, has_updates=${best.hasUpdates})',
     );
 
-    SettingsService.instance.saveStreamProxyConfig(
+    if (_isLocalServerBound) {
+      await stopLocalCompanionServer();
+    }
+    _setAvailability(
+      StreamingServerAvailability.connectedLan,
+      lanVerified: true,
+    );
+
+    await SettingsService.instance.saveStreamProxyConfig(
       host: _serverHost!,
       port: _serverHttpPort,
       instanceId: _serverInstanceId,
     );
-
-    notifyListeners();
     return true;
   }
 

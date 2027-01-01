@@ -19,7 +19,8 @@ fi
 
 BUILD_TIMESTAMP="$(date +%s)"
 GIT_COMMIT="$(git rev-parse --short HEAD 2>/dev/null || echo '')"
-DART_DEFINES="$DART_DEFINES --build-name=1.0.0 --build-number=$BUILD_TIMESTAMP --dart-define=BUILD_TIMESTAMP=$BUILD_TIMESTAMP --dart-define=GIT_COMMIT=$GIT_COMMIT" 
+BUILD_NAME="${BUILD_NAME:-2.0.0}"
+DART_DEFINES="$DART_DEFINES --build-name=$BUILD_NAME --build-number=$BUILD_TIMESTAMP --dart-define=BUILD_TIMESTAMP=$BUILD_TIMESTAMP --dart-define=GIT_COMMIT=$GIT_COMMIT" 
 
 wtt_wait_for_ram --build --label build_flatpak_docker
 BUILD_JOBS="$(wtt_calc_jobs --build)"

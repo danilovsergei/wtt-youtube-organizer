@@ -353,4 +353,17 @@ void main() {
       expect(notifyCount, 1);
     });
   });
+
+  group('Android fallback storage path', () {
+    test('returns flavor-specific applicationId path and never com.example.flutter_app', () {
+      expect(
+        PlaybackProgressService.androidFallbackFilesDir(isPlayStore: true),
+        equals('/data/user/0/io.github.danilovsergei.wtt/files'),
+      );
+      expect(
+        PlaybackProgressService.androidFallbackFilesDir(isPlayStore: false),
+        equals('/data/user/0/io.github.danilovsergei.wtt.github/files'),
+      );
+    });
+  });
 }

@@ -33,4 +33,4 @@ flutter analyze --no-fatal-infos
 ## Host-specific caveats
 
 - `wtt_server_app/build_server.sh` falls back to `flutter` on `PATH` if `$HOME/Build/flutter/bin/flutter` does not exist, and does not read `frontend/.env`.
-- `.agents/delivery.json` uses a machine-specific Flutter path for the `wtt_server_app` suite; on another machine, run `flutter analyze --no-fatal-infos` directly or update `.agents/delivery.json`.
+- `.agents/delivery.json` resolves `flutter` from `PATH` and falls back to `$HOME/Build/flutter/bin/flutter` if unset.

@@ -34,7 +34,7 @@ void main() {
     filterController.setDebugData(mockTournaments, mockMatches);
   });
 
-  testWidgets('App renders Match Explorer title', (WidgetTester tester) async {
+  testWidgets('App renders TT Organizer Hosted title', (WidgetTester tester) async {
     tester.view.physicalSize = const Size(1920, 1080);
     tester.view.devicePixelRatio = 1.0;
 
@@ -43,7 +43,7 @@ void main() {
 
     addTearDown(tester.view.resetPhysicalSize);
 
-    expect(find.text('Match Explorer'), findsOneWidget);
+    expect(find.text('TT Organizer Hosted'), findsOneWidget);
   });
 
   testWidgets('Sidebar displays list of tournaments', (

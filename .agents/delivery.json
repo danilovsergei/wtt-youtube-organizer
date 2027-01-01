@@ -36,7 +36,7 @@
     {
       "name": "wtt-streaming-server",
       "source_match": "^wtt_server/(lib|bin)/.*\\.dart$",
-      "artifact_path": "/home/geonix/bin/wtt-streaming-server",
+      "artifact_path": "bin/wtt-streaming-server",
       "systemd_user_service": "wtt_stream_proxy.service",
       "hint": "Run ./wtt_server/deploy_local.sh to recompile and restart wtt_stream_proxy.service."
     },
@@ -69,13 +69,13 @@
     {
       "name": "frontend",
       "match": "^frontend/",
-      "command": "./scripts/ram_guard.sh wait-ram --test --label frontend-tests && TEST_JOBS=\"$(./scripts/ram_guard.sh calc-jobs --test)\" && cd frontend && /home/geonix/Build/flutter/bin/flutter test --concurrency=\"$TEST_JOBS\" test/unit/ test/widgets/ test/f5_refresh_test.dart",
+      "command": "./scripts/ram_guard.sh wait-ram --test --label frontend-tests && TEST_JOBS=\"$(./scripts/ram_guard.sh calc-jobs --test)\" && FLUTTER_BIN=\"$(command -v flutter 2>/dev/null || echo \"$HOME/Build/flutter/bin/flutter\")\" && cd frontend && \"$FLUTTER_BIN\" test --concurrency=\"$TEST_JOBS\"",
       "pre_commit_command": "./frontend/verify_ui.sh && ./frontend/verify_android_vm.sh"
     },
     {
       "name": "wtt_server",
       "match": "^wtt_server/",
-      "command": "./scripts/ram_guard.sh wait-ram --test --label wtt_server-tests && TEST_JOBS=\"$(./scripts/ram_guard.sh calc-jobs --test)\" && cd wtt_server && /home/geonix/Build/flutter/bin/dart test --concurrency=\"$TEST_JOBS\""
+      "command": "./scripts/ram_guard.sh wait-ram --test --label wtt_server-tests && TEST_JOBS=\"$(./scripts/ram_guard.sh calc-jobs --test)\" && DART_BIN=\"$(command -v dart 2>/dev/null || echo \"$HOME/Build/flutter/bin/dart\")\" && cd wtt_server && \"$DART_BIN\" test --concurrency=\"$TEST_JOBS\""
     },
     {
       "name": "go",
@@ -90,7 +90,7 @@
     {
       "name": "wtt_server_app",
       "match": "^wtt_server_app/",
-      "command": "cd wtt_server_app && /home/geonix/Build/flutter/bin/flutter analyze --no-fatal-infos && (test ! -d test || /home/geonix/Build/flutter/bin/flutter test)"
+      "command": "FLUTTER_BIN=\"$(command -v flutter 2>/dev/null || echo \"$HOME/Build/flutter/bin/flutter\")\" && cd wtt_server_app && \"$FLUTTER_BIN\" analyze --no-fatal-infos && (test ! -d test || \"$FLUTTER_BIN\" test)"
     },
     {
       "name": "ram_guard",

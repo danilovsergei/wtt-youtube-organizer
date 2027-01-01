@@ -30,6 +30,8 @@ wtt_wait_for_ram --build --label wtt_server_compile
 mkdir -p "$(dirname "$TARGET_BIN")"
 "$DART_BIN" compile exe bin/main.dart -o "$STAGING_BIN"
 mv "$STAGING_BIN" "$TARGET_BIN"
+mkdir -p "$DIR/../bin"
+cp "$TARGET_BIN" "$DIR/../bin/wtt-streaming-server"
 
 echo "🔄 3/4: Restarting wtt_stream_proxy.service..."
 systemctl --user restart wtt_stream_proxy.service

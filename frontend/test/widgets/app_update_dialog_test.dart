@@ -467,4 +467,138 @@ void main() {
       expect(find.text('View Release & Guide on GitHub'), findsOneWidget);
     },
   );
+
+  group('Streaming Server Connection dialog LAN discovery', () {
+    Future<void> openProxyDialog(WidgetTester tester) async {
+      final previousFetcher = filterController.customDataFetcher;
+      addTearDown(() => filterController.customDataFetcher = previousFetcher);
+      filterController.customDataFetcher = () async => [
+        {
+          'id': 'tour_1',
+          'name': 'Test Tour',
+          'category': 'Senior',
+          'matches': [],
+        },
+      ];
+      await tester.pumpWidget(const WttApp());
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.sendKeyEvent(LogicalKeyboardKey.contextMenu);
+      await tester.pump(const Duration(milliseconds: 300));
+      final proxyButtonFinder = find.byKey(
+        const Key('quick_menu_proxy_button'),
+      );
+      await tester.ensureVisible(proxyButtonFinder);
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(proxyButtonFinder);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(find.text('Streaming Server Connection'), findsOneWidget);
+    }
+
+    testWidgets(
+      'leaves host field empty when unconfigured and discovers server on Home PC tap',
+      (tester) async {
+        final proxy = ProxyDiscoveryService.instance;
+        proxy.resetForTest();
+        addTearDown(proxy.resetForTest);
+
+        final prevSettingsPath = SettingsService.instance.customSettingsPath;
+        final prevWebStorage = SettingsService.instance.webStorageOverride;
+        SettingsService.instance.customSettingsPath = null;
+        SettingsService.instance.webStorageOverride = <String, String>{};
+        addTearDown(() {
+          SettingsService.instance.customSettingsPath = prevSettingsPath;
+          SettingsService.instance.webStorageOverride = prevWebStorage;
+        });
+
+        proxy.localIpsProvider = () async => {'127.0.0.1', 'localhost', '::1'};
+
+        proxy.customHttpClient = MockClient((req) async {
+          if (req.url.toString() == 'http://10.0.0.42:9090/health') {
+            return http.Response(
+              jsonEncode({
+                'status': 'ok',
+                'service': 'wtt-stream-proxy',
+                'hostname': 'HomeDesktop',
+                'platform': 'linux',
+                'has_updates': true,
+              }),
+              200,
+              headers: {'content-type': 'application/json'},
+            );
+          }
+          return http.Response('Not found', 404);
+        });
+
+        await openProxyDialog(tester);
+
+        var discoverCalls = 0;
+        proxy.lanDiscoverOverride = () async {
+          discoverCalls++;
+          proxy.setServerForTest(
+            host: '10.0.0.42',
+            port: 9090,
+            verified: false,
+          );
+          return true;
+        };
+
+        final hostField = tester.widget<TextField>(
+          find.widgetWithText(TextField, 'Server IP / Host'),
+        );
+        expect(hostField.controller?.text, isEmpty);
+
+        await tester.tap(find.text('Home PC'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+
+        expect(discoverCalls, equals(1));
+        expect(hostField.controller?.text, equals('10.0.0.42'));
+        expect(proxy.availability, equals(StreamingServerAvailability.connectedLan));
+        expect(proxy.isVerifiedOnLAN, isTrue);
+        expect(proxy.hasActiveStreamingServer, isTrue);
+        expect(find.textContaining('Connected successfully to HomeDesktop'), findsOneWidget);
+        await tester.pump(const Duration(milliseconds: 700));
+      },
+    );
+
+    testWidgets(
+      'shows not-found message when Home PC LAN discovery finds no server',
+      (tester) async {
+        final proxy = ProxyDiscoveryService.instance;
+        proxy.resetForTest();
+        addTearDown(proxy.resetForTest);
+
+        final prevSettingsPath = SettingsService.instance.customSettingsPath;
+        final prevWebStorage = SettingsService.instance.webStorageOverride;
+        SettingsService.instance.customSettingsPath = null;
+        SettingsService.instance.webStorageOverride = <String, String>{};
+        addTearDown(() {
+          SettingsService.instance.customSettingsPath = prevSettingsPath;
+          SettingsService.instance.webStorageOverride = prevWebStorage;
+        });
+
+        proxy.localIpsProvider = () async => {'127.0.0.1', 'localhost', '::1'};
+
+        await openProxyDialog(tester);
+
+        var discoverCalls = 0;
+        proxy.lanDiscoverOverride = () async {
+          discoverCalls++;
+          return false;
+        };
+
+        await tester.tap(find.text('Home PC'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+
+        expect(discoverCalls, equals(1));
+        expect(
+          find.textContaining('No WTT Streaming Server found on your local network'),
+          findsOneWidget,
+        );
+      },
+    );
+  });
 }

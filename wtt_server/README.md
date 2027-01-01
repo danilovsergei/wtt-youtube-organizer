@@ -57,4 +57,4 @@ dart test
 ## Host-specific caveats
 
 - `wtt_server/deploy_local.sh` installs to `$HOME/bin/wtt-streaming-server` (overridable via `TARGET_BIN`) and restarts `wtt_stream_proxy.service`. It falls back to `dart` on `PATH` if `$HOME/Build/flutter/bin/dart` does not exist.
-- `.agents/delivery.json` uses a machine-specific Dart path for the `wtt_server` suite with no `PATH` fallback; on another machine, run `dart test` directly or update `.agents/delivery.json`.
+- `.agents/delivery.json` resolves `dart` from `PATH` and falls back to `$HOME/Build/flutter/bin/dart` if unset.

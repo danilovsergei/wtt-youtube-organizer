@@ -1548,4 +1548,109 @@ void main() {
       );
     });
   });
+
+  group('Input validation hardening', () {
+    test('isValidVideoId accepts YouTube IDs and rejects invalid inputs', () {
+      expect(WttStreamingServer.isValidVideoId('P6YRH5tB9Dg'), isTrue);
+      expect(WttStreamingServer.isValidVideoId('-_abc123XYZ'), isTrue);
+      expect(WttStreamingServer.isValidVideoId('abc'), isTrue);
+      expect(WttStreamingServer.isValidVideoId(''), isFalse);
+      expect(WttStreamingServer.isValidVideoId('ab'), isFalse);
+      expect(WttStreamingServer.isValidVideoId('bad;rm'), isFalse);
+      expect(WttStreamingServer.isValidVideoId('bad..id'), isFalse);
+      expect(WttStreamingServer.isValidVideoId('bad id'), isFalse);
+      expect(WttStreamingServer.isValidVideoId('bad\$id'), isFalse);
+      expect(WttStreamingServer.isValidVideoId('bad/id'), isFalse);
+      expect(WttStreamingServer.isValidVideoId('a' * 65), isFalse);
+    });
+
+    test('isValidDownloadFilename rejects dotdot, leading dash, hidden files, and uppercase extension', () {
+      expect(WttStreamingServer.isValidDownloadFilename('wtt-organizer-release.apk'), isTrue);
+      expect(WttStreamingServer.isValidDownloadFilename('foo..bar.apk'), isFalse);
+      expect(WttStreamingServer.isValidDownloadFilename('UPPER.APK'), isFalse);
+      expect(WttStreamingServer.isValidDownloadFilename('-bad.apk'), isFalse);
+      expect(WttStreamingServer.isValidDownloadFilename('.hidden.apk'), isFalse);
+    });
+
+    test('/download/ allows only safe .apk filenames and rejects traversal, symlinks, or non-APK files', () async {
+      final binDir = Directory.systemTemp.createTempSync('wtt_dl_sec_');
+      final outsideDir = Directory.systemTemp.createTempSync('wtt_dl_outside_');
+      final outsideSecret = File('${outsideDir.path}/secret.apk')..writeAsStringSync('outside-secret');
+      Link('${binDir.path}/escape.apk').createSync(outsideSecret.path);
+      final apkBytes = <int>[1, 2, 3, 4, 5];
+      File('${binDir.path}/wtt-organizer-release.apk').writeAsBytesSync(apkBytes);
+      File('${binDir.path}/.build_version.json').writeAsStringSync('{"secret":1}');
+      File('${binDir.path}/wtt-streaming-server').writeAsStringSync('binary');
+      final server = WttStreamingServer(
+        httpPort: 18140,
+        udpPort: 18141,
+        binDirsOverride: [binDir.path],
+      );
+      await server.start();
+      final client = HttpClient();
+      try {
+        for (final bad in [
+          '.build_version.json',
+          'wtt-streaming-server',
+          '..%2Fsecret.apk',
+          'sub%5Cevil.apk',
+        ]) {
+          final req = await client.getUrl(Uri.parse('http://127.0.0.1:18140/download/$bad'));
+          final resp = await req.close();
+          await resp.drain<void>();
+          expect(resp.statusCode, equals(HttpStatus.badRequest), reason: 'Expected 400 for /download/$bad');
+        }
+
+        final escapeReq = await client.getUrl(Uri.parse('http://127.0.0.1:18140/download/escape.apk'));
+        final escapeResp = await escapeReq.close();
+        await escapeResp.drain<void>();
+        expect(escapeResp.statusCode, equals(HttpStatus.notFound));
+
+        final okReq = await client.getUrl(Uri.parse('http://127.0.0.1:18140/download/wtt-organizer-release.apk'));
+        final okResp = await okReq.close();
+        final body = await okResp.fold<List<int>>([], (acc, chunk) => acc..addAll(chunk));
+        expect(okResp.statusCode, equals(HttpStatus.ok));
+        expect(okResp.headers.contentType?.mimeType, equals('application/vnd.android.package-archive'));
+        expect(body, equals(apkBytes));
+      } finally {
+        client.close();
+        await server.stop();
+        if (binDir.existsSync()) binDir.deleteSync(recursive: true);
+        if (outsideDir.existsSync()) outsideDir.deleteSync(recursive: true);
+      }
+    });
+
+    test('videoId endpoints return 400 and never invoke yt-dlp on invalid video IDs', () async {
+      var processCalls = 0;
+      final server = WttStreamingServer(
+        httpPort: 18142,
+        udpPort: 18143,
+        processRunnerOverride: (exe, args, {environment, includeParentEnvironment = true, runInShell = false, stdoutEncoding, stderrEncoding, workingDirectory}) async {
+          processCalls++;
+          return ProcessResult(0, 1, '', 'should not be called');
+        },
+      );
+      await server.start();
+      final client = HttpClient();
+      try {
+        for (final path in [
+          '/api/resolve/bad;rm',
+          '/api/manifest/bad..id',
+          '/stream/bad%20id?itag=137',
+          '/hls/bad\$id/312.m3u8',
+          '/dash_hls/bad!id/303.m3u8',
+          '/dash_seg/bad!id/303/0.m4s',
+        ]) {
+          final req = await client.getUrl(Uri.parse('http://127.0.0.1:18142$path'));
+          final resp = await req.close();
+          await resp.drain<void>();
+          expect(resp.statusCode, equals(HttpStatus.badRequest), reason: 'Expected 400 for $path');
+        }
+        expect(processCalls, equals(0));
+      } finally {
+        client.close();
+        await server.stop();
+      }
+    });
+  });
 }

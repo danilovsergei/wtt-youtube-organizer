@@ -25,7 +25,6 @@ import 'fullscreen/fullscreen_service.dart';
 import 'data/database_service.dart';
 import 'data/local_database.dart';
 import 'video/ytdlp/ytdlp_service.dart';
-import 'video/ytdlp/android_ytdlp.dart';
 import 'video/ytdlp/test_ytdlp.dart';
 import 'video/video_player_service.dart';
 import 'video/web_youtube_bridge.dart';
@@ -76,13 +75,6 @@ Future<void> main([List<String>? args]) async {
   unawaited(StreamPolicyService.instance.initialize());
   if (!isPlayStoreBuildRuntime()) {
     unawaited(ProxyDiscoveryService.instance.initialize());
-    if (!kIsWeb && Platform.isAndroid && YtDlpService.instance is AndroidYtDlpService) {
-      (YtDlpService.instance as AndroidYtDlpService).updateYtDlp().then((status) {
-        debugPrint('Chaquopy yt-dlp auto-update: $status');
-      }).catchError((e) {
-        debugPrint('Chaquopy yt-dlp auto-update error: $e');
-      });
-    }
   }
   runApp(const WttApp());
   filterController.fetchData();
@@ -1367,7 +1359,7 @@ class _MainScreenState extends State<MainScreen> {
 
   static void _showProxyConfigDialog(BuildContext context) {
     final proxy = ProxyDiscoveryService.instance;
-    final hostController = TextEditingController(text: proxy.serverHost ?? '192.168.31.49');
+    final hostController = TextEditingController(text: proxy.serverHost ?? '');
     final portController = TextEditingController(text: '${proxy.serverHttpPort}');
     bool isTesting = false;
     String? testResult;
@@ -1506,10 +1498,27 @@ class _MainScreenState extends State<MainScreen> {
                             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
                             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                           ),
-                          onPressed: isTesting ? null : () {
-                            hostController.text = '192.168.31.49';
-                            portController.text = '8080';
-                            probeServer('192.168.31.49', 8080);
+                          onPressed: isTesting ? null : () async {
+                            setState(() {
+                              isTesting = true;
+                              testResult = 'Scanning local network for WTT Streaming Server...';
+                              showInstallCompanionOption = false;
+                              showLaunchCompanionOption = false;
+                            });
+                            final found = await proxy.discoverServer();
+                            if (!dialogCtx.mounted) return;
+                            if (found && proxy.serverHost != null) {
+                              final discoveredHost = proxy.serverHost!;
+                              final discoveredPort = proxy.serverHttpPort;
+                              hostController.text = discoveredHost;
+                              portController.text = '$discoveredPort';
+                              await probeServer(discoveredHost, discoveredPort);
+                            } else {
+                              setState(() {
+                                isTesting = false;
+                                testResult = 'No WTT Streaming Server found on your local network. Enter the server IP manually below.';
+                              });
+                            }
                           },
                         ),
                       ),
@@ -1672,7 +1681,7 @@ class _MainScreenState extends State<MainScreen> {
                     decoration: const InputDecoration(
                       labelText: 'Server IP / Host',
                       labelStyle: TextStyle(color: Color(0xFF0D7FF2)),
-                      hintText: 'e.g. 192.168.31.49',
+                      hintText: 'e.g. 192.168.x.x',
                       hintStyle: TextStyle(color: Colors.grey),
                       enabledBorder: OutlineInputBorder(borderSide: BorderSide(color: Color(0xFF334155))),
                       focusedBorder: OutlineInputBorder(borderSide: BorderSide(color: Color(0xFF0D7FF2))),

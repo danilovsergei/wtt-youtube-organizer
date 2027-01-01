@@ -12,22 +12,15 @@ fi
 WATCHDOG_TIMEOUT="180s"
 
 RECORD=false
-REAL_YTDLP=false
 
 for arg in "$@"; do
     case "$arg" in
         --record)
             RECORD=true
             ;;
-        --real-ytdlp)
-            REAL_YTDLP=true
-            ;;
-        --all)
-            REAL_YTDLP=true
-            ;;
         *)
             echo "Unknown argument: $arg"
-            echo "Usage: ./verify_android.sh [--record] [--real-ytdlp] [--all]"
+            echo "Usage: ./verify_android.sh [--record]"
             exit 1
             ;;
     esac
@@ -101,14 +94,6 @@ run_test_with_recording \
     "🧪 1. Running Android Hermetic E2E Test (Pixel 9 Pro XL)..." \
     "integration_test/android_hermetic_e2e_test.dart" \
     "android_hermetic_test"
-
-# 2. Real Chaquopy yt-dlp live streaming test if requested
-if [ "$REAL_YTDLP" = true ]; then
-    run_test_with_recording \
-        "🌐 2. Running Android Real Chaquopy yt-dlp Live Stream Test..." \
-        "integration_test/android_ytdlp_e2e_test.dart" \
-        "android_non_hermetic_real_ytdlp"
-fi
 
 echo ""
 echo "=================================================="

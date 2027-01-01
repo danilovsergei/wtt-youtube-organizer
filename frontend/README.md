@@ -92,14 +92,12 @@ The output goes to `frontend/build/web/`.
 
 ```bash
 ./verify_all.sh --suite frontend
-# or from frontend/ (matching .agents/delivery.json):
-flutter test test/unit/ test/widgets/ test/f5_refresh_test.dart
+# or from frontend/:
+flutter test
 ```
-
-Running bare `flutter test` also executes four extra top-level test files in `frontend/test/` (`fullscreen_hotkey_test.dart`, `grouping_test.dart`, `proxy_aware_ytdlp_test.dart`, `widget_test.dart`).
 
 ## Host-specific caveats
 
 - `frontend/build_android.sh` downloads `libmpv` v0.41 native libraries for the `github` flavor only (first build requires network access) and patches `~/.pub-cache/hosted/pub.dev/media_kit-*/lib/src/player/native/core/execmem_restriction.dart` to avoid a Dart FFI trampoline crash on 32-bit ARM TV boxes. It falls back to `flutter` on `PATH` if `$HOME/Build/flutter/bin/flutter` does not exist.
 - ABI flags like `--pixel9` are ignored with `--aab` because `build_android.sh` only passes `--target-platform` for APK builds.
-- `.agents/delivery.json` uses a machine-specific Flutter path for the `frontend` suite with no `PATH` fallback; on another machine, run `flutter test test/unit/ test/widgets/ test/f5_refresh_test.dart` directly or update `.agents/delivery.json`.
+- `.agents/delivery.json` resolves `flutter` from `PATH` and falls back to `$HOME/Build/flutter/bin/flutter` if unset.

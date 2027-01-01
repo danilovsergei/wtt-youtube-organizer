@@ -38,7 +38,7 @@ jobs:
         run: |
           flutter pub get
           flutter analyze --no-fatal-infos
-          flutter test test/unit/ test/widgets/ test/f5_refresh_test.dart
+          flutter test
 
   wtt_server:
     name: Streaming Server (analyze, test)

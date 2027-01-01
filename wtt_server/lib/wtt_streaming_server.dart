@@ -23,6 +23,13 @@ class CachedManifest {
 }
 
 class WttStreamingServer {
+  static final RegExp _validVideoIdPattern = RegExp(r'^[A-Za-z0-9_-]{3,64}$');
+  static bool isValidVideoId(String videoId) => _validVideoIdPattern.hasMatch(videoId);
+
+  static final RegExp _validDownloadFilenamePattern = RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]*\.apk$');
+  static bool isValidDownloadFilename(String filename) =>
+      _validDownloadFilenamePattern.hasMatch(filename) && !filename.contains('..');
+
   final int httpPort;
   final int udpPort;
   final String? cookiesPath;
@@ -243,12 +250,19 @@ class WttStreamingServer {
     }
   }
 
+  Future<void> _rejectInvalidVideoId(HttpRequest req) async {
+    req.response.headers.contentType = ContentType.json;
+    req.response.statusCode = HttpStatus.badRequest;
+    req.response.write(jsonEncode({'error': 'invalid video_id'}));
+    await req.response.close();
+  }
+
   Future<void> _handleHealth(HttpRequest req) async {
     req.response.headers.contentType = ContentType.json;
     req.response.statusCode = HttpStatus.ok;
     final payload = {
       'status': 'ok',
-      'version': '1.0.0',
+      'version': '2.0.0',
       ..._discoveryPayload(),
     };
     req.response.write(jsonEncode(payload));
@@ -256,10 +270,8 @@ class WttStreamingServer {
   }
 
   Future<void> _handleManifest(HttpRequest req, String videoId) async {
-    if (videoId.isEmpty) {
-      req.response.statusCode = HttpStatus.badRequest;
-      req.response.write(jsonEncode({'error': 'missing video_id'}));
-      await req.response.close();
+    if (!isValidVideoId(videoId)) {
+      await _rejectInvalidVideoId(req);
       return;
     }
 
@@ -271,10 +283,8 @@ class WttStreamingServer {
   }
 
   Future<void> _handleResolve(HttpRequest req, String videoId) async {
-    if (videoId.isEmpty) {
-      req.response.statusCode = HttpStatus.badRequest;
-      req.response.write(jsonEncode({'error': 'missing video_id'}));
-      await req.response.close();
+    if (!isValidVideoId(videoId)) {
+      await _rejectInvalidVideoId(req);
       return;
     }
 
@@ -536,9 +546,13 @@ class WttStreamingServer {
   }
 
   Future<void> _handleStream(HttpRequest req, String videoId, String itag) async {
-    if (videoId.isEmpty || itag.isEmpty) {
+    if (!isValidVideoId(videoId)) {
+      await _rejectInvalidVideoId(req);
+      return;
+    }
+    if (itag.isEmpty) {
       req.response.statusCode = HttpStatus.badRequest;
-      req.response.write('missing video_id or itag');
+      req.response.write('missing itag');
       await req.response.close();
       return;
     }
@@ -638,9 +652,13 @@ class WttStreamingServer {
   }
 
   Future<void> _handleDashHlsPlaylist(HttpRequest req, String videoId, String itag) async {
-    if (videoId.isEmpty || itag.isEmpty) {
+    if (!isValidVideoId(videoId)) {
+      await _rejectInvalidVideoId(req);
+      return;
+    }
+    if (itag.isEmpty) {
       req.response.statusCode = HttpStatus.badRequest;
-      req.response.write('missing video_id or itag');
+      req.response.write('missing itag');
       await req.response.close();
       return;
     }
@@ -693,6 +711,10 @@ class WttStreamingServer {
   }
 
   Future<void> _handleDashSegment(HttpRequest req, String videoId, String itag, int sq) async {
+    if (!isValidVideoId(videoId)) {
+      await _rejectInvalidVideoId(req);
+      return;
+    }
     String? lookupUrl(Map<String, dynamic> manifest) {
       final fmt = _findDashFormat(manifest, itag);
       if (fmt == null) return null;
@@ -737,9 +759,13 @@ class WttStreamingServer {
   }
 
   Future<void> _handleLiveHlsPlaylist(HttpRequest req, String videoId, String itag) async {
-    if (videoId.isEmpty || itag.isEmpty) {
+    if (!isValidVideoId(videoId)) {
+      await _rejectInvalidVideoId(req);
+      return;
+    }
+    if (itag.isEmpty) {
       req.response.statusCode = HttpStatus.badRequest;
-      req.response.write('missing video_id or itag');
+      req.response.write('missing itag');
       await req.response.close();
       return;
     }
@@ -982,6 +1008,9 @@ class WttStreamingServer {
   }
 
   Future<Map<String, dynamic>> _runYtDlpManifest(String videoId) async {
+    if (!isValidVideoId(videoId)) {
+      throw ArgumentError('Invalid video_id: $videoId');
+    }
     final runProcess = processRunnerOverride ?? Process.run;
     final home = Platform.environment['HOME'] ?? '';
     final ytdlpPath = _resolveBinary('yt-dlp', [
@@ -1302,16 +1331,16 @@ class WttStreamingServer {
         (stampedServerCommit != null && stampedServerCommit.isNotEmpty) ? ' • #$stampedServerCommit' : commitStr;
     final serverFormatted = formatTimestamp(serverBuildTimestamp.toString());
     final serverVerStr = serverFormatted.isNotEmpty
-        ? 'v1.0.0 (Built $serverFormatted$serverCommitStr)'
-        : 'v1.0.0+$serverBuildTimestamp$serverCommitStr';
+        ? 'v2.0.0 (Built $serverFormatted$serverCommitStr)'
+        : 'v2.0.0+$serverBuildTimestamp$serverCommitStr';
 
     final createdAtDt =
         selectedPlayer?.mtime ?? DateTime.fromMillisecondsSinceEpoch(0);
     final notesDate = playerFormatted.isNotEmpty ? '$playerFormatted • ' : '';
 
     final payload = {
-      'version': '1.0.0+$buildTimestamp',
-      'version_name': '1.0.0',
+      'version': '2.0.0+$buildTimestamp',
+      'version_name': '2.0.0',
       'build_number': '$buildTimestamp',
       'git_commit': stampedCommit ?? '',
       'download_url': selectedPlayer?.downloadUrl ?? '$baseUrl/download/wtt-organizer-release.apk',
@@ -1329,30 +1358,37 @@ class WttStreamingServer {
   }
 
   Future<void> _handleDownload(HttpRequest req, String filename) async {
-    final clean = filename.replaceAll('..', '').replaceAll('/', '');
+    if (!isValidDownloadFilename(filename)) {
+      req.response.statusCode = HttpStatus.badRequest;
+      req.response.write('Invalid download filename');
+      await req.response.close();
+      return;
+    }
     final binDirs = _binDirs;
     File? targetFile;
     for (final dir in binDirs) {
-      final f = File('$dir/$clean');
+      final d = Directory(dir);
+      if (!d.existsSync()) continue;
+      final canonicalDir = d.resolveSymbolicLinksSync();
+      final f = File('$canonicalDir/$filename');
       if (f.existsSync()) {
-        targetFile = f;
-        break;
+        final canonicalFile = f.resolveSymbolicLinksSync();
+        if (canonicalFile.startsWith('$canonicalDir${Platform.pathSeparator}')) {
+          targetFile = f;
+          break;
+        }
       }
     }
 
     if (targetFile == null) {
       req.response.statusCode = HttpStatus.notFound;
-      req.response.write('File $clean not found');
+      req.response.write('File $filename not found');
       await req.response.close();
       return;
     }
 
-    if (clean.endsWith('.apk')) {
-      req.response.headers.contentType = ContentType('application', 'vnd.android.package-archive');
-    } else {
-      req.response.headers.contentType = ContentType.binary;
-    }
-    req.response.headers.set('Content-Disposition', 'attachment; filename="$clean"');
+    req.response.headers.contentType = ContentType('application', 'vnd.android.package-archive');
+    req.response.headers.set('Content-Disposition', 'attachment; filename="$filename"');
     req.response.headers.contentLength = targetFile.lengthSync();
     await req.response.addStream(targetFile.openRead());
     await req.response.close();

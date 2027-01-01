@@ -75,6 +75,16 @@ class PlaybackProgressService extends ChangeNotifier {
     notifyListeners();
   }
 
+  @visibleForTesting
+  static String androidFallbackFilesDir({bool? isPlayStore}) {
+    final play = isPlayStore ??
+        const bool.fromEnvironment('IS_PLAY_STORE', defaultValue: false);
+    final appId = play
+        ? 'io.github.danilovsergei.wtt'
+        : 'io.github.danilovsergei.wtt.github';
+    return '/data/user/0/$appId/files';
+  }
+
   Future<File?> _getFile() async {
     if (kIsWeb) return null;
 
@@ -109,15 +119,17 @@ class PlaybackProgressService extends ChangeNotifier {
         LogService.instance.log('[PROGRESS] getFilesDir error: $e');
       }
 
-      dirPath ??= '/data/user/0/com.example.flutter_app/files';
+      dirPath ??= androidFallbackFilesDir();
       final dir = Directory(dirPath);
       if (!await dir.exists()) {
         try {
           await dir.create(recursive: true);
         } catch (_) {
-          final fallback = Directory(
-            '/data/data/com.example.flutter_app/files',
+          final fallbackPath = androidFallbackFilesDir().replaceFirst(
+            '/data/user/0/',
+            '/data/data/',
           );
+          final fallback = Directory(fallbackPath);
           try {
             await fallback.create(recursive: true);
             return File('${fallback.path}/playback_progress.json');

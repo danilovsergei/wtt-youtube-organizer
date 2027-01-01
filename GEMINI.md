@@ -1,10 +1,7 @@
-# Execution Environment Directive
+# Project Context & Execution Rules
 
-If your agent session is running **on a separate client machine** (where `/home/geonix/Build/wtt-youtube-organizer` is remote), execute commands, builds, and file edits on the Debian host via SSH (`geonix@geonix-rt.tplinkdns.com`, port `5023`). When your workspace/shell is already directly on the Debian host (`hostname` is `gentoo` and `/home/geonix/Build/wtt-youtube-organizer` is local), run commands directly in that workspace.
-
-**Project Context & Execution Rules:**
-- Working Directory: `/home/geonix/Build/wtt-youtube-organizer`
-- Python Environment: Use `/home/geonix/Build/wtt-youtube-organizer/.venv` for CLI tools and `/home/geonix/Build/wtt-youtube-organizer/qwen_venv` for `ocr_extractor` ML tests (`./ocr_extractor/verify_ml.sh`). Do not use the global system Python.
+- Working Directory: repository root (run commands directly in the local workspace).
+- Python Environment: Use `./.venv` for CLI tools and `./qwen_venv` for `ocr_extractor` ML tests (`./ocr_extractor/verify_ml.sh`). Do not use the global system Python.
 
 **MinerU 2.5-Pro OCR Training Process:**
 1. `train_mineru.sh` (or `train_mineru.py`) fine-tunes the production model (using `opendatalab/MinerU2.5-Pro-2605-1.2B` base model) against the data in `ocr_extractor/test_data_sample.csv`.
@@ -12,7 +9,7 @@ If your agent session is running **on a separate client machine** (where `/home/
 3. Any training edge cases (like ambiguous font kerning or player name spelling) must be resolved by adding new, perfectly annotated image examples to `ocr_extractor/test_data_sample.csv` and re-running the training script.
 
 **Docker & Environment Notes:**
-- To build the Docker image, ALWAYS use the script: `/home/geonix/Build/wtt-youtube-organizer/ocr_extractor/docker/cuda/build.py` (builds the MinerU 2.5-Pro CUDA image).
+- To build the Docker image, ALWAYS use the script: `ocr_extractor/docker/cuda/build.py` (builds the MinerU 2.5-Pro CUDA image).
 
 ### 🎵 YouTube Audio/Video Stream Pairing & MPV Invariants
 - **NEVER assume HLS video contains internal audio**: YouTube adaptive HD video streams (format 312 1080p60, format 299 1080p60, format 617 VP9, format 137) are `acodec: none` (video-only).
@@ -73,7 +70,7 @@ Every code change in this repository is governed by Antigravity lifecycle hooks 
      1. `./frontend/build_flatpak.sh` (rebuilds `bin/wtt.flatpak` and reinstalls the local user Flatpak)
      2. `./frontend/build_android.sh` (rebuilds `bin/wtt-organizer-release.apk` + sidecar)
      3. `./frontend/build_android.sh --pixel9` (rebuilds `bin/wtt-organizer-pixel9.apk` + sidecar)
-   - **Desktop Streaming Server (`wtt_server/`):** Run `./wtt_server/deploy_local.sh` (`/home/geonix/bin/wtt-streaming-server` + restart `wtt_stream_proxy.service`).
+   - **Desktop Streaming Server (`wtt_server/`):** Run `./wtt_server/deploy_local.sh` (`$HOME/bin/wtt-streaming-server` + `bin/wtt-streaming-server` + restart `wtt_stream_proxy.service`).
    - **Android Server Companion (`wtt_server_app/`):** Run `./wtt_server_app/build_server.sh` (`bin/wtt-server.apk`).
    - Pure test/docs/CI-only edits do not require binary rebuilds.
 

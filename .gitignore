@@ -36,3 +36,4 @@ frontend/android/app/src/main/jniLibs/
 docker_temp_context/
 **/__pycache__/
 *.pyc
+.gemini/

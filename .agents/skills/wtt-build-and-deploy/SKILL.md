@@ -8,16 +8,16 @@ description: >-
 
 # WTT Build, Verification & Local Deploy Runbook
 
-Exact commands and toolchains for `/home/geonix/Build/wtt-youtube-organizer`.
+Exact commands and toolchains for this repository (run from the repo root unless noted).
 
 ## Tool Paths
 
-- Flutter: `/home/geonix/Build/flutter/bin/flutter`
-- Dart: `/home/geonix/Build/flutter/bin/dart`
-- ADB: `/home/geonix/Android/sdk/platform-tools/adb` (not in default `$PATH`)
-- Android Emulator: `/home/geonix/Android/sdk/emulator/emulator`
-- ML Python venv: `/home/geonix/Build/wtt-youtube-organizer/qwen_venv/bin/python3`
-- Go / CLI Python venv: `/usr/bin/go`, `/home/geonix/Build/wtt-youtube-organizer/.venv/bin/python`
+- Flutter: `flutter` on `PATH` (or `$HOME/Build/flutter/bin/flutter`)
+- Dart: `dart` on `PATH` (or `$HOME/Build/flutter/bin/dart`)
+- ADB: `$HOME/Android/sdk/platform-tools/adb` (may not be in default `$PATH`)
+- Android Emulator: `$HOME/Android/sdk/emulator/emulator`
+- ML Python venv: `./qwen_venv/bin/python3`
+- Go / CLI Python venv: `go`, `./.venv/bin/python`
 
 ## Verification
 
@@ -30,12 +30,12 @@ Exact commands and toolchains for `/home/geonix/Build/wtt-youtube-organizer`.
 ```
 
 - Frontend UI + Linux E2E: `cd frontend && ./verify_ui.sh`
-- `wtt_server` unit tests: `cd wtt_server && /home/geonix/Build/flutter/bin/dart test`
+- `wtt_server` unit tests: `cd wtt_server && "${DART_BIN:-$HOME/Build/flutter/bin/dart}" test`
 
 ## Building Android APKs
 
 ```bash
-cd /home/geonix/Build/wtt-youtube-organizer/frontend
+cd frontend
 
 # 1. Universal release APK (arm64-v8a + armeabi-v7a + x86_64 -> bin/wtt-organizer-release.apk)
 ./build_android.sh
@@ -56,7 +56,7 @@ Whenever `wtt_server/` changes:
 ./wtt_server/deploy_local.sh
 ```
 
-This runs `dart test`, AOT-compiles to `/home/geonix/bin/wtt-streaming-server.new`, atomically moves it to `/home/geonix/bin/wtt-streaming-server`, restarts `systemctl --user restart wtt_stream_proxy.service`, and verifies `/health` and `/api/updates/latest`.
+This runs `dart test`, AOT-compiles to `$HOME/bin/wtt-streaming-server.new`, atomically moves it to `$HOME/bin/wtt-streaming-server` (and copies to `bin/wtt-streaming-server`), restarts `systemctl --user restart wtt_stream_proxy.service`, and verifies `/health` and `/api/updates/latest`.
 
 ## Android VM E2E Testing
 
@@ -64,11 +64,11 @@ This runs `dart test`, AOT-compiles to `/home/geonix/bin/wtt-streaming-server.ne
 - Tests expecting the desktop/TV sidebar (like `integration_test/device_pairing_e2e_test.dart` and `frontend/verify_android_vm.sh`) must target `Android_TV_1080p`:
 
 ```bash
-export PATH="/home/geonix/Android/sdk/platform-tools:/home/geonix/Android/sdk/emulator:$PATH"
-nohup emulator -avd Android_TV_1080p -no-window -no-audio -no-boot-anim -gpu swiftshader >/tmp/emulator_tv.log 2>&1 </dev/null &
+export PATH="$HOME/Android/sdk/platform-tools:$HOME/Android/sdk/emulator:$PATH"
+nohup emulator -avd Android_TV_1080p -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader >/tmp/emulator_tv.log 2>&1 </dev/null &
 adb wait-for-device
 # Wait for sys.boot_completed == 1, then target the emulator explicitly (-d emulator-5554)
-cd /home/geonix/Build/wtt-youtube-organizer/frontend
-/home/geonix/Build/flutter/bin/flutter test integration_test/device_pairing_e2e_test.dart -d emulator-5554 --timeout=120s
+cd frontend
+"${FLUTTER_BIN:-$HOME/Build/flutter/bin/flutter}" test integration_test/device_pairing_e2e_test.dart -d emulator-5554 --timeout=120s
 adb -s emulator-5554 emu kill
 ```

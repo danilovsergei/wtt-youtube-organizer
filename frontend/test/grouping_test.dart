@@ -120,7 +120,6 @@ void main() {
     expect(dyQDay1R3 < dyQDay1R2, isTrue, reason: 'Q Day 1 - Round 3 should be before Q Day 1 - Round 2');
     expect(dyQDay1R2 < dyQDay2, isTrue, reason: 'Q Day 1 - Round 2 should be before Q Day 2');
   });
-}
 
 
   testWidgets('Groups matches by canonical stage and stageOrder, positioning Final at top and rendering Broadcast Match chip', (
@@ -213,6 +212,15 @@ void main() {
     expect(dySemi < dyQuarter, isTrue, reason: 'Semi-Final (order 7) must appear above Quarter-Final (order 6)');
     expect(dyQuarter < dyR32, isTrue, reason: 'Quarter-Final (order 6) must appear above Round of 32 (order 4)');
 
-    // Verify that the Broadcast Match badge is rendered for the inferred match
+    // Expand Round of 32 and verify the inferred match is listed, then render MatchDetails without auto-fullscreen
+    await tester.tap(find.text('Round of 32'));
+    await tester.pump();
+    expect(find.text('Broadcast Unmatched Match'), findsOneWidget);
+
+    addTearDown(() => isFullscreenNotifier.value = false);
+    filterController.selectMatch(stageMatches.last, autoFullscreen: false);
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: MatchDetails())));
+    await tester.pump();
     expect(find.text('Broadcast Match'), findsOneWidget);
   });
+}

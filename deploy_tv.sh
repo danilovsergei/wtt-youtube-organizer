@@ -13,14 +13,15 @@ set -e
 #   -h, --help        Show this help message
 #
 # Examples:
-#   ./deploy_tv.sh                      # Auto-detects connected TV or uses 192.168.31.64:5555
+#   ./deploy_tv.sh                      # Auto-detects connected TV or uses $WTT_TV_IP
 #   ./deploy_tv.sh --build              # Rebuilds and deploys to TV
-#   ./deploy_tv.sh 192.168.31.64:5555   # Deploys to specific device IP/port
+#   ./deploy_tv.sh <device-ip>:5555     # Deploys to specific device IP/port
 # ==============================================================================
 
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APK_PATH="${PROJECT_ROOT}/bin/wtt-organizer-tv.apk"
-DEFAULT_TV_IP="192.168.31.64:5555"
+APP_ID="io.github.danilovsergei.wtt.github"
+DEFAULT_TV_IP="${WTT_TV_IP:-}"
 
 DO_BUILD=false
 DO_RESTART=true
@@ -69,8 +70,12 @@ if [ -z "$TARGET_DEVICE" ]; then
   if [ -n "$CONNECTED_TV" ]; then
     TARGET_DEVICE="$CONNECTED_TV"
     echo "🎯 Auto-detected connected TV hardware: $TARGET_DEVICE"
-  else
+  elif [ -n "$DEFAULT_TV_IP" ]; then
     TARGET_DEVICE="$DEFAULT_TV_IP"
+  else
+    echo "❌ Error: No connected Android TV detected. Pass a device IP/serial or set WTT_TV_IP."
+    echo "   Usage: ./deploy_tv.sh [-b|--build] [DEVICE_IP[:PORT]]"
+    exit 1
   fi
 fi
 
@@ -92,8 +97,8 @@ if ! adb -s "$TARGET_DEVICE" get-state >/dev/null 2>&1; then
   exit 1
 fi
 
-DEVICE_MODEL=$(adb -s "$TARGET_DEVICE" shell getprop ro.product.model 2>/dev/null | tr -d r)
-DEVICE_ABI=$(adb -s "$TARGET_DEVICE" shell getprop ro.product.cpu.abilist 2>/dev/null | tr -d r)
+DEVICE_MODEL=$(adb -s "$TARGET_DEVICE" shell getprop ro.product.model 2>/dev/null | tr -d '\r')
+DEVICE_ABI=$(adb -s "$TARGET_DEVICE" shell getprop ro.product.cpu.abilist 2>/dev/null | tr -d '\r')
 echo "✅ Target device connected: $TARGET_DEVICE ($DEVICE_MODEL, ABI: $DEVICE_ABI)"
 
 # 4. Install APK
@@ -103,9 +108,10 @@ adb -s "$TARGET_DEVICE" install -r "$APK_PATH"
 # 5. Launch Application
 echo "🚀 Launching WTT Organizer on TV..."
 if [ "$DO_RESTART" = true ]; then
-  adb -s "$TARGET_DEVICE" shell am force-stop com.example.flutter_app
+  adb -s "$TARGET_DEVICE" shell am force-stop "$APP_ID"
 fi
-adb -s "$TARGET_DEVICE" shell am start -n com.example.flutter_app/.MainActivity
+adb -s "$TARGET_DEVICE" shell monkey -p "$APP_ID" -c android.intent.category.LEANBACK_LAUNCHER 1 \
+  || adb -s "$TARGET_DEVICE" shell monkey -p "$APP_ID" -c android.intent.category.LAUNCHER 1
 
 echo "=================================================="
 echo "🎉 Successfully deployed and launched on $DEVICE_MODEL ($TARGET_DEVICE)!"

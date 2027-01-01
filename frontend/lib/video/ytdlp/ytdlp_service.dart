@@ -3,7 +3,6 @@ import 'ytdlp_models.dart';
 import 'remote_streaming_service.dart';
 import 'linux_ytdlp.dart';
 import 'proxy_aware_ytdlp.dart';
-import 'android_ytdlp.dart';
 
 export 'ytdlp_models.dart';
 export 'remote_streaming_service.dart';
@@ -37,9 +36,6 @@ extension YtDlpServiceLiveExtension on YtDlpService {
       return self.getVideoStreamMetadataForMatch(youtubeId, startSq: startSq);
     }
     if (self is LinuxYtDlpService) {
-      return self.getVideoStreamMetadataForMatch(youtubeId, startSq: startSq);
-    }
-    if (self is AndroidYtDlpService) {
       return self.getVideoStreamMetadataForMatch(youtubeId, startSq: startSq);
     }
     return getVideoStreamMetadata(youtubeId);
