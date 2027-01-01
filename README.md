@@ -1,61 +1,124 @@
 # Description
- Wtt-youtube-organizer is an application which makes watching ping pong matches published to [Wtt](https://worldtabletennis.com/) [youtube channel](https://www.youtube.com/@WTTGlobal/videos) more fun.
 
-[Wtt](https://worldtabletennis.com/) does great job by publishing videos from all tournaments to their [youtube channel](https://www.youtube.com/@WTTGlobal/videos)\
-However there are several problems which make the matches less enjoyable:
+TT Match Organizer is a spoiler-free app for watching full, uncut WTT matches from [YouTube @WTTGlobal](https://www.youtube.com/@WTTGlobal/streams) live streams.\
+It runs on Web, Linux (Flatpak), Android phones, and Android TV / Google TV.
 
-* There are always newest matches listed first in the video feed. And wtt often publishes videos in chunks. Eg. QF and SF matches are published in the same time and SF match pops up first.\
-Right after opening it does not make sense to watch QF anymore because results are known.
+Watching WTT directly on YouTube has trade offs of:
+* settle for highlights with cut points
+* wait 1-2 days for full matches, available only for selected tournaments
+* spoils results in thumbnails, video titles, and match lengths before you hit play.
 
-* There are constant spoilers like match interviews with winners which are coming at the same time as a match itself
-* Youtube videos have a duration which immediately gives prediction what kind of match it is.\
-Also during a watching a match video duration gives clear understanding will it be 3-2 or 3-1. Which is not fun as well.
-
-
-Wtt-youtube-organizer solves all of these problems.
-It uses AI to read the live streams from [wtt youtube channel](https://www.youtube.com/@WTTGlobal/streams) and finds 
-* match start time
-* who is playing
-* all the tournaments
-
-Finally , there is a handy [web application](https://danilovsergei.github.io/wtt-youtube-organizer)\
-https://danilovsergei.github.io/wtt-youtube-organizer
-
-It allows to browser through tournaments, filter by type, single/double, year etc
-![tournaments navigation](assets/tournaments_navigator.png)
-
-It shows all available matches found in the streams
-![matches view](assets/matches_view.png)
+TT Match Organizer uses AI to parse match broadcasts and represents matches in familiar tournament -> stage -> match navigator.
 
 # Features
-* No spoilers , just player names
-* All stages of the tournament are hidden by default. Open from day1 to final one by one and watch
 
- ![](assets/no_spoilers.png)
-* All matches from streams from ALL published tournaments
-* All matches are FULL , nothing cut
-* Matches showed up right after stream published, no need to wait for days
-* Uses AI to find match start in the streams , it's reliable and fast
+## Full matches with LIVE availability
+WTT publishes raw matches broadcasts instantly, which are 30+ hours per day. It makes it hard to find match you want to watch.
+
+WTT also publishes highlights with 1-2 days delay.\
+Highlights skip points and lose that tension and excitement of the full match.
+And for some tournaments they publish full matches, with even longer delay.
+
+TT Match Organizer designed specifically to show full matches from WTT broadcasts the same moment it starts playing:
+
+* Match appears in TT Match Organizer the moment it started and you can start watching it!
+* It shows matches for ALL WTT tournaments, including smash, champions, star/contender, feeder, youth etc.
+
+<p>
+  <img src="docs/screenshots/full_match_view.png" alt="Any tournament stage could be opened separately" width="100%" />
+</p>
+
+## No spoilers
+
+YouTube posts matches as a feed with thumbnails.
+
+It's common to see result being spoiled in the thumbnail.\
+Or try to watch a semi-final spoiler free, when final spoiling player names already published in the same feed!
+
+## Remember Match Progress
+
+TT Match Organizer remembers match progress.\
+Watch progress saved locally automatically.
+
+And it optionally works across the devices as well. Start watch in the web browser and continue on your Google TV.
+
+<p>
+  <img src="docs/screenshots/tournament_stages.png" alt="Tournament stages" width="220" />
+</p>
+
+Cross device sync requires enabling Cloud sync once which uses Supabase.\
+TT Match Organizer does not keep any data itself, it facilitates to create personal free Supabase account.
+
+<p>
+  <img src="docs/screenshots/supabase_connection.png" alt="Supabase connection" width="480" />
+</p>
+
+## Multiple platforms support
+
+### Web
+All the desktop needs covered by [Web Application](https://danilovsergei.github.io/wtt-youtube-organizer).
+
+### Linux
+
+There is a separate Linux flatpak. See [Installation](#native-linux-desktop).\
+Main difference with web is desktop app allows to optionally use `yt-dlp` instead of YouTube embedded player.\
+That gives more flexibility like always ad-free watching.
+
+### Android
+For Android there is a native application available optimized for touchscreens. [Installation](#androidgoogle-tv).
+
+Native application installed from [Releases](https://github.com/danilovsergei/wtt-youtube-organizer/releases) has optional `yt-dlp` + `mpv` support which allows to watch ad-free.\
+While Play Store version relies on native YouTube embedded viewer.
+
+### Google TV
+There is Google/Android TV version optimized for Remote Control navigation. [Installation](#androidgoogle-tv).
+
+Native application installed from [Releases](https://github.com/danilovsergei/wtt-youtube-organizer/releases) has optional `yt-dlp` + `mpv` support which allows to watch ad-free.\
+While Play Store version relies on native YouTube embedded viewer.
+
+Google TV version also benefits from Device Linking.\
+Once linked with laptop or phone, Google TV version will copy all auth for Cloud Sync.
+
+## Search and filters
+
+Search by tournament name or player, and open the `Filters` dialog to narrow more specifically.
+
+| Tournaments | Filters |
+| :---: | :---: |
+| <img src="docs/screenshots/tournaments_page_filters.png" alt="Tournaments page with search and filters" width="220" /> | <img src="docs/screenshots/filter_details.png" alt="Filters dialog" width="220" /> |
+
+## Diagnostics and QR log sharing
+If you found a bug, it's easy to share it with a single click `Share Link` button.
+
+Create a bug at [GitHub Issues](https://github.com/danilovsergei/wtt-youtube-organizer/issues) and attach generated dpaste link.
+
+<p>
+  <img src="docs/screenshots/share_logs_link.png" alt="Diagnostics and Logs view with QR code and dpaste.org share link" width="760" />
+</p>
 
 # Install
 
-## Web
-Open [https://danilovsergei.github.io/wtt-youtube-organizer](https://danilovsergei.github.io/wtt-youtube-organizer) in a browser. No install required.
+## Desktop (Windows, macOS, Linux): Web app
 
-## Android
-The two Android editions use different package IDs and launcher names, so they can be installed side by side without signing conflicts.
+[TT Match Organizer Web App](https://danilovsergei.github.io/wtt-youtube-organizer) covers all features and works in any desktop browser.\
+There is nothing to install.
 
-- `TT Match Organizer` (`io.github.danilovsergei.wtt`) is the Google Play target. It plays matches through the built-in YouTube WebView only, without proxy settings, `libmpv` libraries, or an in-app APK updater.
-- `TT Organizer Hosted` (`io.github.danilovsergei.wtt.github`) is the self-hosted edition. It defaults to the built-in YouTube WebView, includes GitHub release update checks, and adds an optional `Home Streaming Proxy` toggle in Quick Menu that switches playback to native MPV through a local `yt-dlp` streaming server (`wtt_server` on a home PC/NAS, or the companion `wtt-server.apk` on Android).
+## Native Linux Desktop
 
-`wtt-organizer-release.apk` is the universal build (`arm64-v8a`, `armeabi-v7a`, `x86_64`) for phones and 32-bit Android TV devices. `wtt-organizer-pixel9.apk` is `arm64-v8a` only and smaller, for modern 64-bit phones. Do not install `wtt-organizer-pixel9.apk` on 32-bit `armeabi-v7a` Android TV boxes. Note that `.github/workflows/release.yml` currently publishes `wtt.flatpak` automatically on [GitHub Releases](https://github.com/danilovsergei/wtt-youtube-organizer/releases/latest); Android APKs are built locally (see [BUILD.md](BUILD.md)) or attached to releases manually.
+Linux Flatpak releases are published on [GitHub Releases](https://github.com/danilovsergei/wtt-youtube-organizer/releases/latest) (not on Flathub yet, which expects a longer release history).
 
-## Linux Desktop (Flatpak)
-Download `wtt.flatpak` from [GitHub Releases](https://github.com/danilovsergei/wtt-youtube-organizer/releases/latest) and install it for your user:
-
+Single line installation using flatpak:
 ```bash
-flatpak install --user wtt.flatpak
+TMP_DIR=$(mktemp -d) && curl -fLo "$TMP_DIR/wtt.flatpak" 'https://github.com/danilovsergei/wtt-youtube-organizer/releases/latest/download/wtt.flatpak' && flatpak install --user -y --reinstall "$TMP_DIR/wtt.flatpak" && rm -rf "$TMP_DIR"
 ```
 
-## Building from source
-See [BUILD.md](BUILD.md) for commands to build both Android editions, the optional streaming server, the Linux Flatpak, and the web app.
+## Android/Google TV
+Install either through:
+* [Releases](https://github.com/danilovsergei/wtt-youtube-organizer/releases)
+* Google Play Store (currently in Beta: join [tt-match-organizer-beta](https://groups.google.com/g/tt-match-organizer-beta), then opt in on the [Google Play testing page](https://play.google.com/apps/testing/io.github.danilovsergei.wtt))
+
+## Building and self-hosting
+Besides UI Clients, TT Match Organizer also has server part which scans WTT broadcasts using AI OCR Model.
+
+See [BUILDING.md](BUILDING.md) to build and self host both UI and server.\
+Component-specific guides live in [cmd/wtt-youtube-organizer/matchfinder_cli/README.md](cmd/wtt-youtube-organizer/matchfinder_cli/README.md) and [ocr_extractor/README.md](ocr_extractor/README.md).

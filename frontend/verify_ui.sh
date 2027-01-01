@@ -7,10 +7,14 @@ cd "$DIR"
 source "$DIR/../scripts/ram_guard.sh"
 wtt_acquire_heavy_lock "verify_ui"
 
-# Resolve flutter executable
+# Resolve flutter and dart executables
 FLUTTER_BIN="flutter"
-if [ -x "/home/geonix/Build/flutter/bin/flutter" ]; then
-    FLUTTER_BIN="/home/geonix/Build/flutter/bin/flutter"
+if [ -x "$HOME/Build/flutter/bin/flutter" ]; then
+    FLUTTER_BIN="$HOME/Build/flutter/bin/flutter"
+fi
+DART_BIN="dart"
+if [ -x "$HOME/Build/flutter/bin/dart" ]; then
+    DART_BIN="$HOME/Build/flutter/bin/dart"
 fi
 
 # Independent OS Watchdog Timeout (2 minutes max per test phase)
@@ -64,7 +68,7 @@ run_with_watchdog "🧪 2/4: Running Unit Tests..." $FLUTTER_BIN test --concurre
 
 run_with_watchdog "📱 3/4: Running Responsive & Widget Tests..." $FLUTTER_BIN test --concurrency="$TEST_JOBS" test/widgets/ test/f5_refresh_test.dart
 
-run_with_watchdog "📡 4/4: Running WTT Streaming Server Unit Tests..." bash -c "cd '$DIR/../wtt_server' && /home/geonix/Build/flutter/bin/dart test --concurrency='$TEST_JOBS'"
+run_with_watchdog "📡 4/4: Running WTT Streaming Server Unit Tests..." bash -c "cd '$DIR/../wtt_server' && '$DART_BIN' test --concurrency='$TEST_JOBS'"
 
 if [ "${1:-}" != "--no-e2e" ]; then
     wtt_wait_for_ram --test --label verify_ui_e2e

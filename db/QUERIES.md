@@ -45,6 +45,7 @@ VALUES
 ```
 
 # Read tournaments and matches from the database
+```sql
 SELECT 
     t.name AS tournament,
     t.year,
@@ -61,17 +62,18 @@ JOIN match_participants mp ON m.id = mp.match_id
 JOIN players p ON mp.player_id = p.id
 GROUP BY t.name, t.year, m.id, m.match_timestamp, m.is_doubles
 ORDER BY m.match_timestamp ASC;
+```
 
 # Reset data in the table
 It resets data in multiple tables because they are using foreign keys:
 
-```
+```sql
 TRUNCATE TABLE videos, players, tournaments, matches, match_participants RESTART IDENTITY;
 ```
 
 # print all tables query
 
-```
+```sql
 SELECT 
     table_name, 
     column_name, 

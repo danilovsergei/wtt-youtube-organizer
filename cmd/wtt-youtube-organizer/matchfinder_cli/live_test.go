@@ -97,7 +97,7 @@ func TestProcessLiveStreamsWithDeps_DiscoversScansImportsAndMarksEnded(t *testin
 }
 
 func TestBuildDockerRunArgs_MountsLiveStateDir(t *testing.T) {
-	args := buildDockerRunArgs("geonix/wtt-stream-match-finder-cuda:mineru", "/tmp/out", 44, 0, []string{"--live_video=abc"}, "")
+	args := buildDockerRunArgs("geonix/wtt-stream-match-finder-cuda:mineru", "/tmp/out", []string{"--live_video=abc"}, "")
 	foundMount := false
 	for i := 0; i+1 < len(args); i++ {
 		if args[i] == "-v" && filepath.Base(args[i+1]) == "live_state:/live_state" || (args[i] == "-v" && len(args[i+1]) > len(":/live_state") && args[i+1][len(args[i+1])-len(":/live_state"):] == ":/live_state") {

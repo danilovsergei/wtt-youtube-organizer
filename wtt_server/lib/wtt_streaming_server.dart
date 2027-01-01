@@ -1065,14 +1065,25 @@ class WttStreamingServer {
     return name;
   }
 
+  static List<String> resolveDefaultBinDirs({Map<String, String>? env}) {
+    final source = env ?? Platform.environment;
+    final dirs = <String>[];
+    final configured = source['WTT_BIN_DIR'];
+    if (configured != null && configured.isNotEmpty) {
+      dirs.add(configured);
+    }
+    final home = source['HOME'];
+    if (home != null && home.isNotEmpty) {
+      dirs.add('$home/Build/wtt-youtube-organizer/bin');
+    }
+    dirs.addAll(const ['bin', '../bin']);
+    return dirs;
+  }
+
   List<String> get _binDirs {
     if (binDirsOverride != null) return binDirsOverride!;
     if (_isAndroidHost) return const <String>[];
-    return const [
-      '/home/geonix/Build/wtt-youtube-organizer/bin',
-      'bin',
-      '../bin',
-    ];
+    return resolveDefaultBinDirs();
   }
 
   bool _hasLocalUpdateApks() {

@@ -35,7 +35,7 @@ REMOTE_REPO_DIR = "/home/geonix/Build/wtt-youtube-organizer"
 PROD_FILE_REGEXES = [
     r"(^|/)frontend/lib/.*\.dart$",
     r"(^|/)cmd/.*\.go$",
-    r"(^|/)florence_extractor/.*\.py$",
+    r"(^|/)ocr_extractor/.*\.py$",
 ]
 
 UNIT_TEST_REGEXES = [
@@ -43,7 +43,7 @@ UNIT_TEST_REGEXES = [
     r"(^|/)frontend/test/widget/.*\.dart$",
     r"(^|/)frontend/test/responsive/.*\.dart$",
     r"(^|/)cmd/.*_test\.go$",
-    r"(^|/)florence_extractor/.*_test\.py$",
+    r"(^|/)ocr_extractor/.*_test\.py$",
 ]
 
 E2E_TEST_REGEXES = [
@@ -306,7 +306,7 @@ def get_changed_files() -> list[str]:
 def determine_test_command(changed_files: list[str]) -> str | None:
     has_frontend = any(f.startswith("frontend/") for f in changed_files)
     has_cmd = any(f.startswith("cmd/") for f in changed_files)
-    has_ml = any(f.startswith("florence_extractor/") for f in changed_files)
+    has_ml = any(f.startswith("ocr_extractor/") for f in changed_files)
 
     cmds = []
     if has_frontend:
@@ -314,7 +314,7 @@ def determine_test_command(changed_files: list[str]) -> str | None:
     if has_cmd:
         cmds.append("cd cmd/wtt-youtube-organizer/matchfinder_cli && go test -short")
     if has_ml:
-        cmds.append("cd florence_extractor && /home/geonix/Build/wtt-youtube-organizer/qwen_venv/bin/python3 -m unittest prod_video_processor_test.py match_start_finder_test.py")
+        cmds.append("cd ocr_extractor && /home/geonix/Build/wtt-youtube-organizer/qwen_venv/bin/python3 -m unittest prod_video_processor_test.py match_start_finder_test.py")
 
     if not cmds:
         return None

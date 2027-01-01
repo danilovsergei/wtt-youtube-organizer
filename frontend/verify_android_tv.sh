@@ -5,8 +5,8 @@ DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 cd "$DIR"
 
 FLUTTER_BIN="flutter"
-if [ -x "/home/geonix/Build/flutter/bin/flutter" ]; then
-    FLUTTER_BIN="/home/geonix/Build/flutter/bin/flutter"
+if [ -x "$HOME/Build/flutter/bin/flutter" ]; then
+    FLUTTER_BIN="$HOME/Build/flutter/bin/flutter"
 fi
 
 WATCHDOG_TIMEOUT="180s"
@@ -22,7 +22,7 @@ TV_SERIAL="emulator-$TV_PORT"
 # Ensure TV emulator is booted
 if ! adb devices | grep -q "$TV_SERIAL"; then
     echo "Starting Android_TV_1080p emulator on port $TV_PORT in background..."
-    nohup emulator -avd Android_TV_1080p -port $TV_PORT -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect > /tmp/emulator_tv.log 2>&1 &
+    nohup emulator -avd Android_TV_1080p -port $TV_PORT -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > /tmp/emulator_tv.log 2>&1 &
     adb -s $TV_SERIAL wait-for-device shell "while [[ \$(getprop sys.boot_completed) != 1 ]]; do sleep 2; done"
     echo "✅ Android TV 1080p emulator booted!"
 fi

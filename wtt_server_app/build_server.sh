@@ -14,8 +14,12 @@ source "$ROOT_DIR/scripts/ram_guard.sh"
 wtt_acquire_heavy_lock "build_server"
 wtt_wait_for_ram --build --label build_server
 wtt_configure_gradle_env
+FLUTTER_BIN="flutter"
+if [[ -x "$HOME/Build/flutter/bin/flutter" ]]; then
+    FLUTTER_BIN="$HOME/Build/flutter/bin/flutter"
+fi
 cd "$DIR"
-/home/geonix/Build/flutter/bin/flutter build apk --release \
+"$FLUTTER_BIN" build apk --release \
     --build-name="1.0.0" \
     --build-number="$BUILD_TIMESTAMP" \
     --dart-define=BUILD_TIMESTAMP="$BUILD_TIMESTAMP" \

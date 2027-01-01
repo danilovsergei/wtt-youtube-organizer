@@ -91,3 +91,20 @@ func TestAuditAllCommand_WriteDBFlag(t *testing.T) {
 		t.Errorf("expected default value 'false', got %s", writeFlag.DefValue)
 	}
 }
+
+func TestAuditAllCommand_DefaultOutputPathIsRelative(t *testing.T) {
+	cmd := newAuditAllCommand()
+	outFlag := cmd.Flag("output")
+	if outFlag == nil {
+		t.Fatalf("expected --output flag on audit-all")
+	}
+	expected := "wtt_full_database_mapping_audit.json"
+	if outFlag.DefValue != expected {
+		t.Errorf("expected default output path %q, got %q", expected, outFlag.DefValue)
+	}
+	for i := 0; i+6 <= len(outFlag.DefValue); i++ {
+		if outFlag.DefValue[i:i+6] == "/home/" {
+			t.Errorf("default output path must not hardcode /home/, got %q", outFlag.DefValue)
+		}
+	}
+}

@@ -1,72 +1,83 @@
 # Matchfinder CLI
 
-A wrapper to run match-finder Docker container with automatic GPU group detection for Intel OpenVINO acceleration.
+`wtt-youtube-organizer matchfinder` runs the `ocr_extractor/` match-finder inside Docker, detects NVIDIA CUDA GPUs, manages the stream queue, and imports detected match timestamps into Supabase PostgreSQL.
 
 ## Prerequisites
 
 - Docker installed and running
-- `DATABASE_URL` environment variable set (PostgreSQL connection string for Supabase)
-- Intel GPU (for OpenVINO acceleration, optional but recommended)
+- `DATABASE_URL` environment variable set to your PostgreSQL / Supabase connection string
+- NVIDIA GPU with NVIDIA Container Toolkit (`nvidia-smi` required)
+- Optional: `ytdlp-rookie` (in `PATH`, next to the binary, or at `bin/ytdlp-rookie`). Automatically extracts YouTube Chrome cookies when present; pass `--get_cookies` to fail hard if missing or extraction fails.
 
-## Commands
+Commands below assume `wtt-youtube-organizer` is on `PATH` (for example via a symlink to `bin/wtt-youtube-organizer`); otherwise prefix with `./bin/`.
 
-### Show New Streams (Dry Run)
+## Common Commands
 
-Shows all not processed yet streams from Youtube WTT channel using yt-dlp. Last processed video fetched from the database
+### Inspect New Streams (Dry Run)
+
+Queries the database for the latest VOD upload date and asks the container for newer streams from the WTT YouTube channel without processing matches:
 
 ```bash
-# Show new streams to stdout (no files created)
+# List new streams to stdout
 wtt-youtube-organizer matchfinder --show_new_streams
 
-# To save new streams list to a json add -output_json
+# Filter out videos already in the database
+wtt-youtube-organizer matchfinder --show_new_streams --exclude_processed
+
+# Save the stream list to a JSON file
 wtt-youtube-organizer matchfinder --show_new_streams --output_json /path/to/results.json
 ```
 
-### Process New Streams
+### Queue and Process VOD Streams
 
-Find matches start timestamps in new streams and stores them to database.
+`--add_new_streams` fetches new uploads and prepends them (newest first) to `~/.config/wtt-youtube-organizer/latest_streams.json` (or `streams_after_<VIDEO_ID>.json` when a `VIDEO_ID` argument is given). `--process` reads from that config directory, processes oldest first with `--concurrency` (`-j`, default `2`), and runs `align_recent` when finished:
 
 ```bash
-# Process all new streams since last processed video stored in db
-wtt-youtube-organizer matchfinder --process_new_streams
+# Add new streams since the latest upload date in the database
+wtt-youtube-organizer matchfinder --add_new_streams
 
-# To manually specify last processed video add your youtube VIDEO_ID
-wtt-youtube-organizer matchfinder --process_new_streams VIDEO_ID
+# Add new streams after a specific YouTube video ID
+wtt-youtube-organizer matchfinder --add_new_streams VIDEO_ID
+
+# Process queued streams with MinerU (default)
+wtt-youtube-organizer matchfinder --model mineru --process latest_streams --concurrency 2
 ```
 
-### Custom Docker Usage
+### Scan Active Live Streams
 
-For advanced use cases, pass arguments directly to the Docker container:
+Discover and incrementally scan currently live WTT broadcasts. Pass `--live_interval_minutes` to skip streams scanned recently, or `--live_video_id` to target one stream:
 
 ```bash
-# Process a single YouTube video
+wtt-youtube-organizer matchfinder --process_live_streams --live_interval_minutes 30
+wtt-youtube-organizer matchfinder --process_live_streams --live_video_id VIDEO_ID
+```
+
+### Align Recent Rounds
+
+Run alignment against official WTT CDN results for tournaments with matches created in the last 2 days (no-ops silently if `DATABASE_URL` is unset):
+
+```bash
+wtt-youtube-organizer matchfinder --align_recent
+```
+
+### Custom Container Arguments
+
+Pass container flags directly after `--`:
+
+```bash
 wtt-youtube-organizer matchfinder --output_json /path/to/results.json -- --youtube_video "https://youtube.com/watch?v=xyz123"
-
-# Extract only video metadata (no OCR processing)
-wtt-youtube-organizer matchfinder --output_json /path/to/results.json -- --youtube_video "https://..." --only_extract_video_metadata
+wtt-youtube-organizer matchfinder --output_json /path/to/results.json -- --youtube_video "https://youtube.com/watch?v=xyz123" --only_extract_video_metadata
 ```
 
-## Docker Image
+## GPU Detection and Docker Images
 
-The command uses the `wtt-stream-match-finder-cuda` (NVIDIA GPU) or `wtt-stream-match-finder-openvino` (Intel GPU) Docker image. If not present, it will be built automatically from `florence_extractor/docker/`.
+`matchfinder` requires an NVIDIA GPU (`nvidia-smi`) and checks that Docker can mount GPUs before running `geonix/wtt-stream-match-finder-cuda:mineru` (override tag with `--model <tag>`).
 
-## GPU Acceleration
+If multiple NVIDIA GPUs are present, pass `--cuda_device_id <index>` explicitly. Build the CUDA image on an NVIDIA host with `ocr_extractor/docker/cuda/build.py`. MinerU base weights and the fine-tuned LoRA adapter are baked directly into the image.
 
-The CLI automatically detects Intel GPU groups (`video`, `render`) and configures Docker with:
-- `/dev/dri` device access
-- Appropriate group permissions
+## Filtering with `settings.json`
 
-This enables GPU acceleration (CUDA or OpenVINO) for the MinerU 2.5-Pro scoreboard model (default) or legacy Qwen2.5-VL via `--model qwen`.
-
-## Model Selection
-
-You can select the vision model using the `--model` flag:
-- `--model mineru` (default): Runs `geonix/wtt-stream-match-finder-cuda:mineru` (1.2B parameters, ~2.6 GB VRAM).
-- `--model qwen`: Runs `geonix/wtt-stream-match-finder-cuda:qwen` (3.1B parameters, ~7.2 GB VRAM).
-
-## Filtering & Settings
-
-You can automatically filter out unwanted videos (e.g. Youth Contenders or Feeder Series) by placing a `settings.json` file in your config directory: `~/.config/wtt-youtube-organizer/settings.json`.
+Create `~/.config/wtt-youtube-organizer/settings.json` to limit queued or processed videos by substring match on the video title:
 
 ```json
 {
@@ -75,10 +86,8 @@ You can automatically filter out unwanted videos (e.g. Youth Contenders or Feede
 }
 ```
 
-### `add_new_streams_filter`
-When running `--add_new_streams`, the CLI queries the WTT YouTube channel for new uploads. It will **only** add videos to your queue if their title contains this exact string. Any other videos are instantly dropped.
+`add_new_streams_filter` is applied during `--add_new_streams`. Only streams whose title contains that string are added to the queue; everything else is dropped.
 
-### `process_filter`
-When running `--process_new_streams`, the CLI loops through your existing `latest_streams.json` queue. It will **only** launch the ML container for videos whose title contains this exact string.
-- If a video matches (e.g. *Day 1 | WTT Champions Chongqing 2026*), it is processed and added to the database.
-- If a video does **not** match (e.g. *Day 4 | WTT Champions Macao 2026*), it is safely skipped and **left in the queue** for the future.
+`process_filter` is applied during `--process <queue>` (for example `--process latest_streams`). Videos matching the string are processed and imported; non-matching videos stay in the queue for later runs.
+
+Independent of `settings.json`, `matchfinder` always skips titles containing `PARA`, `spanish`, `esp comms`, or `ceremony`/`show` (without `finals`).

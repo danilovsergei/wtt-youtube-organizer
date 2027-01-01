@@ -1521,5 +1521,31 @@ void main() {
         if (apkDir.existsSync()) apkDir.deleteSync(recursive: true);
       }
     });
+
+    test('resolveDefaultBinDirs respects WTT_BIN_DIR, HOME, and unset HOME', () {
+      expect(
+        WttStreamingServer.resolveDefaultBinDirs(
+          env: {'WTT_BIN_DIR': '/custom/bin', 'HOME': '/home/alice'},
+        ),
+        equals([
+          '/custom/bin',
+          '/home/alice/Build/wtt-youtube-organizer/bin',
+          'bin',
+          '../bin',
+        ]),
+      );
+      expect(
+        WttStreamingServer.resolveDefaultBinDirs(env: {'HOME': '/home/alice'}),
+        equals([
+          '/home/alice/Build/wtt-youtube-organizer/bin',
+          'bin',
+          '../bin',
+        ]),
+      );
+      expect(
+        WttStreamingServer.resolveDefaultBinDirs(env: const {}),
+        equals(['bin', '../bin']),
+      );
+    });
   });
 }

@@ -215,8 +215,10 @@ void main() {
     File(manifestPath).writeAsStringSync(jsonEncode(mockManifest));
 
     // 3. Launch compiled pure Dart streaming server binary
-    final binary = File('/home/geonix/bin/wtt-streaming-server').existsSync()
-        ? '/home/geonix/bin/wtt-streaming-server'
+    final home = Platform.environment['HOME'];
+    final homeBin = (home != null && home.isNotEmpty) ? '$home/bin/wtt-streaming-server' : '';
+    final binary = (homeBin.isNotEmpty && File(homeBin).existsSync())
+        ? homeBin
         : '../wtt_server/bin/wtt-streaming-server';
 
     serverProcess = await Process.start(

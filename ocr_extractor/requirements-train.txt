@@ -1,0 +1,7 @@
+-r requirements.txt
+yt-dlp
+ms-swift
+pandas
+scikit-learn
+google-genai
+tqdm

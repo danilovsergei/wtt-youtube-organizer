@@ -8,13 +8,18 @@ source "$DIR/../scripts/ram_guard.sh"
 wtt_acquire_heavy_lock "verify_android_vm"
 
 FLUTTER_BIN="flutter"
-if [ -x "/home/geonix/Build/flutter/bin/flutter" ]; then
-    FLUTTER_BIN="/home/geonix/Build/flutter/bin/flutter"
+if [ -x "$HOME/Build/flutter/bin/flutter" ]; then
+    FLUTTER_BIN="$HOME/Build/flutter/bin/flutter"
 fi
 
+ANDROID_SDK="${ANDROID_HOME:-$HOME/Android/sdk}"
 ADB_BIN="adb"
-if [ -x "/home/geonix/Android/sdk/platform-tools/adb" ]; then
-    ADB_BIN="/home/geonix/Android/sdk/platform-tools/adb"
+if [ -x "$ANDROID_SDK/platform-tools/adb" ]; then
+    ADB_BIN="$ANDROID_SDK/platform-tools/adb"
+fi
+EMULATOR_BIN="emulator"
+if [ -x "$ANDROID_SDK/emulator/emulator" ]; then
+    EMULATOR_BIN="$ANDROID_SDK/emulator/emulator"
 fi
 
 STARTED_EMULATOR=0
@@ -22,7 +27,7 @@ DEVICE=$("$ADB_BIN" devices | awk '$1 ~ /^emulator-[0-9]+$/ && $2 == "device" {p
 
 if [ -z "$DEVICE" ]; then
     echo "⚠️ No running Android emulator found. Attempting to start Android_TV_1080p..."
-    nohup /home/geonix/Android/sdk/emulator/emulator -avd Android_TV_1080p -no-window -no-audio -no-boot-anim -gpu swiftshader >/tmp/emulator_tv_precommit.log 2>&1 </dev/null 200>&- &
+    nohup "$EMULATOR_BIN" -avd Android_TV_1080p -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader >/tmp/emulator_tv_precommit.log 2>&1 </dev/null 200>&- &
     STARTED_EMULATOR=1
     for _ in $(seq 1 90); do
         DEVICE=$("$ADB_BIN" devices | awk '$1 ~ /^emulator-[0-9]+$/ && $2 == "device" {print $1}' | tail -n 1)
@@ -53,8 +58,8 @@ trap cleanup EXIT
 
 # Enforce InitializerIsolate on Android to prevent Dart FFI trampoline crash on 32-bit ARM (XGIMI TV)
 python3 - << 'PYEOF'
-import glob
-for p in glob.glob("/home/geonix/.pub-cache/hosted/pub.dev/media_kit-*/lib/src/player/native/core/execmem_restriction.dart"):
+import glob, os
+for p in glob.glob(os.path.expanduser("~/.pub-cache/hosted/pub.dev/media_kit-*/lib/src/player/native/core/execmem_restriction.dart")):
     with open(p) as f:
         src = f.read()
     if "Platform.isAndroid) return true;" not in src:
@@ -66,9 +71,9 @@ PYEOF
 echo "=================================================="
 wtt_wait_for_ram --build --label verify_android_vm
 wtt_configure_gradle_env
-"$ADB_BIN" -s "$DEVICE" push /home/geonix/Build/wtt-youtube-organizer/frontend/test/assets/test_video.mp4 /data/local/tmp/test_video.mp4 2>/dev/null || true
-"$ADB_BIN" -s "$DEVICE" push /home/geonix/Build/wtt-youtube-organizer/frontend/test/assets/test_audio1.mp4 /data/local/tmp/test_audio1.mp4 2>/dev/null || true
-"$ADB_BIN" -s "$DEVICE" push /home/geonix/Build/wtt-youtube-organizer/frontend/test/assets/test_audio2.mp4 /data/local/tmp/test_audio2.mp4 2>/dev/null || true
+"$ADB_BIN" -s "$DEVICE" push "$DIR/test/assets/test_video.mp4" /data/local/tmp/test_video.mp4 2>/dev/null || true
+"$ADB_BIN" -s "$DEVICE" push "$DIR/test/assets/test_audio1.mp4" /data/local/tmp/test_audio1.mp4 2>/dev/null || true
+"$ADB_BIN" -s "$DEVICE" push "$DIR/test/assets/test_audio2.mp4" /data/local/tmp/test_audio2.mp4 2>/dev/null || true
 echo "🤖 [ANDROID VM] Running Hermetic E2E Test on $DEVICE"
 echo "=================================================="
 

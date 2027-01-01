@@ -157,8 +157,9 @@ PYEOF
 import glob, json, os, re, subprocess, sys, urllib.request
 
 bin_dir = "${REPO_ROOT}/bin"
-aapt2_candidates = sorted(glob.glob("/home/geonix/Android/sdk/build-tools/*/aapt2"))
-assert aapt2_candidates, "aapt2 not found under /home/geonix/Android/sdk/build-tools/*/aapt2"
+android_sdk = os.environ.get("ANDROID_HOME") or os.path.expanduser("~/Android/sdk")
+aapt2_candidates = sorted(glob.glob(os.path.join(android_sdk, "build-tools", "*", "aapt2")))
+assert aapt2_candidates, f"aapt2 not found under {android_sdk}/build-tools/*/aapt2"
 aapt2 = aapt2_candidates[-1]
 
 def read_apk_version_code(apk_path):

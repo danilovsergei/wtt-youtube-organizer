@@ -1,0 +1,5 @@
+opencv-python-headless
+transformers>=4.49.0
+qwen-vl-utils
+accelerate
+peft

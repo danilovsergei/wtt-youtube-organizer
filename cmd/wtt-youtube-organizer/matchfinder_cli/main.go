@@ -1,9 +1,7 @@
-// Package matchfinder_cli provides a wrapper to run match-finder Docker container
-// with automatic GPU group detection for Intel OpenVINO acceleration.
+// Package matchfinder_cli runs the MinerU match-finder Docker container with NVIDIA CUDA.
 package matchfinder_cli
 
 import (
-	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,8 +25,8 @@ import (
 
 var (
 	alignRecent bool
-	imageName = "wtt-stream-match-finder-openvino"
-	dockerDir = "docker/openvino"
+	imageName   = "geonix/wtt-stream-match-finder-cuda:mineru"
+	dockerDir   = "docker/cuda"
 )
 
 // logWriter is a multi-writer that writes to both console and log file
@@ -83,22 +81,27 @@ func logPrintln(a ...interface{}) {
 
 const example = `
 		# Show new streams since latest upload date (dry run)
-		{cmd} matchfinder --show_new_streams
+		{cmd} matchfinder --show_new_streams --exclude_processed
 
 		# Show new streams and save to file
 		{cmd} matchfinder --show_new_streams --output_json /path/to/results.json
 
-		# Process all new streams (uses database)
-		{cmd} matchfinder --process_new_streams
+		# Add new streams to the processing queue (optionally after a specific video ID)
+		{cmd} matchfinder --add_new_streams
+		{cmd} matchfinder --add_new_streams VIDEO_ID
 
-		# Process all streams after a specific video ID
-		{cmd} matchfinder --process_new_streams VIDEO_ID
+		# Process queued streams with MinerU (default)
+		{cmd} matchfinder --model mineru --process latest_streams --concurrency 2
 
-		# Custom output location
+		# Incrementally scan currently active live streams
+		{cmd} matchfinder --process_live_streams --live_interval_minutes 30
+		{cmd} matchfinder --process_live_streams --live_video_id VIDEO_ID
+
+		# Align recent tournament rounds against official WTT results
+		{cmd} matchfinder --align_recent
+
+		# Pass additional flags to the container after --
 		{cmd} matchfinder --output_json /path/to/results.json -- --youtube_video "https://youtube.com/watch?v=xyz123"
-
-		# Pass additional flags to container after --
-		{cmd} matchfinder --output_json /path/to/results.json -- --youtube_video "https://..." --only_extract_video_metadata
 `
 
 var (
@@ -149,9 +152,6 @@ func getCudaDeviceName(id int) string {
 }
 
 func hasCUDA() bool {
-	if os.Getenv("FORCE_OPENVINO") == "1" {
-		return false
-	}
 	err := exec.Command("nvidia-smi").Run()
 	return err == nil
 }
@@ -231,73 +231,63 @@ func getCookiesPath(outputDir string) (string, error) {
 }
 
 func initDockerVars(extraArgs []string) {
-	if hasCUDA() {
-		if !hasNvidiaDocker() {
-			fmt.Println("\nERROR: NVIDIA GPU detected, but Docker is missing the NVIDIA Container Toolkit.")
-			fmt.Println("To enable GPU acceleration in Docker, please run:")
-			fmt.Println("  sudo apt-get install -y nvidia-container-toolkit")
-			fmt.Println("  sudo nvidia-ctk runtime configure --runtime=docker")
-			fmt.Println("  sudo systemctl restart docker")
+	if !hasCUDA() {
+		fmt.Println("\nERROR: NVIDIA GPU (nvidia-smi) is required to run matchfinder.")
+		os.Exit(1)
+	}
+	if !hasNvidiaDocker() {
+		fmt.Println("\nERROR: NVIDIA GPU detected, but Docker is missing the NVIDIA Container Toolkit.")
+		fmt.Println("To enable GPU acceleration in Docker, please run:")
+		fmt.Println("  sudo apt-get install -y nvidia-container-toolkit")
+		fmt.Println("  sudo nvidia-ctk runtime configure --runtime=docker")
+		fmt.Println("  sudo systemctl restart docker")
+		os.Exit(1)
+	}
+
+	// Check for multiple GPUs and require explicit selection
+	devices := getCudaDevices()
+	if len(devices) > 1 {
+		// Check if the cobra flag was set, or if it was passed manually in extraArgs
+		hasDeviceFlag := cudaDeviceID >= 0
+		for _, arg := range extraArgs {
+			if strings.Contains(arg, "--cuda_device_id") {
+				hasDeviceFlag = true
+				break
+			}
+		}
+		if !hasDeviceFlag {
+			fmt.Println("\nERROR: Multiple NVIDIA GPUs detected. You must explicitly specify which one to use.")
+			fmt.Println("Available devices:")
+			for _, dev := range devices {
+				fmt.Printf("  %s\n", dev)
+			}
+			fmt.Println("\nPlease run the command again and append: --cuda_device_id <number>")
 			os.Exit(1)
 		}
-
-		// Check for multiple GPUs and require explicit selection
-		devices := getCudaDevices()
-		if len(devices) > 1 {
-			// Check if the cobra flag was set, or if it was passed manually in extraArgs
-			hasDeviceFlag := cudaDeviceID >= 0
-			for _, arg := range extraArgs {
-				if strings.Contains(arg, "--cuda_device_id") {
-					hasDeviceFlag = true
-					break
-				}
-			}
-			if !hasDeviceFlag {
-				fmt.Println("\nERROR: Multiple NVIDIA GPUs detected. You must explicitly specify which one to use.")
-				fmt.Println("Available devices:")
-				for _, dev := range devices {
-					fmt.Printf("  %s\n", dev)
-				}
-				fmt.Println("\nPlease run the command again and append: --cuda_device_id <number>")
-				os.Exit(1)
-			}
-		}
-
-		switch strings.ToLower(modelName) {
-		case "qwen":
-			imageName = "geonix/wtt-stream-match-finder-cuda:qwen"
-		case "mineru":
-			imageName = "geonix/wtt-stream-match-finder-cuda:mineru"
-		default:
-			if strings.TrimSpace(modelName) != "" {
-				imageName = fmt.Sprintf("geonix/wtt-stream-match-finder-cuda:%s", modelName)
-			} else {
-				imageName = "geonix/wtt-stream-match-finder-cuda:mineru"
-			}
-		}
-		dockerDir = "docker/cuda"
 	}
+
+	if strings.TrimSpace(modelName) != "" && !strings.EqualFold(modelName, "mineru") {
+		imageName = fmt.Sprintf("geonix/wtt-stream-match-finder-cuda:%s", strings.ToLower(modelName))
+	} else {
+		imageName = "geonix/wtt-stream-match-finder-cuda:mineru"
+	}
+	dockerDir = "docker/cuda"
 }
 
 func NewCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "matchfinder",
 		Short: "Run match-finder in Docker container with GPU acceleration",
-		Long: `Wrapper to run match-finder Docker container with automatic GPU group detection 
-for Intel OpenVINO acceleration.
+		Long: `Wrapper to run the MinerU match-finder Docker container using NVIDIA CUDA.
 
-When --show_new_streams is provided:
-  - Queries database for video ID from day before latest upload date
-  - Runs Docker with --only_extract_video_metadata to show new streams
-  - Shows list of new streams (dry run unless you process them)
+Common workflows:
+  --show_new_streams       List new WTT YouTube streams since the latest upload date in the database.
+  --add_new_streams        Enqueue newly discovered streams into the local queue file (optional VIDEO_ID arg).
+  --process <queue>        Process queued videos (e.g. latest_streams) and import detected matches into the database.
+  --process_live_streams   Discover and incrementally scan active YouTube live streams (optional --live_video_id).
+  --align_recent           Align tournaments with Round Match entries from the last 2 days against official WTT results.
 
-When --process_new_streams is provided:
-  - Uses VIDEO_ID arg if provided, otherwise queries database for latest upload date
-  - Generates temp output file automatically
-  - Runs Docker container to find matches
-  - Imports results to database automatically
-
-For custom usage, use --output_json with -- separator for container flags.`,
+For custom container invocations, pass --output_json and container flags after --.`,
 		Example:      utils.FormatExample.Replace(example),
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -316,7 +306,7 @@ func initCmd(flags *pflag.FlagSet) {
 	flags.BoolVar(&excludeProcessed, "exclude_processed", false, "When used with --show_new_streams, only show videos not yet processed")
 	flags.IntVar(&cudaDeviceID, "cuda_device_id", -1, "The ID of the CUDA device to use for PyTorch (if multiple are available)")
 	flags.BoolVar(&getCookies, "get_cookies", false, "Run ytdlp-rookie to extract browser cookies and pass them to yt-dlp")
-	flags.StringVar(&modelName, "model", "mineru", "The model to use for extraction (e.g. mineru, qwen)")
+	flags.StringVar(&modelName, "model", "mineru", "The model to use for extraction (default: mineru)")
 	flags.IntVarP(&concurrencyWorkers, "concurrency", "j", 2, "Number of concurrent video extraction workers (default: 2)")
 	flags.BoolVar(&alignRecent, "align_recent", false, "Run periodic alignment check on tournaments with Round Match entries from the last 2 days")
 	flags.BoolVar(&processLiveStreams, "process_live_streams", false, "Discover and incrementally scan currently active YouTube live streams")
@@ -355,9 +345,7 @@ func runMatchFinder(extraArgs []string) error {
 		}
 	}
 
-	// Temporarily inject into extraArgs strictly for initDockerVars to check --backend openvino
-	tempInitArgs := append(extraArgs, containerArgs...)
-	initDockerVars(tempInitArgs)
+	initDockerVars(append(extraArgs, containerArgs...))
 	// Setup dual logging (console + file)
 	if err := setupLogging(); err != nil {
 		fmt.Printf("Warning: could not setup logging: %v\n", err)
@@ -992,35 +980,20 @@ func runDockerContainerNoOutput(containerArgs []string) error {
 	}
 	killStaleMatchFinderContainers()
 
-	scriptDir := filepath.Join(getProjectRoot(), "florence_extractor", dockerDir)
+	scriptDir := filepath.Join(getProjectRoot(), "ocr_extractor", dockerDir)
 
 	if !dockerImageExists(imageName) {
 		logPrintf("Image '%s' not found. Building...\n", imageName)
-		if err := dockerComposeBuild(scriptDir); err != nil {
+		if err := buildCudaDockerImage(scriptDir, modelName); err != nil {
 			return fmt.Errorf("failed to build image: %w", err)
 		}
 		logPrintln()
 	}
 
-	videoGID := getGroupID("video", 44)
-	renderGID := getGroupID("render", 0)
-
-	logPrintln("Detected GPU groups:")
-	logPrintf("  video GID: %d\n", videoGID)
-	if renderGID > 0 {
-		logPrintf("  render GID: %d\n", renderGID)
-	} else {
-		logPrintln("  render GID: not found")
-	}
-
-	if dockerDir == "docker/cuda" {
-		logPrintln("NVIDIA GPU: Using CUDA and --gpus all")
-	} else {
-		logPrintln("Intel GPU: Using container's built-in drivers")
-	}
+	logPrintln("NVIDIA GPU: Using CUDA and --gpus all")
 	logPrintln()
 
-	args := buildDockerRunArgsNoOutput(imageName, videoGID, renderGID, containerArgs, cookieFile)
+	args := buildDockerRunArgsNoOutput(imageName, containerArgs, cookieFile)
 
 	cmd := exec.Command("docker", args...)
 	cmd.Stdout = getLogWriter()
@@ -1039,32 +1012,17 @@ func runDockerContainer(absOutputJSON string, containerArgs []string) error {
 	outputDir := filepath.Dir(absOutputJSON)
 	outputFilename := filepath.Base(absOutputJSON)
 
-	scriptDir := filepath.Join(getProjectRoot(), "florence_extractor", dockerDir)
+	scriptDir := filepath.Join(getProjectRoot(), "ocr_extractor", dockerDir)
 
 	if !dockerImageExists(imageName) {
 		logPrintf("Image '%s' not found. Building...\n", imageName)
-		if err := dockerComposeBuild(scriptDir); err != nil {
+		if err := buildCudaDockerImage(scriptDir, modelName); err != nil {
 			return fmt.Errorf("failed to build image: %w", err)
 		}
 		logPrintln()
 	}
 
-	videoGID := getGroupID("video", 44)
-	renderGID := getGroupID("render", 0)
-
-	logPrintln("Detected GPU groups:")
-	logPrintf("  video GID: %d\n", videoGID)
-	if renderGID > 0 {
-		logPrintf("  render GID: %d\n", renderGID)
-	} else {
-		logPrintln("  render GID: not found")
-	}
-
-	if dockerDir == "docker/cuda" {
-		logPrintln("NVIDIA GPU: Using CUDA and --gpus all")
-	} else {
-		logPrintln("Intel GPU: Using container's built-in drivers")
-	}
+	logPrintln("NVIDIA GPU: Using CUDA and --gpus all")
 
 	if err := os.MkdirAll(outputDir, 0755); err != nil {
 		return fmt.Errorf("failed to create output directory: %w", err)
@@ -1084,7 +1042,7 @@ func runDockerContainer(absOutputJSON string, containerArgs []string) error {
 		fullContainerArgs = append(fullContainerArgs, "--cookies_file", "/output/yt_cookies.txt")
 	}
 
-	args := buildDockerRunArgs(imageName, outputDir, videoGID, renderGID, fullContainerArgs, cookieFile)
+	args := buildDockerRunArgs(imageName, outputDir, fullContainerArgs, cookieFile)
 
 	cmd := exec.Command("docker", args...)
 	cmd.Stdout = getLogWriter()
@@ -1130,34 +1088,21 @@ func dockerImageExists(imageName string) bool {
 	return cmd.Run() == nil
 }
 
-func dockerComposeBuild(dir string) error {
-	cmd := exec.Command("docker", "compose", "build")
+func buildDockerBuildCommand(model string) []string {
+	m := strings.ToLower(strings.TrimSpace(model))
+	if m == "" {
+		m = "mineru"
+	}
+	return []string{"python3", "build.py", "--model", m}
+}
+
+func buildCudaDockerImage(dir, model string) error {
+	args := buildDockerBuildCommand(model)
+	cmd := exec.Command(args[0], args[1:]...)
 	cmd.Dir = dir
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	return cmd.Run()
-}
-
-func getGroupID(groupName string, defaultGID int) int {
-	file, err := os.Open("/etc/group")
-	if err != nil {
-		return defaultGID
-	}
-	defer file.Close()
-
-	scanner := bufio.NewScanner(file)
-	for scanner.Scan() {
-		line := scanner.Text()
-		parts := strings.Split(line, ":")
-		if len(parts) >= 3 && parts[0] == groupName {
-			gid, err := strconv.Atoi(parts[2])
-			if err == nil {
-				return gid
-			}
-		}
-	}
-
-	return defaultGID
 }
 
 // getCropLogDir returns the host path for cropped image logs.
@@ -1165,19 +1110,10 @@ func getCropLogDir() string {
 	return filepath.Join(config.GetProjectConfigDir(), "log")
 }
 
-func buildDockerRunArgs(imageName, outputDir string, videoGID, renderGID int, containerArgs []string, cookieFile string) []string {
-	args := []string{"run", "--rm"}
-
-	if dockerDir == "docker/cuda" {
-		// Modern gLinux / Debian environments often require --privileged
-		// alongside --gpus all due to strict cgroups device isolation.
-		args = append(args, "--privileged", "--gpus", "all")
-	} else {
-		args = append(args, "--device", "/dev/dri:/dev/dri", "--group-add", strconv.Itoa(videoGID))
-		if renderGID > 0 {
-			args = append(args, "--group-add", strconv.Itoa(renderGID))
-		}
-	}
+func buildDockerRunArgs(imageName, outputDir string, containerArgs []string, cookieFile string) []string {
+	// Modern gLinux / Debian environments often require --privileged
+	// alongside --gpus all due to strict cgroups device isolation.
+	args := []string{"run", "--rm", "--privileged", "--gpus", "all"}
 
 	// Mount output dir, log dir for cropped images, and live_state dir
 	cropLogDir := getCropLogDir()
@@ -1190,9 +1126,7 @@ func buildDockerRunArgs(imageName, outputDir string, videoGID, renderGID int, co
 		"-v", fmt.Sprintf("%s:/log", cropLogDir),
 		"-v", fmt.Sprintf("%s:/live_state", liveStateDir))
 
-	// Mapped HuggingFace Cache
-    args = append(args, "-v", "/home/geonix/.config/wtt-youtube-organizer/cache:/root/.cache/huggingface")
-    args = append(args, imageName)
+	args = append(args, imageName)
 
 	// Always pass --crop_output_dir so cropped images are saved
 	containerArgs = append(containerArgs, "--crop_output_dir", "/log")
@@ -1202,27 +1136,16 @@ func buildDockerRunArgs(imageName, outputDir string, videoGID, renderGID int, co
 }
 
 // buildDockerRunArgsNoOutput builds docker run args without volume mount (no output file)
-func buildDockerRunArgsNoOutput(imageName string, videoGID, renderGID int, containerArgs []string, cookieFile string) []string {
-	args := []string{"run", "--rm"}
-
-	if dockerDir == "docker/cuda" {
-		// Modern gLinux / Debian environments often require --privileged
-		// alongside --gpus all due to strict cgroups device isolation.
-		args = append(args, "--privileged", "--gpus", "all")
-	} else {
-		args = append(args, "--device", "/dev/dri:/dev/dri", "--group-add", strconv.Itoa(videoGID))
-		if renderGID > 0 {
-			args = append(args, "--group-add", strconv.Itoa(renderGID))
-		}
-	}
+func buildDockerRunArgsNoOutput(imageName string, containerArgs []string, cookieFile string) []string {
+	// Modern gLinux / Debian environments often require --privileged
+	// alongside --gpus all due to strict cgroups device isolation.
+	args := []string{"run", "--rm", "--privileged", "--gpus", "all"}
 
 	if cookieFile != "" {
 		args = append(args, "-v", cookieFile+":/tmp/cookies.txt")
 	}
 
-	// Mapped HuggingFace Cache
-    args = append(args, "-v", "/home/geonix/.config/wtt-youtube-organizer/cache:/root/.cache/huggingface")
-    args = append(args, imageName)
+	args = append(args, imageName)
 	args = append(args, containerArgs...)
 
 	return args

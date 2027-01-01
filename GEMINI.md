@@ -4,17 +4,15 @@ If your agent session is running **on a separate client machine** (where `/home/
 
 **Project Context & Execution Rules:**
 - Working Directory: `/home/geonix/Build/wtt-youtube-organizer`
-- Python Environment: Use `/home/geonix/Build/wtt-youtube-organizer/.venv` for CLI tools and `/home/geonix/Build/wtt-youtube-organizer/qwen_venv` for `florence_extractor` ML tests (`./florence_extractor/verify_ml.sh`). Do not use the global system Python.
+- Python Environment: Use `/home/geonix/Build/wtt-youtube-organizer/.venv` for CLI tools and `/home/geonix/Build/wtt-youtube-organizer/qwen_venv` for `ocr_extractor` ML tests (`./ocr_extractor/verify_ml.sh`). Do not use the global system Python.
 
 **MinerU 2.5-Pro OCR Training Process:**
-1. `train_mineru.sh` (or `train_mineru.py`) fine-tunes the production model (using `opendatalab/MinerU2.5-Pro-2605-1.2B` base model) against the data in `florence_extractor/test_data_sample.csv`.
+1. `train_mineru.sh` (or `train_mineru.py`) fine-tunes the production model (using `opendatalab/MinerU2.5-Pro-2605-1.2B` base model) against the data in `ocr_extractor/test_data_sample.csv`.
 2. The production model relies on **pipe-delimited character transcriptions** (`W|E|N| |R|U|I|B|O`) and **explicit exact matching**. It does not and MUST NOT use fuzzy guessing.
-3. Any training edge cases (like ambiguous font kerning or player name spelling) must be resolved by adding new, perfectly annotated image examples to `florence_extractor/test_data_sample.csv` and re-running the training script.
-4. Legacy Qwen2.5-VL-3B support is maintained via `train_qwen.sh` and the dedicated `qwen` git branch.
+3. Any training edge cases (like ambiguous font kerning or player name spelling) must be resolved by adding new, perfectly annotated image examples to `ocr_extractor/test_data_sample.csv` and re-running the training script.
 
 **Docker & Environment Notes:**
-- **DO NOT** run or build the OpenVINO container on this machine. This is an NVIDIA-specific machine.
-- To build the Docker image, ALWAYS use the script: `/home/geonix/Build/wtt-youtube-organizer/florence_extractor/docker/cuda/build.py` (defaults to `--model mineru`, with optional `--model qwen`).
+- To build the Docker image, ALWAYS use the script: `/home/geonix/Build/wtt-youtube-organizer/ocr_extractor/docker/cuda/build.py` (builds the MinerU 2.5-Pro CUDA image).
 
 ### 🎵 YouTube Audio/Video Stream Pairing & MPV Invariants
 - **NEVER assume HLS video contains internal audio**: YouTube adaptive HD video streams (format 312 1080p60, format 299 1080p60, format 617 VP9, format 137) are `acodec: none` (video-only).

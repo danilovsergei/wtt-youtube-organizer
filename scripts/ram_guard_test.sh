@@ -204,7 +204,7 @@ for script in \
   wtt_server/deploy_local.sh \
   wtt_server_app/build_server.sh \
   cmd/verify_go.sh \
-  florence_extractor/verify_ml.sh; do
+  ocr_extractor/verify_ml.sh; do
   if [[ -f "$REPO_ROOT/$script" ]]; then
     if bash -n "$REPO_ROOT/$script"; then
       PASS=$((PASS + 1))
@@ -215,6 +215,19 @@ for script in \
   fi
 done
 echo "  [PASS] bash -n checks completed"
+
+for script in \
+  frontend/verify_android_vm.sh \
+  frontend/verify_android.sh \
+  frontend/verify_android_tv.sh; do
+  if grep -qiE 'nohup .*emulator.*-no-snapshot' "$REPO_ROOT/$script"; then
+    echo "  [PASS] $script launches emulator with -no-snapshot"
+    PASS=$((PASS + 1))
+  else
+    echo "  [FAIL] $script missing -no-snapshot on emulator launch line" >&2
+    FAIL=$((FAIL + 1))
+  fi
+done
 
 echo "=== Summary: $PASS passed, $FAIL failed ==="
 if (( FAIL > 0 )); then

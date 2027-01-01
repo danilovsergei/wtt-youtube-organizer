@@ -3,8 +3,7 @@ cmd_test/
 TODO
 .vscode/
 venv/
-__pycache__/florence_extractor/florence2-tt-finetuned/
-florence_extractor/cropped_images/
+ocr_extractor/cropped_images/
 extracted_video_clips/
 db/env.sh
 *.log
@@ -15,17 +14,20 @@ flutter_sdk/
 flutter_path
 qwen_venv/
 
-florence_extractor/output/
-florence_extractor/testdata_enhanced/
-florence_extractor/qwen_train.json
-florence_extractor/qwen_val.json
+ocr_extractor/output/
+ocr_extractor/testdata_enhanced/
+ocr_extractor/qwen_train.json
+ocr_extractor/qwen_val.json
+ocr_extractor/mineru_train.json
+ocr_extractor/mineru_val.json
+ocr_extractor/*.log
 local_wheels/
 matches-local-test.json
 test_match_video.mp4
-florence_extractor/__pycache__/
+ocr_extractor/__pycache__/
 
-florence_extractor/testdata_*
-florence_extractor/testing/*.backup*
+ocr_extractor/testdata_*
+ocr_extractor/testing/*.backup*
 frontend/android/app/src/main/jniLibs/
 
 .env

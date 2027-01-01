@@ -15,8 +15,8 @@ else
     exit 1
 fi
 
-cd florence_extractor
-# Discover and run all unit tests in the florence_extractor directory
+cd ocr_extractor
+# Discover and run all unit tests in the ocr_extractor directory
 python -m unittest discover -p "*_test.py" -v
 
 echo ""

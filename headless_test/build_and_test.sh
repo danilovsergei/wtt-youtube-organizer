@@ -1,7 +1,9 @@
 #!/bin/bash
 set -e
 
-cd /home/geonix/Build/wtt-youtube-organizer/headless_test
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(dirname "$SCRIPT_DIR")"
+cd "$SCRIPT_DIR"
 echo "Running Linux Native E2E Test in Weston..." > status.log
 
 cat << 'EOF' > run_test_in_docker.sh
@@ -31,7 +33,7 @@ chmod +x run_test_in_docker.sh
 
 docker run --rm \
   --privileged \
-  -v /home/geonix/Build/wtt-youtube-organizer:/host_app:ro \
+  -v "$ROOT_DIR:/host_app:ro" \
   -w /tmp \
   flutter_tester \
   bash /host_app/headless_test/run_test_in_docker.sh > build.log 2>&1

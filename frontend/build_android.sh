@@ -5,8 +5,8 @@ DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 cd "$DIR"
 
 FLUTTER_BIN="flutter"
-if [ -x "/home/geonix/Build/flutter/bin/flutter" ]; then
-    FLUTTER_BIN="/home/geonix/Build/flutter/bin/flutter"
+if [ -x "$HOME/Build/flutter/bin/flutter" ]; then
+    FLUTTER_BIN="$HOME/Build/flutter/bin/flutter"
 fi
 
 ROOT_DIR="$(dirname "$DIR")"
@@ -111,8 +111,8 @@ if [ "$FLAVOR" = "github" ]; then
 
     # Enforce InitializerIsolate on Android to prevent Dart FFI trampoline crash on 32-bit ARM (XGIMI TV)
     python3 - << 'PYEOF'
-import glob
-for p in glob.glob("/home/geonix/.pub-cache/hosted/pub.dev/media_kit-*/lib/src/player/native/core/execmem_restriction.dart"):
+import glob, os
+for p in glob.glob(os.path.expanduser("~/.pub-cache/hosted/pub.dev/media_kit-*/lib/src/player/native/core/execmem_restriction.dart")):
     with open(p) as f:
         src = f.read()
     if "Platform.isAndroid) return true;" not in src:

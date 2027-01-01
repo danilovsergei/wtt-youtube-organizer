@@ -6,7 +6,7 @@
     "^cmd/.*\\.go$",
     "^wtt_api/.*\\.go$",
     "^db/.*\\.go$",
-    "^florence_extractor/(?!(.*/)?(test_.*|.*_test)\\.py$).*\\.py$"
+    "^ocr_extractor/(?!(.*/)?(test_.*|.*_test)\\.py$).*\\.py$"
   ],
   "test_regexes": [
     "^frontend/test/.*\\.dart$",
@@ -14,7 +14,7 @@
     "^wtt_server/test/.*\\.dart$",
     "^wtt_server_app/test/.*\\.dart$",
     ".*_test\\.go$",
-    "^florence_extractor/(.*/)?(test_.*|.*_test)\\.py$"
+    "^ocr_extractor/(.*/)?(test_.*|.*_test)\\.py$"
   ],
   "ignored_regexes": [
     "(^|/)\\.dart_tool/",
@@ -84,8 +84,8 @@
     },
     {
       "name": "ml_extractor",
-      "match": "^florence_extractor/",
-      "command": "./florence_extractor/verify_ml.sh"
+      "match": "^ocr_extractor/",
+      "command": "./ocr_extractor/verify_ml.sh"
     },
     {
       "name": "wtt_server_app",
@@ -94,7 +94,7 @@
     },
     {
       "name": "ram_guard",
-      "match": "^(scripts/ram_guard.*\\.sh|verify_all\\.sh|build\\.sh|frontend/(build_|verify_).*\\.sh|wtt_server/deploy_local\\.sh|wtt_server_app/build_server\\.sh|cmd/verify_go\\.sh|florence_extractor/verify_ml\\.sh)$",
+      "match": "^(scripts/ram_guard.*\\.sh|verify_all\\.sh|build\\.sh|frontend/(build_|verify_).*\\.sh|wtt_server/deploy_local\\.sh|wtt_server_app/build_server\\.sh|cmd/verify_go\\.sh|ocr_extractor/verify_ml\\.sh)$",
       "command": "./scripts/ram_guard_test.sh"
     }
   ]

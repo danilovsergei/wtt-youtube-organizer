@@ -32,8 +32,6 @@ class TestYtDlpService implements YtDlpService {
       '/data/local/tmp/test_video.mp4',
       'test/assets/test_video.mp4',
       '../test_match_video.mp4',
-      '/home/geonix/Build/wtt-youtube-organizer/frontend/test/assets/test_video.mp4',
-      '/home/geonix/Build/wtt-youtube-organizer/test_match_video.mp4',
       '/app/test_match_video.mp4',
     ];
     for (final path in candidatePaths) {

@@ -327,7 +327,7 @@ func newAuditAllCommand() *cobra.Command {
 		Short: "Run full-database audit aligning all tournaments and matches with official WTT records",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if outputPath == "" {
-				outputPath = "/home/geonix/Build/wtt_full_database_mapping_audit.json"
+				outputPath = "wtt_full_database_mapping_audit.json"
 			}
 			if threshold <= 0 {
 				threshold = 0.70
@@ -578,7 +578,7 @@ func newAuditAllCommand() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringVarP(&outputPath, "output", "o", "/home/geonix/Build/wtt_full_database_mapping_audit.json", "Output master audit JSON path")
+	cmd.Flags().StringVarP(&outputPath, "output", "o", "wtt_full_database_mapping_audit.json", "Output master audit JSON path")
 	cmd.Flags().Float64VarP(&threshold, "threshold", "s", 0.70, "Minimum similarity score threshold (0.0 - 1.0, default 0.70)")
 	cmd.Flags().BoolVar(&writeDB, "write-db", false, "Write matched WTT results and resolved stages back to database")
 	return cmd

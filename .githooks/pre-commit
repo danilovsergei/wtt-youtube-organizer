@@ -4,8 +4,9 @@ set -euo pipefail
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 cd "$REPO_ROOT"
 
-if [ -d "/home/geonix/Android/sdk/platform-tools" ]; then
-  export PATH="/home/geonix/Android/sdk/platform-tools:/home/geonix/Android/sdk/emulator:$PATH"
+ANDROID_SDK="${ANDROID_HOME:-$HOME/Android/sdk}"
+if [ -d "$ANDROID_SDK/platform-tools" ]; then
+  export PATH="$ANDROID_SDK/platform-tools:$ANDROID_SDK/emulator:$PATH"
 fi
 
 python3 -u - "$REPO_ROOT" <<'PYEOF'

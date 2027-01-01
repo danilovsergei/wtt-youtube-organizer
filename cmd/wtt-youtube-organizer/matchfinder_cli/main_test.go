@@ -15,7 +15,7 @@ func TestDockerRunArgsCookies(t *testing.T) {
 	dockerDir = "docker/cuda"
 
 	// Test passing no cookies
-	argsWithoutCookies := buildDockerRunArgsNoOutput("test-image", 100, 200, []string{"--some-flag"}, "")
+	argsWithoutCookies := buildDockerRunArgsNoOutput("test-image", []string{"--some-flag"}, "")
 
 	hasCookiesMount := false
 	for _, arg := range argsWithoutCookies {
@@ -30,7 +30,7 @@ func TestDockerRunArgsCookies(t *testing.T) {
 
 	// Test passing a cookies file
 	mockCookieFile := "/tmp/mock_yt_cookies.txt"
-	argsWithCookies := buildDockerRunArgsNoOutput("test-image", 100, 200, []string{"--some-flag"}, mockCookieFile)
+	argsWithCookies := buildDockerRunArgsNoOutput("test-image", []string{"--some-flag"}, mockCookieFile)
 
 	hasCookiesMount = false
 	expectedMount := "-v"
@@ -52,7 +52,7 @@ func TestDockerRunArgsFullCookies(t *testing.T) {
 	dockerDir = "docker/cuda"
 
 	// Ensure buildDockerRunArgs (the one with output dir) also sets it
-	argsWithCookies := buildDockerRunArgs("test-image", "/out", 100, 200, []string{"--some-flag"}, "/tmp/mock_yt_cookies.txt")
+	argsWithCookies := buildDockerRunArgs("test-image", "/out", []string{"--some-flag"}, "/tmp/mock_yt_cookies.txt")
 
 	hasCookiesMount := false
 	for i, arg := range argsWithCookies {
@@ -160,7 +160,7 @@ func TestE2E_PythonModelInitFailurePropagatesToGoQueueProcessor(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to resolve project root: %v", err)
 	}
-	matchFinderPy := filepath.Join(projectRoot, "florence_extractor", "match_start_finder.py")
+	matchFinderPy := filepath.Join(projectRoot, "ocr_extractor", "match_start_finder.py")
 	if _, err := os.Stat(matchFinderPy); err != nil {
 		t.Fatalf("match_start_finder.py not found at %s: %v", matchFinderPy, err)
 	}
@@ -192,7 +192,7 @@ def patched_init(self, *args, **kwargs):
 
 match_start_finder.MatchStartFinder.__init__ = patched_init
 match_start_finder.main()
-`, filepath.Join(projectRoot, "florence_extractor"))
+`, filepath.Join(projectRoot, "ocr_extractor"))
 
 	if err := os.WriteFile(harnessPy, []byte(harnessCode), 0644); err != nil {
 		t.Fatalf("failed to create harness script: %v", err)
@@ -269,5 +269,54 @@ match_start_finder.main()
 	}
 	if remaining[0].VideoID != "E2E_FAIL_VIDEO" {
 		t.Errorf("expected retained video ID 'E2E_FAIL_VIDEO', got %s", remaining[0].VideoID)
+	}
+}
+
+func TestBuildDockerRunArgs_NoHardcodedHostCacheMount(t *testing.T) {
+	dockerDir = "docker/cuda"
+	image := "geonix/wtt-stream-match-finder-cuda:mineru"
+
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{
+			name: "buildDockerRunArgs",
+			args: buildDockerRunArgs(image, "/tmp/out", []string{"--some-flag"}, ""),
+		},
+		{
+			name: "buildDockerRunArgsNoOutput",
+			args: buildDockerRunArgsNoOutput(image, []string{"--some-flag"}, ""),
+		},
+	}
+
+	for _, tc := range cases {
+		for _, arg := range tc.args {
+			if strings.Contains(arg, "/root/.cache/huggingface") || strings.Contains(arg, "/cache:") {
+				t.Errorf("%s unexpectedly contained hardcoded cache mount arg %q in %v", tc.name, arg, tc.args)
+			}
+		}
+	}
+}
+
+func TestBuildDockerBuildCommand(t *testing.T) {
+	tests := []struct {
+		model string
+		want  []string
+	}{
+		{"", []string{"python3", "build.py", "--model", "mineru"}},
+		{"  ", []string{"python3", "build.py", "--model", "mineru"}},
+		{"MINERU", []string{"python3", "build.py", "--model", "mineru"}},
+	}
+	for _, tc := range tests {
+		got := buildDockerBuildCommand(tc.model)
+		if len(got) != len(tc.want) {
+			t.Fatalf("buildDockerBuildCommand(%q) = %v, want %v", tc.model, got, tc.want)
+		}
+		for i := range tc.want {
+			if got[i] != tc.want[i] {
+				t.Errorf("buildDockerBuildCommand(%q)[%d] = %q, want %q", tc.model, i, got[i], tc.want[i])
+			}
+		}
 	}
 }

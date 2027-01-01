@@ -8,11 +8,11 @@ source "$DIR/../scripts/ram_guard.sh"
 wtt_acquire_heavy_lock "deploy_local"
 
 DART_BIN="dart"
-if [[ -x "/home/geonix/Build/flutter/bin/dart" ]]; then
-  DART_BIN="/home/geonix/Build/flutter/bin/dart"
+if [[ -x "$HOME/Build/flutter/bin/dart" ]]; then
+  DART_BIN="$HOME/Build/flutter/bin/dart"
 fi
 
-TARGET_BIN="/home/geonix/bin/wtt-streaming-server"
+TARGET_BIN="${TARGET_BIN:-$HOME/bin/wtt-streaming-server}"
 STAGING_BIN="${TARGET_BIN}.new"
 
 echo "=================================================="
